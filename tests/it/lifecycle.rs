@@ -1,4 +1,3 @@
-#![cfg(unix)]
 //! Exercise real process/PTY boundaries with a fake ssh executable. Never connects to a server.
 use portable_pty::{CommandBuilder, PtySize};
 use std::{

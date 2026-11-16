@@ -1,0 +1,8 @@
+# The lifecycle tests drive real PTYs and child processes: a hang must end
+# the run with a failure instead of stalling it.
+[profile.default]
+slow-timeout = { period = "20s", terminate-after = 3 }
+
+[profile.ci]
+fail-fast = false
+failure-output = "immediate-final"
