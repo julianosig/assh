@@ -1,57 +1,15 @@
 use crate::{
-    config::{Config, valid_host},
-    ssh::common_args,
+    config::Config,
+    ssh::{remote_command, shell_path, ssh_command},
 };
 use anyhow::{Context, Result, bail};
 use std::{
     fs::{self, OpenOptions},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    process::Command,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub fn shell_path(path: &str) -> String {
-    if let Some(rest) = path.strip_prefix("~/") {
-        format!("\"$HOME\"/{}", shell_words::quote(rest))
-    } else {
-        shell_words::quote(path).into_owned()
-    }
-}
-pub fn remote_command(config: &Config, args: &[&str]) -> String {
-    let mut command = shell_path(&config.remote_binary);
-    for arg in args {
-        command.push(' ');
-        command.push_str(&shell_words::quote(arg));
-    }
-    if args.first() == Some(&"agent")
-        && let Some(runtime) = &config.remote_runtime
-    {
-        command.push_str(" --runtime ");
-        command.push_str(&shell_words::quote(runtime));
-    }
-    command
-}
-pub fn ssh_command(config: &Config, host: &str, remote: &str) -> Result<Command> {
-    if !valid_host(host) {
-        bail!("Host inválido");
-    }
-    let mut command = Command::new("ssh");
-    command.args(common_args(config)).args([
-        "-T",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "ClearAllForwardings=yes",
-        "-o",
-        "RemoteCommand=none",
-        "-o",
-        "SessionType=default",
-        host,
-        remote,
-    ]);
-    Ok(command)
-}
 pub fn deploy(config: &Config, host: &str, binary: &Path) -> Result<()> {
     let destination = shell_path(&config.remote_binary);
     let remote = format!(
@@ -276,17 +234,9 @@ pub fn copy_download(_path: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
-    #[test]
-    fn home_path_does_not_interpolate_shell_input() {
-        assert_eq!(
-            shell_path("~/bin/a; touch evil"),
-            "\"$HOME\"/'bin/a; touch evil'"
-        );
-    }
-    #[cfg(target_os = "macos")]
     #[tokio::test]
     #[ignore = "Opt-in: ASSH_LIVE_CONFIG/ASSH_LIVE_HOST select a real SSH test destination"]
     async fn live_private_clipboard() -> Result<()> {

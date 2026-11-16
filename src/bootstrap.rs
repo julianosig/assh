@@ -1,7 +1,7 @@
 //! First-connection installation from trusted binaries bundled with the client.
 use crate::{
     config::Config,
-    transfer::{shell_path, ssh_command},
+    ssh::{remote_command, shell_path, ssh_command},
 };
 use anyhow::{Context, Result, bail};
 use std::{
@@ -49,7 +49,7 @@ pub async fn prepare(
         state.installed = true;
     }
     if inspect_sessions && state.ended.is_none() {
-        let command = crate::transfer::remote_command(config, &["agent", "list"]);
+        let command = remote_command(config, &["agent", "list"]);
         let output = run_ssh(ssh_command(config, host, &command)?, None).await?;
         if !output.status.success() {
             // A stopped daemon has no inventory yet. Attach can start it;

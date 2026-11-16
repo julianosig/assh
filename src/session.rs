@@ -72,7 +72,7 @@ pub fn args(config: &Config, saved: &SavedSession) -> Result<Vec<String>> {
         ]
         .map(str::to_owned),
     );
-    args.push(crate::transfer::remote_command(
+    args.push(crate::ssh::remote_command(
         config,
         &["agent", "attach", &saved.name],
     ));
