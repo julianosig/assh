@@ -159,7 +159,7 @@ mod imp {
             .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
             .filter_map(read_proc)
             .collect();
-        let owner = unsafe { libc::geteuid() };
+        let owner = crate::platform::effective_uid();
         choose(&procs, owner, |shell| {
             let tty = fs::read_link(format!("/proc/{}/fd/0", shell.pid)).ok()?;
             fs::metadata(tty).ok()?.accessed().ok()
@@ -168,7 +168,7 @@ mod imp {
 
     /// `/tmp/assh-share-<uid>`, do dono do SSH e atravessável sem listagem.
     pub fn base() -> Result<PathBuf> {
-        let owner = unsafe { libc::geteuid() };
+        let owner = crate::platform::effective_uid();
         let base = PathBuf::from(format!("/tmp/assh-share-{owner}"));
         match fs::create_dir(&base) {
             Ok(()) => {}
@@ -185,12 +185,14 @@ mod imp {
 
     /// Concede leitura (e travessia, em diretórios) somente a `recipient`.
     pub fn grant(file: &fs::File, recipient: Recipient, dir: bool) -> Result<()> {
-        if unsafe { libc::geteuid() } == 0 {
+        if crate::platform::effective_uid() == 0 {
             return fchown(file, Some(recipient.uid), Some(recipient.gid))
                 .context("chown do upload");
         }
         let (owner, granted) = if dir { (7, 5) } else { (6, 4) };
         let value = acl_xattr(recipient.uid, owner, granted);
+        // SAFETY: `file` is open for the call, the attribute name is a
+        // NUL-terminated literal and `value` is a live buffer of `value.len()` bytes.
         let result = unsafe {
             libc::fsetxattr(
                 file.as_raw_fd(),

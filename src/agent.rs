@@ -41,7 +41,7 @@ pub fn valid_name(name: &str) -> bool {
 
 pub fn runtime(path: Option<PathBuf>) -> Result<PathBuf> {
     let path = path.unwrap_or_else(|| {
-        std::env::temp_dir().join(format!("assh-{}", unsafe { libc::geteuid() }))
+        std::env::temp_dir().join(format!("assh-{}", crate::platform::effective_uid()))
     });
     match fs::create_dir(&path) {
         Ok(()) => fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?,
@@ -50,7 +50,7 @@ pub fn runtime(path: Option<PathBuf>) -> Result<PathBuf> {
     }
     let metadata = fs::symlink_metadata(&path)?;
     if !metadata.is_dir()
-        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.uid() != crate::platform::effective_uid()
         || metadata.mode() & 0o077 != 0
     {
         bail!(
@@ -345,6 +345,8 @@ fn connect(dir: &Path) -> Result<UnixStream> {
         .stdout(Stdio::null())
         .stderr(log);
     // setsid detaches from the SSH controlling terminal without root or a service manager.
+    // SAFETY: the closure runs between fork and exec and only calls setsid,
+    // which is async-signal-safe, without allocating.
     unsafe {
         command.pre_exec(|| {
             if libc::setsid() == -1 {

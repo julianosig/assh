@@ -7,12 +7,26 @@ use objc2::{
     runtime::ProtocolObject,
 };
 use objc2_app_kit::{
-    NSImage, NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypePNG,
-    NSPasteboardTypeString,
+    NSImage, NSPasteboard, NSPasteboardItem, NSPasteboardType, NSPasteboardTypeFileURL,
+    NSPasteboardTypePNG, NSPasteboardTypeString,
 };
 use objc2_foundation::{NSArray, NSData, NSString, NSURL};
 use std::path::Path;
 use unicode_normalization::UnicodeNormalization;
+
+fn png_type() -> &'static NSPasteboardType {
+    // SAFETY: AppKit defines this as an immutable constant that is initialised
+    // when the framework loads.
+    unsafe { NSPasteboardTypePNG }
+}
+fn string_type() -> &'static NSPasteboardType {
+    // SAFETY: as for `png_type`.
+    unsafe { NSPasteboardTypeString }
+}
+fn file_url_type() -> &'static NSPasteboardType {
+    // SAFETY: as for `png_type`.
+    unsafe { NSPasteboardTypeFileURL }
+}
 
 pub struct Clipboard {
     board: Retained<NSPasteboard>,
@@ -35,8 +49,10 @@ impl Clipboard {
     pub fn files(&self) -> Result<Vec<String>> {
         autoreleasepool(|_| {
             let classes = NSArray::arrayWithObject(NSURL::class());
-            let objects = unsafe { self.board.readObjectsForClasses_options(&classes, None) }
-                .context("Clipboard sem arquivos")?;
+            // SAFETY: `classes` contains only class objects, as the method
+            // requires, and no reading options are passed.
+            let objects = unsafe { self.board.readObjectsForClasses_options(&classes, None) };
+            let objects = objects.context("Clipboard sem arquivos")?;
             let files = objects
                 .iter()
                 .filter_map(|item| item.downcast::<NSURL>().ok())
@@ -52,7 +68,7 @@ impl Clipboard {
     }
     pub fn image(&self) -> Result<RustImageData> {
         autoreleasepool(|_| {
-            if let Some(data) = self.board.dataForType(unsafe { NSPasteboardTypePNG }) {
+            if let Some(data) = self.board.dataForType(png_type()) {
                 return RustImageData::from_bytes(&data.to_vec())
                     .map_err(|e| anyhow::anyhow!("PNG: {e}"));
             }
@@ -67,7 +83,7 @@ impl Clipboard {
     }
     pub fn text(&self) -> Result<String> {
         self.board
-            .stringForType(unsafe { NSPasteboardTypeString })
+            .stringForType(string_type())
             .map(|text| text.to_string())
             .context("Clipboard sem texto")
     }
@@ -76,13 +92,13 @@ impl Clipboard {
             let item = NSPasteboardItem::new();
             let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
             let url = url.absoluteString().context("URL inválida")?;
-            if !item.setString_forType(&url, unsafe { NSPasteboardTypeFileURL }) {
+            if !item.setString_forType(&url, file_url_type()) {
                 bail!("Clipboard rejeitou URL do arquivo");
             }
             if let Ok(image) = RustImageData::from_path(&path.to_string_lossy()) {
                 let png = image.to_png().map_err(|e| anyhow::anyhow!("PNG: {e}"))?;
                 let data = NSData::with_bytes(png.get_bytes());
-                if !item.setData_forType(&data, unsafe { NSPasteboardTypePNG }) {
+                if !item.setData_forType(&data, png_type()) {
                     bail!("Clipboard rejeitou imagem");
                 }
             }
@@ -101,7 +117,7 @@ impl Clipboard {
     #[cfg(test)]
     pub fn set_image(&self, bytes: &[u8]) -> Result<()> {
         let item = NSPasteboardItem::new();
-        if !item.setData_forType(&NSData::with_bytes(bytes), unsafe { NSPasteboardTypePNG }) {
+        if !item.setData_forType(&NSData::with_bytes(bytes), png_type()) {
             bail!("Clipboard rejeitou PNG");
         }
         self.write_item(item)

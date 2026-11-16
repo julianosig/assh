@@ -27,9 +27,7 @@ impl Drop for Process {
     fn drop(&mut self) {
         if let Some(pid) = self.child.id() {
             // spawn_pty creates a private session; include SSH ProxyCommand children.
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGKILL);
-            }
+            crate::platform::kill_process_group(pid);
         }
         let _ = self.child.start_kill();
     }
