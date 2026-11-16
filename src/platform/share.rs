@@ -6,7 +6,13 @@
 //! acontece, o upload vai para `/tmp/assh-share-<uid>` e o dono do SSH concede
 //! acesso só a esse usuário: `chown` quando é root, ACL POSIX nos outros casos.
 
-#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#![cfg_attr(
+    not(target_os = "linux"),
+    allow(
+        dead_code,
+        reason = "recipient selection only runs on the Linux agent but is unit-tested everywhere"
+    )
+)]
 
 use std::{path::Path, time::SystemTime};
 

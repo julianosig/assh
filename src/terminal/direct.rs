@@ -37,9 +37,7 @@ struct Operation {
     result: tokio::sync::oneshot::Receiver<Result<OperationResult>>,
     _task: crate::terminal::async_io::Task<()>,
 }
-fn operation(
-    future: impl std::future::Future<Output = Result<OperationResult>> + Send + 'static,
-) -> Operation {
+fn operation(future: impl Future<Output = Result<OperationResult>> + Send + 'static) -> Operation {
     let (tx, result) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
         let _ = tx.send(future.await);

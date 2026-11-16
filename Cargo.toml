@@ -37,6 +37,22 @@ objc2-app-kit = "0.3.2"
 objc2-foundation = "0.3.2"
 unicode-normalization = "0.1.26"
 
+# Lints are the style guide: prefer adding a lint here over documenting a rule.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+non_ascii_idents = "deny"
+redundant_imports = "warn"
+unused_qualifications = "warn"
+
+[lints.clippy]
+# Every unsafe block states, in a `// SAFETY:` comment, why it is sound.
+undocumented_unsafe_blocks = "deny"
+allow_attributes_without_reason = "warn"
+dbg_macro = "warn"
+mem_forget = "warn"
+todo = "warn"
+unimplemented = "warn"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
