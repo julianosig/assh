@@ -43,7 +43,7 @@ pub fn receive(name: &str) -> Result<()> {
     let id = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let name = format!("{id}-{}", std::process::id());
     use std::os::unix::fs::PermissionsExt;
-    // Programa em primeiro plano com outro usuário (su/sudo): o upload precisa ser legível por ele.
+    // Foreground program running as another user (su/sudo): the upload must be readable by it.
     let shared = crate::platform::share::recipient().and_then(|recipient| {
         let dir = crate::platform::share::base().ok()?.join(&name);
         fs::create_dir(&dir).ok()?;

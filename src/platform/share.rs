@@ -1,10 +1,10 @@
-//! Entrega de uploads ao usuário que está usando a sessão.
+//! Delivers uploads to the user who is actually using the session.
 //!
-//! É comum entrar por SSH com um usuário e trocar para outro com `su`/`sudo -u`.
-//! O programa em primeiro plano (por exemplo, o Claude Code) roda como esse
-//! segundo usuário e não lê arquivos privados do usuário do SSH. Quando isso
-//! acontece, o upload vai para `/tmp/assh-share-<uid>` e o dono do SSH concede
-//! acesso só a esse usuário: `chown` quando é root, ACL POSIX nos outros casos.
+//! It is common to log in over SSH as one user and switch to another with
+//! `su`/`sudo -u`. The foreground program (for example, Claude Code) then runs
+//! as that second user and cannot read the SSH user's private files. When that
+//! happens, the upload goes to `/tmp/assh-share-<uid>` and the SSH owner grants
+//! access to that user only: `chown` when root, a POSIX ACL otherwise.
 
 #![cfg_attr(
     not(target_os = "linux"),
@@ -34,7 +34,7 @@ pub struct Proc {
     pub argv: Vec<String>,
 }
 
-/// Campos de `/proc/<pid>/stat`: (ppid, pgrp, tty_nr, tpgid).
+/// Fields of `/proc/<pid>/stat`: (ppid, pgrp, tty_nr, tpgid).
 pub fn parse_stat(stat: &str) -> Option<(i32, i32, i32, i32)> {
     // `comm` fica entre parênteses e pode conter espaços ou ')'.
     let rest = &stat[stat.rfind(')')? + 1..];
@@ -48,7 +48,7 @@ pub fn parse_stat(stat: &str) -> Option<(i32, i32, i32, i32)> {
     ))
 }
 
-/// UID/GID efetivos das linhas `Uid:`/`Gid:` de `/proc/<pid>/status`.
+/// Effective UID/GID from the `Uid:`/`Gid:` lines of `/proc/<pid>/status`.
 pub fn parse_ids(status: &str) -> Option<(u32, u32)> {
     let field = |key: &str| {
         status
@@ -70,8 +70,8 @@ fn is_agent(proc: &Proc, owner: u32) -> bool {
             .is_some_and(|name| name.to_string_lossy().starts_with("assh"))
 }
 
-/// Escolhe o usuário em primeiro plano do terminal assh usado mais recentemente.
-/// `last_input` devolve o atime do terminal do shell da sessão.
+/// Picks the foreground user of the most recently used assh terminal.
+/// `last_input` returns the atime of the session shell's terminal.
 pub fn choose(
     procs: &[Proc],
     owner: u32,
@@ -108,7 +108,7 @@ const ACL_MASK: u16 = 0x10;
 const ACL_OTHER: u16 = 0x20;
 const ACL_UNDEFINED_ID: u32 = u32::MAX;
 
-/// Valor de `system.posix_acl_access`: dono com `owner`, `uid` com `granted`, restante sem acesso.
+/// Value of `system.posix_acl_access`: the owner gets `owner`, `uid` gets `granted`, everyone else gets no access.
 pub fn acl_xattr(uid: u32, owner: u16, granted: u16) -> Vec<u8> {
     let mut bytes = 2u32.to_le_bytes().to_vec();
     for (tag, perm, id) in [
@@ -172,7 +172,7 @@ mod imp {
         })
     }
 
-    /// `/tmp/assh-share-<uid>`, do dono do SSH e atravessável sem listagem.
+    /// `/tmp/assh-share-<uid>`, owned by the SSH user and traversable without listing.
     pub fn base() -> Result<PathBuf> {
         let owner = crate::platform::effective_uid();
         let base = PathBuf::from(format!("/tmp/assh-share-{owner}"));
@@ -189,7 +189,7 @@ mod imp {
         Ok(base)
     }
 
-    /// Concede leitura (e travessia, em diretórios) somente a `recipient`.
+    /// Grants read access (and traversal, for directories) to `recipient` only.
     pub fn grant(file: &fs::File, recipient: Recipient, dir: bool) -> Result<()> {
         if crate::platform::effective_uid() == 0 {
             return fchown(file, Some(recipient.uid), Some(recipient.gid))
@@ -281,16 +281,16 @@ mod tests {
                     "serve",
                 ],
             ),
-            // Sessão antiga: su - easi
+            // Older session: su - easi
             proc(20, 10, 20, 5, 22, 0, &["/bin/bash", "-l"]),
             proc(21, 20, 21, 5, 22, 0, &["su", "-", "easi"]),
             proc(22, 21, 22, 5, 22, 1001, &["-bash"]),
-            // Sessão recente: su - keepplugged, Claude Code em primeiro plano
+            // Recent session: su - keepplugged, Claude Code in the foreground
             proc(30, 10, 30, 9, 33, 0, &["/bin/bash", "-l"]),
             proc(31, 30, 31, 9, 33, 0, &["su", "-", "keepplugged"]),
             proc(32, 31, 32, 9, 33, 1002, &["-bash"]),
             proc(33, 32, 33, 9, 33, 1002, &["claude"]),
-            // Processo de outro usuário que imita o agente não conta.
+            // A process of another user that imitates the agent does not count.
             proc(40, 1, 40, 0, -1, 1001, &["assh", "agent", "serve"]),
             proc(41, 40, 41, 7, 41, 1001, &["-bash"]),
         ]
