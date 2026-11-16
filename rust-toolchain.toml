@@ -1,4 +1,6 @@
+# Exact pin: new stable releases can add lints that fail `-D warnings`.
+# Bump in its own commit together with any fixes the new release requires.
 [toolchain]
-channel = "stable"
+channel = "1.100.0"
 profile = "minimal"
 components = ["rustfmt", "clippy"]
