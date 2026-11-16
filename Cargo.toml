@@ -37,3 +37,9 @@ objc2 = "0.6.5"
 objc2-app-kit = "0.3.2"
 objc2-foundation = "0.3.2"
 unicode-normalization = "0.1.26"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+# Keep the default `panic = "unwind"`: terminal restoration relies on Drop guards.
