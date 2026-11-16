@@ -762,7 +762,7 @@ mod tests {
     fn terminal_renders_unicode_and_colors() {
         use ratatui::{Terminal, backend::TestBackend};
         let mut terminal = Terminal::new(TestBackend::new(20, 4)).unwrap();
-        let mut parser = crate::terminal::session::new_parser(4, 20);
+        let mut parser = crate::terminal::parser::new_parser(4, 20);
         parser.process("\x1b[31mOlá 界".as_bytes());
         terminal
             .draw(|frame| render_terminal(frame, frame.area(), parser.screen()))

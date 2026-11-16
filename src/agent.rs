@@ -133,7 +133,7 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
         input,
         pid: child.process_id(),
         child: Some(child),
-        parser: crate::terminal::session::new_parser(rows, cols),
+        parser: crate::terminal::parser::new_parser(rows, cols),
         history: vec![],
         truncated: false,
         clients: vec![],

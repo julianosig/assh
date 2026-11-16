@@ -3,5 +3,6 @@
 pub mod async_io;
 pub mod direct;
 pub mod footer;
+pub mod parser;
 pub mod scroll;
 pub mod session;

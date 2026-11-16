@@ -157,7 +157,7 @@ impl View {
 mod tests {
     use super::*;
     fn parser() -> vt100::Parser {
-        let mut p = crate::terminal::session::new_parser(9, 90);
+        let mut p = crate::terminal::parser::new_parser(9, 90);
         for i in 0..80 {
             p.process(format!("linha {i}\r\n").as_bytes());
         }

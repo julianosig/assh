@@ -1,4 +1,5 @@
 use crate::terminal::async_io::{Task, TerminalFd, changed};
+use crate::terminal::parser::new_parser;
 use crate::{
     config::Config,
     remote::ssh::{Backoff, common_args},
@@ -304,14 +305,6 @@ impl Session {
             let _ = process.master.resize(rows, cols);
         }
     }
-}
-
-pub fn new_parser(rows: u16, cols: u16) -> vt100::Parser {
-    vt100::Parser::new(
-        rows.max(1).try_into().unwrap(),
-        cols.max(1).try_into().unwrap(),
-        2000,
-    )
 }
 
 #[cfg(test)]

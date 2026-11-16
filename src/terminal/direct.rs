@@ -113,7 +113,7 @@ async fn run_inner(
     footer.reserve(session.parser.screen(), &mut output)?;
     if restoring {
         let snapshot = session.parser.screen().state_formatted();
-        let mut parser = crate::terminal::session::new_parser(footer.content_rows(), cols);
+        let mut parser = crate::terminal::parser::new_parser(footer.content_rows(), cols);
         footer.output(snapshot.as_bytes(), &mut parser, &mut output)?;
         // Preserve the real parser and its scrollback across tab switches.
     }

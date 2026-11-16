@@ -830,7 +830,7 @@ mod tests {
                 "Deploy".into(),
             ],
         );
-        let mut logical = crate::terminal::session::new_parser(footer.content_rows(), width);
+        let mut logical = crate::terminal::parser::new_parser(footer.content_rows(), width);
         let mut output = Vec::new();
         footer.reserve(logical.screen(), &mut output).unwrap();
         // Exercise wrapping and scrolling before a table like the user's example.
@@ -886,7 +886,7 @@ mod tests {
                 &mut output,
             )
             .unwrap();
-        let mut physical = crate::terminal::session::new_parser(height, width);
+        let mut physical = crate::terminal::parser::new_parser(height, width);
         physical.process(&output);
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
