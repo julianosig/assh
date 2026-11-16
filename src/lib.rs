@@ -1,0 +1,18 @@
+//! assh is an SSH workspace: a TUI dashboard, resumable remote terminals,
+//! file transfer and supervised tunnels. The same binary is the local client
+//! and the per-user remote agent.
+//!
+//! The library exists so the binary stays a thin entry point and the modules
+//! can be exercised by tests; it exposes no stable API.
+
+mod agent;
+mod cli;
+mod config;
+mod platform;
+mod remote;
+mod state;
+mod terminal;
+mod tunnel;
+mod ui;
+
+pub use cli::run;
