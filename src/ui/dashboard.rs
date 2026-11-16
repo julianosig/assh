@@ -1,6 +1,6 @@
 //! Dashboard layout. The direct SSH stream keeps its own protocol-aware chrome.
 use super::{App, PortPrompt, render_terminal};
-use crate::ssh::safe_text;
+use crate::remote::ssh::safe_text;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -620,8 +620,8 @@ mod tests {
     use super::*;
     use crate::{
         config::Config,
-        session::Session,
         state::{SavedSession, SavedTunnel, Store},
+        terminal::session::Session,
         tunnel::ManagedTunnel,
     };
     use ratatui::{Terminal, backend::TestBackend};
@@ -821,7 +821,7 @@ mod tests {
     #[test]
     fn ssh_chrome_with_scrolling_tables_visual_preview() {
         let (width, height) = (120, 36);
-        let mut footer = crate::footer::Footer::new(width, height);
+        let mut footer = crate::terminal::footer::Footer::new(width, height);
         footer.set_tabs(
             1,
             vec![
@@ -830,7 +830,7 @@ mod tests {
                 "Deploy".into(),
             ],
         );
-        let mut logical = crate::session::new_parser(footer.content_rows(), width);
+        let mut logical = crate::terminal::session::new_parser(footer.content_rows(), width);
         let mut output = Vec::new();
         footer.reserve(logical.screen(), &mut output).unwrap();
         // Exercise wrapping and scrolling before a table like the user's example.
@@ -886,7 +886,7 @@ mod tests {
                 &mut output,
             )
             .unwrap();
-        let mut physical = crate::session::new_parser(height, width);
+        let mut physical = crate::terminal::session::new_parser(height, width);
         physical.process(&output);
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal

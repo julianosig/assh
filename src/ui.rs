@@ -1,7 +1,7 @@
 use crate::{
     config::Config,
-    session::Session,
     state::{SavedSession, Store},
+    terminal::session::Session,
     tunnel::ManagedTunnel,
 };
 use anyhow::Result;
@@ -15,7 +15,6 @@ use ratatui::{
     style::{Color, Modifier, Style},
     text::Span,
 };
-#[path = "dashboard.rs"]
 mod dashboard;
 use std::{
     io,
@@ -512,7 +511,7 @@ pub async fn run(
     let _guard = TerminalGuard;
     execute!(io::stdout(), event::EnableBracketedPaste)?;
     terminal.draw(|frame| app.draw(frame))?;
-    let mut events = Some(crate::async_io::TerminalFd::duplicate(0)?);
+    let mut events = Some(crate::terminal::async_io::TerminalFd::duplicate(0)?);
     let mut refresh = tokio::time::interval(Duration::from_millis(100));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     while running.load(Ordering::Relaxed) {
@@ -584,8 +583,13 @@ pub async fn run(
                     Ok::<_, anyhow::Error>(())
                 };
                 let direct = async {
-                    let result =
-                        crate::direct::run(config, session, &running, i, titles, |title| {
+                    let result = crate::terminal::direct::run(
+                        config,
+                        session,
+                        &running,
+                        i,
+                        titles,
+                        |title| {
                             let previous = metadata[i].clone();
                             metadata[i].set_title(title)?;
                             if let Err(error) = store.save(&metadata) {
@@ -593,22 +597,26 @@ pub async fn run(
                                 return Err(error);
                             }
                             Ok(metadata[i].display_title().to_string())
-                        })
-                        .await;
+                        },
+                    )
+                    .await;
                     let _ = stop.send(());
                     result
                 };
                 let result = tokio::try_join!(supervisor, direct).map(|(_, result)| result);
                 terminal = ratatui::init();
-                events = Some(crate::async_io::TerminalFd::duplicate(0)?);
+                events = Some(crate::terminal::async_io::TerminalFd::duplicate(0)?);
                 execute!(io::stdout(), event::EnableBracketedPaste)?;
                 match result {
-                    Ok(crate::direct::Exit::SessionEnded) => {
+                    Ok(crate::terminal::direct::Exit::SessionEnded) => {
                         app.sessions[i].ended = true;
                         app.active = None;
                     }
-                    Ok(crate::direct::Exit::Failed(code, diagnostic)) => {
-                        crate::bootstrap::invalidate(&app.config, &app.sessions[i].saved.host);
+                    Ok(crate::terminal::direct::Exit::Failed(code, diagnostic)) => {
+                        crate::remote::bootstrap::invalidate(
+                            &app.config,
+                            &app.sessions[i].saved.host,
+                        );
                         app.sessions[i].fail(format!(
                             "Falha ao retomar (código {code}): {}",
                             diagnostic.trim()
@@ -620,10 +628,12 @@ pub async fn run(
                             diagnostic.trim()
                         );
                     }
-                    Ok(crate::direct::Exit::Quit) => running.store(false, Ordering::Relaxed),
-                    Ok(crate::direct::Exit::Next) => app.cycle(1),
-                    Ok(crate::direct::Exit::Previous) => app.cycle(-1),
-                    Ok(crate::direct::Exit::Tunnel) => {
+                    Ok(crate::terminal::direct::Exit::Quit) => {
+                        running.store(false, Ordering::Relaxed)
+                    }
+                    Ok(crate::terminal::direct::Exit::Next) => app.cycle(1),
+                    Ok(crate::terminal::direct::Exit::Previous) => app.cycle(-1),
+                    Ok(crate::terminal::direct::Exit::Tunnel) => {
                         app.active = None;
                         app.port_prompt = Some(PortPrompt {
                             host: app.sessions[i].saved.host.clone(),
@@ -631,7 +641,9 @@ pub async fn run(
                             error: String::new(),
                         });
                     }
-                    Ok(crate::direct::Exit::Select(index)) if index < app.sessions.len() => {
+                    Ok(crate::terminal::direct::Exit::Select(index))
+                        if index < app.sessions.len() =>
+                    {
                         app.active = Some(index);
                         app.direct_requested = true;
                     }
@@ -658,7 +670,7 @@ pub async fn run(
         } else {
             tokio::select! {
                 ready = events.as_ref().unwrap().readable() => { ready?; if event::poll(Duration::ZERO)? { Some(event::read()?) } else { None } },
-                _ = crate::async_io::CHANGED.notified() => None,
+                _ = crate::terminal::async_io::CHANGED.notified() => None,
                 _ = refresh.tick() => None,
             }
         };
@@ -750,7 +762,7 @@ mod tests {
     fn terminal_renders_unicode_and_colors() {
         use ratatui::{Terminal, backend::TestBackend};
         let mut terminal = Terminal::new(TestBackend::new(20, 4)).unwrap();
-        let mut parser = crate::session::new_parser(4, 20);
+        let mut parser = crate::terminal::session::new_parser(4, 20);
         parser.process("\x1b[31mOlá 界".as_bytes());
         terminal
             .draw(|frame| render_terminal(frame, frame.area(), parser.screen()))

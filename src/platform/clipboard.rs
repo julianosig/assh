@@ -123,9 +123,9 @@ mod tests {
         let board = Clipboard::private();
         let dir = tempfile::tempdir().unwrap();
         let image = dir.path().join("imagem com espaço.png");
-        std::fs::write(&image, include_bytes!("../tests/fixtures/pixel.png")).unwrap();
+        std::fs::write(&image, include_bytes!("../../tests/fixtures/pixel.png")).unwrap();
         board
-            .set_image(include_bytes!("../tests/fixtures/pixel.png"))
+            .set_image(include_bytes!("../../tests/fixtures/pixel.png"))
             .unwrap();
         assert!(board.files().is_err());
         let original = board.image().unwrap().to_rgba8().unwrap();

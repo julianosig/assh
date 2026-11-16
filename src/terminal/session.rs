@@ -1,7 +1,7 @@
-use crate::async_io::{Task, TerminalFd, changed};
+use crate::terminal::async_io::{Task, TerminalFd, changed};
 use crate::{
     config::Config,
-    ssh::{Backoff, common_args},
+    remote::ssh::{Backoff, common_args},
     state::SavedSession,
 };
 use anyhow::Result;
@@ -72,7 +72,7 @@ pub fn args(config: &Config, saved: &SavedSession) -> Result<Vec<String>> {
         ]
         .map(str::to_owned),
     );
-    args.push(crate::ssh::remote_command(
+    args.push(crate::remote::ssh::remote_command(
         config,
         &["agent", "attach", &saved.name],
     ));
@@ -116,7 +116,7 @@ impl Session {
             let saved = self.saved.clone();
             let inspect = self.check_remote;
             let task = tokio::spawn(async move {
-                let result = crate::bootstrap::prepare(&config, &saved.host, inspect)
+                let result = crate::remote::bootstrap::prepare(&config, &saved.host, inspect)
                     .await
                     .map(|ended| ended.contains(&saved.name));
                 let _ = tx.send(result);
@@ -151,7 +151,7 @@ impl Session {
         command
             .args(args(config, &self.saved)?)
             .env("TERM", "xterm-256color");
-        let (master, child) = crate::async_io::spawn_pty(command, self.rows, self.cols)?;
+        let (master, child) = crate::terminal::async_io::spawn_pty(command, self.rows, self.cols)?;
         let (tx, output) = mpsc::channel(128);
         let reader = master.clone();
         let task = tokio::spawn(async move {
@@ -221,7 +221,7 @@ impl Session {
                     self.stopped = status.code().unwrap_or(1) != 255;
                     self.ended = status.code().unwrap_or(1) == 0;
                     if self.stopped && !self.ended {
-                        crate::bootstrap::invalidate(config, &self.saved.host);
+                        crate::remote::bootstrap::invalidate(config, &self.saved.host);
                         self.check_remote = true;
                         self.failed = true;
                     }

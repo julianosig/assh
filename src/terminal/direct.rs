@@ -1,5 +1,9 @@
 //! Transparent terminal stream. Render through the real terminal, without VT100 re-encoding.
-use crate::{config::Config, session::Session, ssh::Backoff, transfer};
+use crate::{
+    config::Config,
+    remote::{ssh::Backoff, transfer},
+    terminal::session::Session,
+};
 use anyhow::Result;
 use std::{io::Write, time::Instant};
 
@@ -31,7 +35,7 @@ enum OperationResult {
 }
 struct Operation {
     result: tokio::sync::oneshot::Receiver<Result<OperationResult>>,
-    _task: crate::async_io::Task<()>,
+    _task: crate::terminal::async_io::Task<()>,
 }
 fn operation(
     future: impl std::future::Future<Output = Result<OperationResult>> + Send + 'static,
@@ -39,11 +43,11 @@ fn operation(
     let (tx, result) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
         let _ = tx.send(future.await);
-        crate::async_io::changed();
+        crate::terminal::async_io::changed();
     });
     Operation {
         result,
-        _task: crate::async_io::Task(task),
+        _task: crate::terminal::async_io::Task(task),
     }
 }
 
@@ -79,7 +83,7 @@ async fn run_inner(
     saved.validate()?;
     let restoring = session.process.is_some();
     let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
-    let mut footer = crate::footer::Footer::new(cols, rows);
+    let mut footer = crate::terminal::footer::Footer::new(cols, rows);
     let mut current_title = titles
         .get(tab_index)
         .cloned()
@@ -102,14 +106,14 @@ async fn run_inner(
     session.stopped = false;
     crossterm::terminal::enable_raw_mode()?;
     let _guard = RawGuard;
-    let input = crate::async_io::TerminalFd::duplicate(0)?;
-    let display = crate::async_io::TerminalFd::duplicate(1)?;
+    let input = crate::terminal::async_io::TerminalFd::duplicate(0)?;
+    let display = crate::terminal::async_io::TerminalFd::duplicate(1)?;
     let mut output = Vec::new();
     footer.own_screen(session.parser.screen(), &mut output)?;
     footer.reserve(session.parser.screen(), &mut output)?;
     if restoring {
         let snapshot = session.parser.screen().state_formatted();
-        let mut parser = crate::session::new_parser(footer.content_rows(), cols);
+        let mut parser = crate::terminal::session::new_parser(footer.content_rows(), cols);
         footer.output(snapshot.as_bytes(), &mut parser, &mut output)?;
         // Preserve the real parser and its scrollback across tab switches.
     }
@@ -125,7 +129,7 @@ async fn run_inner(
     let mut backoff = Backoff::default();
     let mut retry_at = Instant::now();
     let mut started = Instant::now();
-    let mut viewport = crate::scroll::View::default();
+    let mut viewport = crate::terminal::scroll::View::default();
     let mut select_requested = false;
     let mut live_requested = false;
     let mut pending: Option<Operation> = None;
@@ -269,7 +273,7 @@ async fn run_inner(
         let n = tokio::select! {
             n = input.read(&mut bytes) => n?,
             _ = refresh.tick() => { continue; },
-            _ = crate::async_io::CHANGED.notified() => { continue; },
+            _ = crate::terminal::async_io::CHANGED.notified() => { continue; },
             _ = async { if let Some(deadline) = escape_deadline { tokio::time::sleep_until(deadline).await; } else { std::future::pending::<()>().await; } } => {
                 if let Some(bytes) = paste.flush_escape() { if viewport.active() { live_requested=true; } else { write_input(session, &bytes)?; } }
                 continue;
@@ -391,12 +395,12 @@ async fn run_inner(
                     PasteEvent::Bytes(bytes) => {
                         if footer.boundary() {
                             match viewport.mouse(&bytes, session.parser.screen(), &footer) {
-                                crate::scroll::Mouse::Local => continue,
-                                crate::scroll::Mouse::Remote(bytes) => {
+                                crate::terminal::scroll::Mouse::Local => continue,
+                                crate::terminal::scroll::Mouse::Remote(bytes) => {
                                     write_input(session, &bytes)?;
                                     continue;
                                 }
-                                crate::scroll::Mouse::Unrelated => {}
+                                crate::terminal::scroll::Mouse::Unrelated => {}
                             }
                         } else if bytes.starts_with(b"\x1b[<") {
                             continue;
@@ -460,10 +464,10 @@ async fn run_inner(
 
 async fn prompt(
     label: &str,
-    footer: &mut crate::footer::Footer,
+    footer: &mut crate::terminal::footer::Footer,
     screen: &vt100::Screen,
-    input: &crate::async_io::TerminalFd,
-    display: &crate::async_io::TerminalFd,
+    input: &crate::terminal::async_io::TerminalFd,
+    display: &crate::terminal::async_io::TerminalFd,
 ) -> Result<String> {
     let mut output = Vec::new();
     footer.prompt_line(screen, label, "", &mut output)?;

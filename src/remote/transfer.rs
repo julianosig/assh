@@ -1,6 +1,6 @@
 use crate::{
     config::Config,
-    ssh::{remote_command, shell_path, ssh_command},
+    remote::ssh::{remote_command, shell_path, ssh_command},
 };
 use anyhow::{Context, Result, bail};
 use std::{
@@ -44,12 +44,12 @@ pub fn receive(name: &str) -> Result<()> {
     let name = format!("{id}-{}", std::process::id());
     use std::os::unix::fs::PermissionsExt;
     // Programa em primeiro plano com outro usuário (su/sudo): o upload precisa ser legível por ele.
-    let shared = crate::share::recipient().and_then(|recipient| {
-        let dir = crate::share::base().ok()?.join(&name);
+    let shared = crate::platform::share::recipient().and_then(|recipient| {
+        let dir = crate::platform::share::base().ok()?.join(&name);
         fs::create_dir(&dir).ok()?;
         let granted = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
             .map_err(anyhow::Error::from)
-            .and_then(|()| crate::share::grant(&fs::File::open(&dir)?, recipient, true));
+            .and_then(|()| crate::platform::share::grant(&fs::File::open(&dir)?, recipient, true));
         if granted.is_err() {
             let _ = fs::remove_dir(&dir);
             return None;
@@ -73,7 +73,7 @@ pub fn receive(name: &str) -> Result<()> {
             .mode(0o600)
             .open(&path)?;
         if let Some(recipient) = recipient {
-            crate::share::grant(&output, recipient, false)?;
+            crate::platform::share::grant(&output, recipient, false)?;
         }
         std::io::copy(&mut std::io::stdin().lock(), &mut output)?;
         output.sync_all()?;
@@ -98,10 +98,11 @@ pub async fn upload(config: &Config, host: &str, path: &Path) -> Result<String> 
     if !path.is_file() {
         bail!("Selecione um arquivo regular: {}", path.display());
     }
-    crate::bootstrap::ensure(config, host).await?;
+    crate::remote::bootstrap::ensure(config, host).await?;
     let filename = path.file_name().context("Nome inválido")?.to_string_lossy();
     let command = remote_command(config, &["file", "put", &filename]);
-    let output = crate::bootstrap::output(config, host, &command, Some(path.to_owned())).await?;
+    let output =
+        crate::remote::bootstrap::output(config, host, &command, Some(path.to_owned())).await?;
     if !output.status.success() {
         bail!("Upload falhou: {}", String::from_utf8_lossy(&output.stderr));
     }
@@ -112,7 +113,7 @@ pub async fn upload(config: &Config, host: &str, path: &Path) -> Result<String> 
     Ok(remote)
 }
 pub async fn download(config: &Config, host: &str, path: &str) -> Result<PathBuf> {
-    crate::bootstrap::ensure(config, host).await?;
+    crate::remote::bootstrap::ensure(config, host).await?;
     let name = Path::new(path).file_name().context("Nome inválido")?;
     let dir = dirs::home_dir()
         .context("HOME indisponível")?
@@ -150,7 +151,9 @@ enum ClipboardContent {
     Text(String),
 }
 #[cfg(target_os = "macos")]
-fn clipboard_content(clipboard: &crate::clipboard::Clipboard) -> Result<ClipboardContent> {
+fn clipboard_content(
+    clipboard: &crate::platform::clipboard::Clipboard,
+) -> Result<ClipboardContent> {
     if let Ok(files) = clipboard.files()
         && !files.is_empty()
     {
@@ -163,16 +166,17 @@ fn clipboard_content(clipboard: &crate::clipboard::Clipboard) -> Result<Clipboar
 }
 #[cfg(target_os = "macos")]
 pub async fn clipboard_paste(config: &Config, host: &str) -> Result<String> {
-    let content =
-        tokio::task::spawn_blocking(|| clipboard_content(&crate::clipboard::Clipboard::general()))
-            .await??;
+    let content = tokio::task::spawn_blocking(|| {
+        clipboard_content(&crate::platform::clipboard::Clipboard::general())
+    })
+    .await??;
     paste_content(config, host, content).await
 }
 #[cfg(all(target_os = "macos", test))]
 async fn clipboard_paste_from(
     config: &Config,
     host: &str,
-    clipboard: &crate::clipboard::Clipboard,
+    clipboard: &crate::platform::clipboard::Clipboard,
 ) -> Result<String> {
     paste_content(config, host, clipboard_content(clipboard)?).await
 }
@@ -227,7 +231,7 @@ pub async fn clipboard_paste(_config: &Config, _host: &str) -> Result<String> {
 
 #[cfg(target_os = "macos")]
 pub fn copy_download(path: &Path) -> Result<()> {
-    crate::clipboard::Clipboard::general().set_download(path)
+    crate::platform::clipboard::Clipboard::general().set_download(path)
 }
 #[cfg(not(target_os = "macos"))]
 pub fn copy_download(_path: &Path) -> Result<()> {
@@ -267,8 +271,8 @@ mod tests {
             host: &host,
             paths: vec![],
         };
-        let board = crate::clipboard::Clipboard::private();
-        let png = include_bytes!("../tests/fixtures/pixel.png");
+        let board = crate::platform::clipboard::Clipboard::private();
+        let png = include_bytes!("../../tests/fixtures/pixel.png");
         board.set_image(png)?;
         let pasted = clipboard_paste_from(&config, &host, &board).await?;
         let image_path = shell_words::split(&pasted)?.remove(0);

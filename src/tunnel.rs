@@ -1,8 +1,8 @@
-use crate::async_io::{Task, changed};
 use crate::state::{SavedTunnel, Store};
+use crate::terminal::async_io::{Task, changed};
 use crate::{
     config::{Config, Tunnel},
-    ssh::{Backoff, common_args, safe_text},
+    remote::ssh::{Backoff, common_args, safe_text},
 };
 use std::{
     process::Stdio,

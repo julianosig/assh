@@ -1,7 +1,7 @@
 //! First-connection installation from trusted binaries bundled with the client.
 use crate::{
     config::Config,
-    ssh::{remote_command, shell_path, ssh_command},
+    remote::ssh::{remote_command, shell_path, ssh_command},
 };
 use anyhow::{Context, Result, bail};
 use std::{

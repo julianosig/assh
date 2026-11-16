@@ -1,19 +1,14 @@
 mod agent;
-mod async_io;
-mod bootstrap;
-#[cfg(target_os = "macos")]
-mod clipboard;
 mod config;
-mod direct;
-mod footer;
-mod scroll;
-mod session;
-mod share;
-mod ssh;
+mod platform;
+mod remote;
 mod state;
-mod transfer;
+mod terminal;
 mod tunnel;
 mod ui;
+
+use remote::{ssh, transfer};
+use terminal::async_io;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};

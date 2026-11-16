@@ -1,6 +1,6 @@
 //! Local terminal history for inline applications, remote mouse events for
 //! applications that request them. The physical screen belongs to assh.
-use crate::footer::Footer;
+use crate::terminal::footer::Footer;
 
 #[derive(Default)]
 pub struct View {
@@ -157,7 +157,7 @@ impl View {
 mod tests {
     use super::*;
     fn parser() -> vt100::Parser {
-        let mut p = crate::session::new_parser(9, 90);
+        let mut p = crate::terminal::session::new_parser(9, 90);
         for i in 0..80 {
             p.process(format!("linha {i}\r\n").as_bytes());
         }

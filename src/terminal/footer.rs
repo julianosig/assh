@@ -858,8 +858,8 @@ mod tests {
     }
     fn setup() -> (Footer, vt100::Parser, vt100::Parser) {
         let mut f = Footer::new(90, 15);
-        let logical = crate::session::new_parser(f.content_rows(), 90);
-        let mut physical = crate::session::new_parser(15, 90);
+        let logical = crate::terminal::session::new_parser(f.content_rows(), 90);
+        let mut physical = crate::terminal::session::new_parser(15, 90);
         let mut output = vec![];
         f.reserve(logical.screen(), &mut output).unwrap();
         physical.process(&output);
