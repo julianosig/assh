@@ -1,6 +1,5 @@
 //! Per-user, detached PTY owner. SSH bridges attach to its private Unix socket.
 use anyhow::{Context, Result, bail};
-use fs2::FileExt;
 use portable_pty::{CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -306,8 +305,7 @@ pub fn serve(dir: &Path) -> Result<()> {
         .write(true)
         .mode(0o600)
         .open(dir.join("agent.lock"))?;
-    lock.try_lock_exclusive()
-        .context("Agente já está rodando")?;
+    lock.try_lock().context("Agente já está rodando")?;
     fs::write(dir.join("agent.pid"), std::process::id().to_string())?;
     let path = dir.join("agent.sock");
     if path.exists() {

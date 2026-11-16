@@ -1,6 +1,5 @@
 use crate::config::valid_host;
 use anyhow::{Context, Result, bail};
-use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
@@ -90,7 +89,7 @@ impl Store {
             .read(true)
             .write(true)
             .open(dir.join("instance.lock"))?;
-        lock.try_lock_exclusive()
+        lock.try_lock()
             .context("Já existe um assh usando este diretório de estado")?;
         Ok(Self {
             path: dir.join("sessions.json"),
@@ -166,6 +165,8 @@ mod tests {
             }])
             .unwrap();
         assert_eq!(store.load().unwrap()[0].name, "assh-1");
+        drop(store);
+        assert!(Store::open(dir.path()).is_ok());
     }
     #[test]
     fn no_remote_shell_injection() {
