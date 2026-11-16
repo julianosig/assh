@@ -1,0 +1,636 @@
+//! Transparent terminal stream. Render through the real terminal, without VT100 re-encoding.
+use crate::{config::Config, session::Session, ssh::Backoff, transfer};
+use anyhow::Result;
+use std::{io::Write, time::Instant};
+
+struct RawGuard;
+impl Drop for RawGuard {
+    fn drop(&mut self) {
+        let _ = crossterm::terminal::disable_raw_mode();
+        let _ = std::io::stdout().write_all(
+            b"\x18\x1b\\\x1b[r\x1b[?6l\x1b[?1007h\x1b[?9;1000;1002;1003;1005;1006;1015;1016l\x1b[?2004l\x1b[?1049l\x1b[0m\x1b[?25h",
+        );
+    }
+}
+
+#[derive(Debug)]
+pub enum Exit {
+    Tunnel,
+    Dashboard,
+    SessionEnded,
+    Failed(u32, String),
+    Quit,
+    Next,
+    Previous,
+    Select(usize),
+}
+
+enum OperationResult {
+    Paste(String),
+    Download,
+}
+struct Operation {
+    result: tokio::sync::oneshot::Receiver<Result<OperationResult>>,
+    _task: crate::async_io::Task<()>,
+}
+fn operation(
+    future: impl std::future::Future<Output = Result<OperationResult>> + Send + 'static,
+) -> Operation {
+    let (tx, result) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
+        let _ = tx.send(future.await);
+        crate::async_io::changed();
+    });
+    Operation {
+        result,
+        _task: crate::async_io::Task(task),
+    }
+}
+
+pub async fn run(
+    config: &Config,
+    session: &mut Session,
+    running: &std::sync::atomic::AtomicBool,
+    tab_index: usize,
+    titles: Vec<String>,
+    rename: impl FnMut(&str) -> Result<String>,
+) -> Result<Exit> {
+    let result = run_inner(config, session, running, tab_index, titles, rename).await;
+    // Cancelling a transfer must not leave subsequent keyboard input deferred.
+    session.deferred_input = None;
+    if matches!(
+        result,
+        Ok(Exit::Dashboard | Exit::Tunnel | Exit::Next | Exit::Previous | Exit::Select(_))
+    ) {
+        session.status = "aba salva · conexão SSH preservada".into();
+    }
+    result
+}
+
+async fn run_inner(
+    config: &Config,
+    session: &mut Session,
+    running: &std::sync::atomic::AtomicBool,
+    tab_index: usize,
+    titles: Vec<String>,
+    mut rename: impl FnMut(&str) -> Result<String>,
+) -> Result<Exit> {
+    let saved = session.saved.clone();
+    saved.validate()?;
+    let restoring = session.process.is_some();
+    let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
+    let mut footer = crate::footer::Footer::new(cols, rows);
+    let mut current_title = titles
+        .get(tab_index)
+        .cloned()
+        .unwrap_or_else(|| saved.display_title().to_string());
+    let titles_len = titles.len();
+    footer.set_tabs(tab_index, titles);
+    session.resize(footer.content_rows(), cols);
+    if restoring {
+        if let Some(process) = &mut session.process {
+            for _ in 0..128 {
+                let Ok(bytes) = process.output.try_recv() else {
+                    break;
+                };
+                session.parser.process(&bytes);
+            }
+        }
+    } else {
+        session.spawn(config).await?;
+    }
+    session.stopped = false;
+    crossterm::terminal::enable_raw_mode()?;
+    let _guard = RawGuard;
+    let input = crate::async_io::TerminalFd::duplicate(0)?;
+    let display = crate::async_io::TerminalFd::duplicate(1)?;
+    let mut output = Vec::new();
+    footer.own_screen(session.parser.screen(), &mut output)?;
+    footer.reserve(session.parser.screen(), &mut output)?;
+    if restoring {
+        let snapshot = session.parser.screen().state_formatted();
+        let mut parser = crate::session::new_parser(footer.content_rows(), cols);
+        footer.output(snapshot.as_bytes(), &mut parser, &mut output)?;
+        // Preserve the real parser and its scrollback across tab switches.
+    }
+    let mut status = String::from(if restoring {
+        "SSH ativo · sessão retomada"
+    } else {
+        "conectando"
+    });
+    let mut awaiting_output = !restoring;
+    let mut prefix = false;
+    let mut prefix_byte = 0u8;
+    let mut paste = PasteRouter::default();
+    let mut backoff = Backoff::default();
+    let mut retry_at = Instant::now();
+    let mut started = Instant::now();
+    let mut viewport = crate::scroll::View::default();
+    let mut select_requested = false;
+    let mut live_requested = false;
+    let mut pending: Option<Operation> = None;
+    let mut refresh = tokio::time::interval(std::time::Duration::from_millis(100));
+    while running.load(std::sync::atomic::Ordering::Relaxed) {
+        if let Some(job) = &mut pending
+            && let Ok(result) = job.result.try_recv()
+        {
+            pending = None;
+            let deferred = session.deferred_input.take();
+            match result {
+                Ok(OperationResult::Paste(text)) => {
+                    paste_text(session, &text)?;
+                    status = "clipboard enviado".into();
+                }
+                Ok(OperationResult::Download) => status = "arquivo copiado ao clipboard".into(),
+                Err(error) => status = format!("erro transferência: {error}"),
+            }
+            if let Some(bytes) = deferred {
+                write_input(session, &bytes)?;
+            }
+            footer.invalidate();
+        }
+        let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
+        let resized = footer.resize(cols, rows);
+        session.resize(footer.content_rows(), cols);
+        if resized {
+            viewport.resize(footer.content_rows(), cols);
+            footer.reserve(session.parser.screen(), &mut output)?;
+        }
+        if let Some(process) = &mut session.process {
+            for _ in 0..4 {
+                let Ok(bytes) = process.output.try_recv() else {
+                    break;
+                };
+                if awaiting_output {
+                    status = "SSH ativo".into();
+                    awaiting_output = false;
+                }
+                let start = output.len();
+                footer.output(&bytes, &mut session.parser, &mut output)?;
+                if viewport.active() {
+                    output.truncate(start);
+                }
+            }
+            output.flush()?;
+            if started.elapsed().as_secs() > 60 {
+                backoff.reset();
+            }
+            if let Some(exit_status) = process.child.try_wait()? {
+                for _ in 0..128 {
+                    let Ok(bytes) = process.output.try_recv() else {
+                        break;
+                    };
+                    footer.output(&bytes, &mut session.parser, &mut output)?;
+                }
+                output.flush()?;
+                if exit_status.code().unwrap_or(1) != 255 {
+                    return Ok(if exit_status.code().unwrap_or(1) == 0 {
+                        Exit::SessionEnded
+                    } else {
+                        Exit::Failed(
+                            exit_status.code().unwrap_or(1) as u32,
+                            session.parser.screen().contents(),
+                        )
+                    });
+                }
+                session.process = None;
+                retry_at = Instant::now() + backoff.next(config.reconnect_max_seconds);
+                footer.reset_stream(&mut output)?;
+                status = "reconectando... r tenta agora".into();
+            }
+        } else if Instant::now() >= retry_at {
+            match if session.prepare(config)? {
+                session.spawn(config).await
+            } else {
+                Ok(())
+            } {
+                Ok(()) => {
+                    started = Instant::now();
+                    awaiting_output = true;
+                    footer.reserve(session.parser.screen(), &mut output)?;
+                }
+                Err(error) => {
+                    status = format!("falha: {error}");
+                    footer.invalidate();
+                    retry_at = Instant::now() + backoff.next(config.reconnect_max_seconds);
+                }
+            }
+        }
+        if footer.boundary() {
+            if live_requested {
+                viewport.live();
+                live_requested = false;
+                select_requested = false;
+            }
+            if select_requested {
+                viewport.select(session.parser.screen());
+                select_requested = false;
+            }
+            if viewport.dirty {
+                footer.select_locally(viewport.selection, session.parser.screen(), &mut output)?;
+                footer.paint_view(viewport.screen(session.parser.screen()), &mut output)?;
+                footer.invalidate();
+                let message = if viewport.active() {
+                    viewport.status()
+                } else {
+                    status.clone()
+                };
+                footer.draw(
+                    viewport.screen(session.parser.screen()),
+                    &saved.host,
+                    &message,
+                    prefix,
+                    &mut output,
+                )?;
+                if viewport.active() {
+                    output.extend_from_slice(b"\x1b[?25l");
+                }
+                viewport.dirty = false;
+            }
+        }
+        if !viewport.active() {
+            footer.draw(
+                session.parser.screen(),
+                &saved.host,
+                &status,
+                prefix,
+                &mut output,
+            )?;
+        }
+        display.write_all(&output).await?;
+        output.clear();
+        let mut bytes = [0; 8192];
+        let escape_deadline = paste
+            .escape_since
+            .filter(|_| !paste.candidate.is_empty())
+            .map(|time| {
+                tokio::time::Instant::from_std(time + std::time::Duration::from_millis(30))
+            });
+        let n = tokio::select! {
+            n = input.read(&mut bytes) => n?,
+            _ = refresh.tick() => { continue; },
+            _ = crate::async_io::CHANGED.notified() => { continue; },
+            _ = async { if let Some(deadline) = escape_deadline { tokio::time::sleep_until(deadline).await; } else { std::future::pending::<()>().await; } } => {
+                if let Some(bytes) = paste.flush_escape() { if viewport.active() { live_requested=true; } else { write_input(session, &bytes)?; } }
+                continue;
+            },
+        };
+        if n == 0 {
+            return Ok(Exit::Dashboard);
+        }
+        for &byte in &bytes[..n] {
+            if paste.is_idle() && matches!(byte, 0 | 2) && !prefix {
+                prefix = true;
+                prefix_byte = byte;
+                footer.invalidate();
+                continue;
+            }
+            if prefix {
+                prefix = false;
+                footer.invalidate();
+                if byte == prefix_byte {
+                    write_input(session, &[byte])?;
+                    continue;
+                }
+                if byte == b'm' {
+                    if viewport.selection {
+                        live_requested = true;
+                    } else {
+                        select_requested = true;
+                    }
+                    continue;
+                }
+                if viewport.active() {
+                    live_requested = true;
+                }
+                match byte {
+                    b't' => return Ok(Exit::Tunnel),
+                    b'd' => return Ok(Exit::Dashboard),
+                    b'q' => return Ok(Exit::Quit),
+                    b']' | b'/' => return Ok(Exit::Next),
+                    b'[' => return Ok(Exit::Previous),
+                    digit @ b'1'..=b'9' => {
+                        let index = (digit - b'1') as usize;
+                        if index != tab_index && index < titles_len {
+                            return Ok(Exit::Select(index));
+                        }
+                    }
+                    b',' => {
+                        let title = prompt(
+                            &format!("Nome da aba (atual: {current_title}): "),
+                            &mut footer,
+                            session.parser.screen(),
+                            &input,
+                            &display,
+                        )
+                        .await?;
+                        if !title.trim().is_empty() {
+                            match rename(&title) {
+                                Ok(title) => {
+                                    current_title = title.clone();
+                                    session.saved.set_title(&title)?;
+                                    footer.rename_current(title);
+                                    status = "nome salvo".into();
+                                }
+                                Err(error) => status = format!("erro ao renomear: {error}"),
+                            }
+                        }
+                    }
+                    b'r' => {
+                        session.process = None;
+                        retry_at = Instant::now();
+                        backoff.reset();
+                        footer.reset_stream(&mut output)?;
+                        status = "reconectando...".into();
+                    }
+                    b'p' => {
+                        if pending.is_none() {
+                            let config = config.clone();
+                            let host = saved.host.clone();
+                            session.deferred_input = Some(Vec::new());
+                            pending = Some(operation(async move {
+                                transfer::clipboard_paste(&config, &host)
+                                    .await
+                                    .map(OperationResult::Paste)
+                            }));
+                            status = "transferindo clipboard… · atalhos disponíveis".into();
+                        }
+                    }
+                    b'g' => {
+                        let path = prompt(
+                            "Baixar caminho remoto: ",
+                            &mut footer,
+                            session.parser.screen(),
+                            &input,
+                            &display,
+                        )
+                        .await?;
+                        if !path.is_empty() && pending.is_none() {
+                            let config = config.clone();
+                            let host = saved.host.clone();
+                            pending = Some(operation(async move {
+                                let path = transfer::download(&config, &host, &path).await?;
+                                tokio::task::spawn_blocking(move || transfer::copy_download(&path))
+                                    .await??;
+                                Ok(OperationResult::Download)
+                            }));
+                            status = "baixando arquivo… · atalhos disponíveis".into();
+                        }
+                    }
+                    _ => {
+                        status = "Atalho desconhecido. Veja as teclas abaixo.".into();
+                    }
+                }
+                continue;
+            }
+            if let Some(event) = paste.push(byte) {
+                if session.process.is_none() {
+                    continue;
+                }
+                match event {
+                    PasteEvent::Bytes(bytes) => {
+                        if footer.boundary() {
+                            match viewport.mouse(&bytes, session.parser.screen(), &footer) {
+                                crate::scroll::Mouse::Local => continue,
+                                crate::scroll::Mouse::Remote(bytes) => {
+                                    write_input(session, &bytes)?;
+                                    continue;
+                                }
+                                crate::scroll::Mouse::Unrelated => {}
+                            }
+                        } else if bytes.starts_with(b"\x1b[<") {
+                            continue;
+                        }
+                        if viewport.selection {
+                            if matches!(bytes.as_slice(), [3] | [13] | [10]) {
+                                live_requested = true;
+                            }
+                            continue;
+                        }
+                        if viewport.active() {
+                            live_requested = true;
+                        }
+                        if let Some(bytes) = footer.input(&bytes) {
+                            write_input(session, &bytes)?;
+                        }
+                    }
+                    PasteEvent::Paste(bytes) => {
+                        if viewport.selection {
+                            continue;
+                        }
+                        if viewport.active() {
+                            live_requested = true;
+                        }
+                        let replacement = std::str::from_utf8(&bytes).ok().and_then(local_files);
+                        if let Some(files) = replacement.filter(|_| pending.is_none()) {
+                            let config = config.clone();
+                            let host = saved.host.clone();
+                            session.deferred_input = Some(Vec::new());
+                            pending = Some(operation(async move {
+                                let mut paths = Vec::new();
+                                for file in files {
+                                    paths.push(
+                                        shell_words::quote(
+                                            &transfer::upload(
+                                                &config,
+                                                &host,
+                                                std::path::Path::new(&file),
+                                            )
+                                            .await?,
+                                        )
+                                        .into_owned(),
+                                    );
+                                }
+                                Ok(OperationResult::Paste(paths.join(" ")))
+                            }));
+                            status = "enviando arquivos… · atalhos disponíveis".into();
+                            footer.invalidate();
+                        } else {
+                            write_input(session, b"\x1b[200~")?;
+                            write_input(session, &bytes)?;
+                            write_input(session, b"\x1b[201~")?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(Exit::Quit)
+}
+
+async fn prompt(
+    label: &str,
+    footer: &mut crate::footer::Footer,
+    screen: &vt100::Screen,
+    input: &crate::async_io::TerminalFd,
+    display: &crate::async_io::TerminalFd,
+) -> Result<String> {
+    let mut output = Vec::new();
+    footer.prompt_line(screen, label, "", &mut output)?;
+    let mut bytes = vec![];
+    loop {
+        let mut byte = [0];
+        display.write_all(&output).await?;
+        output.clear();
+        if input.read(&mut byte).await? == 0 {
+            return Ok(String::new());
+        }
+        match byte[0] {
+            b'\r' | b'\n' => break,
+            3 | 27 => return Ok(String::new()),
+            127 | 8 => {
+                bytes.pop();
+                while !bytes.is_empty() && std::str::from_utf8(&bytes).is_err() {
+                    bytes.pop();
+                }
+            }
+            byte if byte >= 32 && bytes.len() < 4096 => {
+                bytes.push(byte);
+            }
+            _ => {}
+        }
+        footer.prompt_line(screen, label, &String::from_utf8_lossy(&bytes), &mut output)?;
+    }
+    Ok(String::from_utf8(bytes)?)
+}
+fn write_input(session: &mut Session, bytes: &[u8]) -> Result<()> {
+    if session.write(bytes).is_err() {
+        session.process = None;
+    }
+    Ok(())
+}
+
+fn paste_text(session: &mut Session, text: &str) -> Result<()> {
+    let bracketed = session.parser.screen().bracketed_paste();
+    if bracketed {
+        write_input(session, b"\x1b[200~")?;
+    }
+    write_input(session, text.as_bytes())?;
+    if bracketed {
+        write_input(session, b"\x1b[201~")?;
+    }
+    Ok(())
+}
+fn local_files(text: &str) -> Option<Vec<String>> {
+    let files = shell_words::split(text).ok()?;
+    if files.is_empty()
+        || !files
+            .iter()
+            .all(|path| std::path::Path::new(path).is_file())
+    {
+        None
+    } else {
+        Some(files)
+    }
+}
+
+enum PasteEvent {
+    Bytes(Vec<u8>),
+    Paste(Vec<u8>),
+}
+#[derive(Default)]
+struct PasteRouter {
+    candidate: Vec<u8>,
+    paste: Option<Vec<u8>>,
+    escape_since: Option<Instant>,
+}
+impl PasteRouter {
+    fn is_idle(&self) -> bool {
+        self.candidate.is_empty() && self.paste.is_none()
+    }
+    fn push(&mut self, byte: u8) -> Option<PasteEvent> {
+        if let Some(paste) = &mut self.paste {
+            paste.push(byte);
+            if paste.ends_with(b"\x1b[201~") {
+                paste.truncate(paste.len() - 6);
+                return Some(PasteEvent::Paste(self.paste.take().unwrap()));
+            }
+            if paste.len() > 64 * 1024 * 1024 {
+                let mut bytes = b"\x1b[200~".to_vec();
+                bytes.extend(self.paste.take().unwrap());
+                return Some(PasteEvent::Bytes(bytes));
+            }
+            return None;
+        }
+        if !self.candidate.is_empty() || byte == 27 {
+            if self.candidate.is_empty() {
+                self.escape_since = Some(Instant::now());
+            }
+            self.candidate.push(byte);
+            if self.candidate == b"\x1b" || self.candidate == b"\x1b[" {
+                return None;
+            }
+            if self.candidate.starts_with(b"\x1b[M") && self.candidate.len() < 6 {
+                return None;
+            }
+            if self.candidate.starts_with(b"\x1b[")
+                && self.candidate.len() > 2
+                && !((0x40..=0x7e).contains(&byte))
+                && self.candidate.len() < 256
+                && !self.candidate.starts_with(b"\x1b[M")
+            {
+                return None;
+            }
+            if self.candidate == b"\x1b[200~" {
+                self.candidate.clear();
+                self.paste = Some(vec![]);
+                return None;
+            }
+            return Some(PasteEvent::Bytes(std::mem::take(&mut self.candidate)));
+        }
+        Some(PasteEvent::Bytes(vec![byte]))
+    }
+    fn flush_escape(&mut self) -> Option<Vec<u8>> {
+        if !self.candidate.is_empty()
+            && self
+                .escape_since
+                .is_some_and(|time| time.elapsed().as_millis() >= 30)
+        {
+            return Some(std::mem::take(&mut self.candidate));
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn split_paste_and_terminal_replies_preserve_bytes() {
+        let mut router = PasteRouter::default();
+        let mut events = vec![];
+        for byte in b"\x1b_Gi=1;OK\x1b\\\x1b[200~hello\x1b[201~" {
+            if let Some(event) = router.push(*byte) {
+                events.push(event);
+            }
+        }
+        let mut raw = vec![];
+        let mut pasted = vec![];
+        for event in events {
+            match event {
+                PasteEvent::Bytes(bytes) => raw.extend(bytes),
+                PasteEvent::Paste(bytes) => pasted = bytes,
+            }
+        }
+        assert_eq!(raw, b"\x1b_Gi=1;OK\x1b\\");
+        assert_eq!(pasted, b"hello");
+    }
+    #[test]
+    fn fragmented_cursor_and_mouse_replies_are_grouped_for_translation() {
+        let mut router = PasteRouter::default();
+        let mut messages = vec![];
+        for byte in b"\x1b[5;10R\x1b[<0;10;5M\x1b[M !!" {
+            if let Some(PasteEvent::Bytes(bytes)) = router.push(*byte) {
+                messages.push(bytes);
+            }
+        }
+        assert_eq!(
+            messages,
+            [
+                b"\x1b[5;10R".to_vec(),
+                b"\x1b[<0;10;5M".to_vec(),
+                b"\x1b[M !!".to_vec()
+            ]
+        );
+    }
+}

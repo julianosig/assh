@@ -1,0 +1,109 @@
+#![cfg(unix)]
+use std::{
+    fs,
+    io::{Read, Write},
+    os::unix::net::UnixStream,
+    path::Path,
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+struct Agent(Child);
+impl Drop for Agent {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+fn frame(socket: &mut UnixStream, tag: u8, bytes: &[u8]) {
+    socket.write_all(&[tag]).unwrap();
+    socket
+        .write_all(&(bytes.len() as u32).to_be_bytes())
+        .unwrap();
+    socket.write_all(bytes).unwrap();
+}
+fn query(dir: &Path) -> serde_json::Value {
+    let mut socket = UnixStream::connect(dir.join("agent.sock")).unwrap();
+    frame(&mut socket, b'l', b"");
+    let mut bytes = vec![];
+    socket.read_to_end(&mut bytes).unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+fn attach(dir: &Path) -> UnixStream {
+    let mut socket = UnixStream::connect(dir.join("agent.sock")).unwrap();
+    frame(
+        &mut socket,
+        b'a',
+        br#"{"name":"test-session","rows":24,"cols":80}"#,
+    );
+    socket
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    socket
+}
+fn read_until(socket: &mut UnixStream, needle: &[u8]) -> Vec<u8> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut output = vec![];
+    loop {
+        let mut buf = [0; 8192];
+        let n = socket.read(&mut buf).unwrap();
+        assert!(n > 0);
+        output.extend(&buf[..n]);
+        if output.windows(needle.len()).any(|w| w == needle) {
+            return output;
+        }
+        assert!(Instant::now() < deadline);
+    }
+}
+#[test]
+fn detach_preserves_shell_and_original_protocol_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let child = Command::new(env!("CARGO_BIN_EXE_assh"))
+        .args(["agent", "--runtime", runtime.to_str().unwrap(), "serve"])
+        .env("HOME", dir.path())
+        .env("SHELL", "/bin/sh")
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let _agent = Agent(child);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !runtime.join("agent.sock").exists() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(20));
+    }
+    let mut first = attach(&runtime);
+    frame(
+        &mut first,
+        b'i',
+        b"export ASSH_TOKEN=preserved\nprintf '\\nREADY_NATIVE\\n'\n",
+    );
+    read_until(&mut first, b"\r\nREADY_NATIVE\r\n");
+    let before = query(&runtime)[0]["pid"].clone();
+    first.shutdown(std::net::Shutdown::Both).unwrap();
+    drop(first);
+    let mut second = attach(&runtime);
+    read_until(&mut second, b"\r\nREADY_NATIVE\r\n");
+    frame(&mut second,b'i',b"printf '\\nTOKEN=%s\\n' \"$ASSH_TOKEN\"\nprintf '\\033]52;c;dGVzdA==\\007\\033_Gi=31;OK\\033\\\\'\n");
+    let bytes = read_until(&mut second, b"\x1b_Gi=31;OK\x1b\\");
+    assert!(
+        bytes
+            .windows(b"\x1b]52;c;dGVzdA==\x07".len())
+            .any(|w| w == b"\x1b]52;c;dGVzdA==\x07")
+    );
+    assert!(
+        bytes
+            .windows(b"TOKEN=preserved".len())
+            .any(|w| w == b"TOKEN=preserved")
+    );
+    assert_eq!(query(&runtime)[0]["pid"], before);
+    let mut kill = UnixStream::connect(runtime.join("agent.sock")).unwrap();
+    kill.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    frame(&mut kill, b'k', b"test-session");
+    let mut response = vec![];
+    kill.read_to_end(&mut response).unwrap();
+    assert_eq!(query(&runtime).as_array().unwrap().len(), 0);
+    assert!(fs::metadata(runtime.join("agent.pid")).is_ok());
+}

@@ -1,0 +1,218 @@
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashSet,
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub auto_install: bool,
+    pub remote_binary: String,
+    pub remote_runtime: Option<String>,
+    pub ssh_config: PathBuf,
+    pub restore_sessions: bool,
+    pub keep_alive_seconds: u32,
+    pub keep_alive_count: u32,
+    pub connect_timeout_seconds: u32,
+    pub reconnect_max_seconds: u64,
+    pub tunnels: Vec<Tunnel>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            auto_install: true,
+            remote_binary: "~/.local/bin/assh".into(),
+            remote_runtime: None,
+            ssh_config: dirs::home_dir().unwrap_or_default().join(".ssh/config"),
+            restore_sessions: true,
+            keep_alive_seconds: 15,
+            keep_alive_count: 3,
+            connect_timeout_seconds: 10,
+            reconnect_max_seconds: 60,
+            tunnels: vec![],
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tunnel {
+    pub name: String,
+    pub host: String,
+    pub kind: TunnelKind,
+    /// OpenSSH forwarding specification, for example 127.0.0.1:5433:localhost:5432.
+    pub forward: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+fn yes() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TunnelKind {
+    Local,
+    Remote,
+    Dynamic,
+}
+impl TunnelKind {
+    pub fn flag(self) -> &'static str {
+        match self {
+            Self::Local => "-L",
+            Self::Remote => "-R",
+            Self::Dynamic => "-D",
+        }
+    }
+}
+
+pub fn valid_host(host: &str) -> bool {
+    !host.is_empty()
+        && !host.starts_with('-')
+        && !host.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Self> {
+        let mut config = if path.exists() {
+            toml::from_str::<Self>(&fs::read_to_string(path)?)
+                .with_context(|| format!("Configuração inválida: {}", path.display()))?
+        } else {
+            Self::default()
+        };
+        config.ssh_config = expand_home(&config.ssh_config);
+        if config.ssh_config.is_relative() {
+            config.ssh_config = path
+                .parent()
+                .unwrap_or(Path::new("."))
+                .join(&config.ssh_config);
+        }
+        if config.ssh_config != Self::default().ssh_config && !config.ssh_config.is_file() {
+            bail!(
+                "Arquivo SSH não encontrado: {}",
+                config.ssh_config.display()
+            );
+        }
+        if config.keep_alive_seconds == 0
+            || config.keep_alive_count == 0
+            || config.connect_timeout_seconds == 0
+            || config.reconnect_max_seconds == 0
+        {
+            bail!("Keep-alive, timeout e limite de reconexão devem ser maiores que zero");
+        }
+        let mut names = HashSet::new();
+        for tunnel in &config.tunnels {
+            if !valid_host(&tunnel.host)
+                || tunnel.name.is_empty()
+                || !names.insert(&tunnel.name)
+                || tunnel.forward.is_empty()
+                || tunnel.forward.chars().any(char::is_whitespace)
+            {
+                bail!("Túnel inválido ou nome duplicado: {}", tunnel.name);
+            }
+        }
+        Ok(config)
+    }
+}
+
+pub fn expand_home(path: &Path) -> PathBuf {
+    match path.to_str().and_then(|p| p.strip_prefix("~/")) {
+        Some(rest) => dirs::home_dir().unwrap_or_default().join(rest),
+        None => path.to_path_buf(),
+    }
+}
+
+/// Discover only literal aliases. OpenSSH itself evaluates Host/Match/options at connection time.
+pub fn discover_hosts(path: &Path) -> Result<Vec<String>> {
+    let mut hosts = HashSet::new();
+    let mut visited = HashSet::new();
+    if path.exists() {
+        discover(path, &mut visited, &mut hosts)?;
+    }
+    let mut hosts: Vec<_> = hosts.into_iter().collect();
+    hosts.sort();
+    Ok(hosts)
+}
+
+fn discover(
+    path: &Path,
+    visited: &mut HashSet<PathBuf>,
+    hosts: &mut HashSet<String>,
+) -> Result<()> {
+    let canonical =
+        fs::canonicalize(path).with_context(|| format!("Include SSH: {}", path.display()))?;
+    if !visited.insert(canonical.clone()) {
+        return Ok(());
+    }
+    if visited.len() > 256 {
+        bail!("Mais de 256 arquivos Include SSH");
+    }
+    for line in fs::read_to_string(&canonical)?.lines() {
+        // shell_words handles quotes and comments; '=' is legal between keyword and value.
+        let normalized = line.trim_start();
+        let split = normalized.find(|c: char| c.is_whitespace() || c == '=');
+        let Some(split) = split else { continue };
+        let key = &normalized[..split];
+        let values = normalized[split..]
+            .trim_start()
+            .trim_start_matches('=')
+            .trim_start();
+        if !(key.eq_ignore_ascii_case("host") || key.eq_ignore_ascii_case("include")) {
+            continue;
+        }
+        let words = shell_words::split(values)
+            .with_context(|| format!("Linha SSH inválida em {}", path.display()))?;
+        if key.eq_ignore_ascii_case("host") {
+            for host in words {
+                if valid_host(&host) && !host.contains(['*', '?', '!', '[', ']']) {
+                    hosts.insert(host);
+                }
+            }
+        } else {
+            for pattern in words {
+                let mut pattern = expand_home(Path::new(&pattern));
+                if pattern.is_relative() {
+                    // OpenSSH resolves user Include paths against ~/.ssh, not the including file.
+                    pattern = dirs::home_dir()
+                        .unwrap_or_default()
+                        .join(".ssh")
+                        .join(pattern);
+                }
+                for entry in glob::glob(&pattern.to_string_lossy())? {
+                    discover(&entry?, visited, hosts)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn aliases_includes_cycles_and_quotes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("config");
+        let extra = dir.path().join("extra");
+        fs::write(
+            &root,
+            format!(
+                "Host=prod staging *.internal !excluded\nInclude \"{}\"\nHost prod # comment\n",
+                extra.display()
+            ),
+        )
+        .unwrap();
+        fs::write(&extra, format!("Host \"db\"\nInclude {}\n", root.display())).unwrap();
+        assert_eq!(discover_hosts(&root).unwrap(), ["db", "prod", "staging"]);
+    }
+    #[test]
+    fn rejects_option_hosts() {
+        assert!(!valid_host("-oProxyCommand=evil"));
+        assert!(!valid_host("a\nb"));
+    }
+}

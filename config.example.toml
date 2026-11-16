@@ -1,0 +1,28 @@
+# assh — edite os aliases para corresponder ao seu ~/.ssh/config.
+ssh_config = "~/.ssh/config"
+remote_binary = "~/.local/bin/assh"
+auto_install = true
+# remote_runtime = "/caminho/privado/runtime"
+restore_sessions = true
+keep_alive_seconds = 15
+keep_alive_count = 3
+connect_timeout_seconds = 10
+reconnect_max_seconds = 60
+
+# Túneis autenticam por chave/ssh-agent (BatchMode=yes).
+# Exemplos desativados: habilite apenas os necessários.
+[[tunnels]]
+name = "postgres"
+host = "meu-servidor"
+kind = "local"
+forward = "127.0.0.1:5433:127.0.0.1:5432"
+enabled = false
+
+[[tunnels]]
+name = "socks"
+host = "meu-servidor"
+kind = "dynamic"
+forward = "127.0.0.1:1080"
+enabled = false
+
+# kind = "remote" usa a mesma sintaxe de forward do ssh -R.

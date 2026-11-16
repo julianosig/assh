@@ -1,0 +1,763 @@
+use crate::{
+    config::Config,
+    session::Session,
+    state::{SavedSession, Store},
+    tunnel::ManagedTunnel,
+};
+use anyhow::Result;
+use crossterm::{
+    event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
+    execute,
+};
+use ratatui::{
+    Frame,
+    layout::Rect,
+    style::{Color, Modifier, Style},
+    text::Span,
+};
+#[path = "dashboard.rs"]
+mod dashboard;
+use std::{
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+struct App {
+    port_prompt: Option<PortPrompt>,
+    config: Config,
+    hosts: Vec<String>,
+    tunnels: Vec<ManagedTunnel>,
+    sessions: Vec<Session>,
+    store: Store,
+    selected_host: usize,
+    selected_tunnel: usize,
+    active: Option<usize>,
+    prefix: bool,
+    direct_requested: bool,
+    message: String,
+}
+struct PortPrompt {
+    host: String,
+    input: String,
+    error: String,
+}
+
+impl App {
+    fn prune_finished_sessions(&mut self) -> Result<()> {
+        let failed = self.sessions.iter().filter(|s| s.failed).count();
+        let failure = self
+            .sessions
+            .iter()
+            .find(|s| s.failed)
+            .map(|s| format!("{}: {}", s.saved.display_title(), s.status));
+        let count = self.sessions.iter().filter(|s| s.ended || s.failed).count();
+        if count == 0 {
+            return Ok(());
+        }
+        let active = self
+            .active
+            .and_then(|i| self.sessions.get(i))
+            .map(|s| (s.saved.host.clone(), s.saved.name.clone()));
+        self.sessions.retain(|s| !s.ended && !s.failed);
+        self.active = active.and_then(|(host, name)| {
+            self.sessions
+                .iter()
+                .position(|s| s.saved.host == host && s.saved.name == name)
+        });
+        self.save()?;
+        self.message = if failed > 0 {
+            let notice = if failed == 1 {
+                "Aba com falha removida do histórico.".into()
+            } else {
+                format!("{failed} abas com falha removidas do histórico.")
+            };
+            format!("{notice} {}", failure.unwrap_or_default())
+        } else if count == 1 {
+            "Shell remoto encerrado. Aba removida da lista de retomada.".into()
+        } else {
+            format!("{count} shells remotos encerrados. Abas removidas da lista de retomada.")
+        };
+        Ok(())
+    }
+    fn create_mirror(&mut self, host: String, port: u16) -> Result<()> {
+        let intent = crate::state::SavedTunnel {
+            host: host.clone(),
+            remote_port: port,
+            local_port: None,
+            enabled: true,
+        };
+        intent.validate()?;
+        let mut pending = crate::tunnel::saved(&self.tunnels);
+        if let Some(saved) = pending
+            .iter_mut()
+            .find(|m| m.host == host && m.remote_port == port)
+        {
+            saved.enabled = true;
+        } else {
+            pending.push(intent);
+        }
+        self.store.save_tunnels(&pending)?;
+        if let Some(index) = self.tunnels.iter().position(|t| {
+            t.mirror
+                .as_ref()
+                .is_some_and(|m| m.host == host && m.remote_port == port)
+        }) {
+            self.selected_tunnel = index;
+            if !self.tunnels[index].enabled {
+                self.tunnels[index].toggle();
+            }
+        } else {
+            let saved = crate::state::SavedTunnel {
+                host,
+                remote_port: port,
+                local_port: None,
+                enabled: true,
+            };
+            saved.validate()?;
+            self.tunnels.push(ManagedTunnel::mirror(saved));
+            self.selected_tunnel = self.tunnels.len() - 1;
+        }
+        self.message =
+            "Espelhamento salvo. A porta ativa aparece na lista e será restaurada ao reabrir."
+                .into();
+        Ok(())
+    }
+    fn save(&self) -> Result<()> {
+        self.store.save(
+            &self
+                .sessions
+                .iter()
+                .map(|s| s.saved.clone())
+                .collect::<Vec<_>>(),
+        )
+    }
+    fn open(&mut self) -> Result<()> {
+        let Some(host) = self.hosts.get(self.selected_host).cloned() else {
+            return Ok(());
+        };
+        let id = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        self.sessions.push(Session::new(SavedSession {
+            host,
+            name: format!("assh-{id}"),
+            title: None,
+        }));
+        self.active = Some(self.sessions.len() - 1);
+        self.sessions.last_mut().unwrap().stopped = true;
+        self.direct_requested = true;
+        self.save()
+    }
+    fn control(&mut self, key: KeyCode) -> Result<bool> {
+        match key {
+            KeyCode::Char('q') => return Ok(false),
+            KeyCode::Char('d') | KeyCode::Esc => {
+                if self.direct_requested
+                    && let Some(i) = self.active
+                {
+                    self.sessions[i].pause();
+                }
+                self.direct_requested = false;
+                self.active = None;
+            }
+            KeyCode::Char('n') => self.open()?,
+            KeyCode::Char('t') => {
+                if let Some(host) = self.hosts.get(self.selected_host) {
+                    self.port_prompt = Some(PortPrompt {
+                        host: host.clone(),
+                        input: String::new(),
+                        error: String::new(),
+                    });
+                }
+            }
+            KeyCode::Char('f') => self.direct_requested = self.active.is_some(),
+            KeyCode::Char('r') => {
+                if let Some(i) = self.active {
+                    self.sessions[i].reconnect();
+                }
+            }
+            KeyCode::Char('x') => {
+                if let Some(i) = self.active {
+                    self.sessions.remove(i);
+                    self.active = if self.sessions.is_empty() {
+                        None
+                    } else {
+                        Some(i.min(self.sessions.len() - 1))
+                    };
+                    self.save()?;
+                    self.message =
+                        "Aba removida do histórico; a sessão remota foi preservada.".into();
+                }
+            }
+            KeyCode::Char(']') | KeyCode::Char('/') | KeyCode::Right | KeyCode::Tab => {
+                self.cycle(1)
+            }
+            KeyCode::Char('[') | KeyCode::Left | KeyCode::BackTab => self.cycle(-1),
+            KeyCode::Char(c @ '1'..='9') => {
+                let i = (c as u8 - b'1') as usize;
+                if i < self.sessions.len() {
+                    self.active = Some(i);
+                    self.direct_requested = true;
+                }
+            }
+            _ => {}
+        }
+        Ok(true)
+    }
+    fn cycle(&mut self, delta: isize) {
+        if !self.sessions.is_empty() {
+            self.active = Some(
+                (self.active.map(|i| i as isize).unwrap_or(-1) + delta)
+                    .rem_euclid(self.sessions.len() as isize) as usize,
+            );
+            self.direct_requested = true;
+        }
+    }
+    fn key(&mut self, key: KeyEvent) -> Result<bool> {
+        if key.kind == KeyEventKind::Release {
+            return Ok(true);
+        }
+        if let Some(prompt) = &mut self.port_prompt {
+            match key.code {
+                KeyCode::Esc => self.port_prompt = None,
+                KeyCode::Char(c) if c.is_ascii_digit() && prompt.input.len() < 5 => {
+                    prompt.input.push(c);
+                    prompt.error.clear();
+                }
+                KeyCode::Backspace => {
+                    prompt.input.pop();
+                    prompt.error.clear();
+                }
+                KeyCode::Enter => {
+                    let port = prompt.input.parse::<u16>().ok().filter(|p| *p > 0);
+                    if let Some(port) = port {
+                        let host = prompt.host.clone();
+                        match self.create_mirror(host, port) {
+                            Ok(()) => self.port_prompt = None,
+                            Err(error) => {
+                                if let Some(prompt) = &mut self.port_prompt {
+                                    prompt.error = error.to_string();
+                                }
+                            }
+                        }
+                    } else {
+                        prompt.error = "Informe uma porta entre 1 e 65535.".into();
+                    }
+                }
+                _ => {}
+            }
+            return Ok(true);
+        }
+        if self.prefix {
+            self.prefix = false;
+            return self.control(key.code);
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(
+                key.code,
+                KeyCode::Char(' ') | KeyCode::Char('@') | KeyCode::Char('b') | KeyCode::Null
+            )
+        {
+            self.prefix = true;
+            return Ok(true);
+        }
+        if self.direct_requested && matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
+            if key.code == KeyCode::Char('q') {
+                return Ok(false);
+            }
+            self.control(KeyCode::Esc)?;
+        } else if let Some(i) = self.active {
+            let application = self.sessions[i].parser.screen().application_cursor();
+            if let Some(bytes) = encode_key(key, application)
+                && let Err(error) = self.sessions[i].write(&bytes)
+            {
+                self.message = format!("Entrada SSH: {error}");
+            }
+        } else {
+            match key.code {
+                KeyCode::Char('q') => return Ok(false),
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.selected_host = self.selected_host.saturating_sub(1)
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.selected_host =
+                        (self.selected_host + 1).min(self.hosts.len().saturating_sub(1))
+                }
+                KeyCode::Enter | KeyCode::Char('n') => self.open()?,
+                KeyCode::Tab => self.cycle(1),
+                KeyCode::Char('t') => {
+                    if let Some(host) = self.hosts.get(self.selected_host) {
+                        self.port_prompt = Some(PortPrompt {
+                            host: host.clone(),
+                            input: String::new(),
+                            error: String::new(),
+                        });
+                    }
+                }
+                KeyCode::Right | KeyCode::Char('T') => {
+                    if !self.tunnels.is_empty() {
+                        self.selected_tunnel = (self.selected_tunnel + 1) % self.tunnels.len();
+                    }
+                }
+                KeyCode::Left => self.selected_tunnel = self.selected_tunnel.saturating_sub(1),
+                KeyCode::Char(' ') => {
+                    if let Some(tunnel) = self.tunnels.get_mut(self.selected_tunnel) {
+                        tunnel.toggle();
+                    }
+                    self.store
+                        .save_tunnels(&crate::tunnel::saved(&self.tunnels))?;
+                }
+                KeyCode::Delete | KeyCode::Char('x') => {
+                    if self
+                        .tunnels
+                        .get(self.selected_tunnel)
+                        .is_some_and(|t| t.mirror.is_some())
+                    {
+                        self.tunnels.remove(self.selected_tunnel);
+                        self.selected_tunnel = self
+                            .selected_tunnel
+                            .min(self.tunnels.len().saturating_sub(1));
+                        self.store
+                            .save_tunnels(&crate::tunnel::saved(&self.tunnels))?;
+                    }
+                }
+                KeyCode::Char('r') => {
+                    for session in &mut self.sessions {
+                        session.reconnect();
+                    }
+                }
+                KeyCode::Char('h') => {
+                    self.hosts = crate::config::discover_hosts(&self.config.ssh_config)?;
+                    self.selected_host = self.selected_host.min(self.hosts.len().saturating_sub(1));
+                    self.message = "Aliases SSH recarregados.".into();
+                }
+                KeyCode::Char(c @ '1'..='9') => {
+                    self.control(KeyCode::Char(c))?;
+                }
+                _ => {}
+            }
+        }
+        Ok(true)
+    }
+    fn draw(&mut self, frame: &mut Frame) {
+        dashboard::draw(self, frame);
+    }
+}
+
+fn color(color: vt100::Color) -> Color {
+    match color {
+        vt100::Color::Default => Color::Reset,
+        vt100::Color::Idx(index) => Color::Indexed(index),
+        vt100::Color::Rgb(r, g, b) => Color::Rgb(r, g, b),
+    }
+}
+
+fn render_terminal(frame: &mut Frame, area: Rect, screen: &vt100::Screen) {
+    for row in 0..area.height {
+        for col in 0..area.width {
+            let Some(cell) = screen.cell(row, col) else {
+                continue;
+            };
+            if cell.is_wide_continuation() {
+                continue;
+            }
+            let mut style = Style::default()
+                .fg(color(cell.fgcolor()))
+                .bg(color(cell.bgcolor()));
+            for (on, modifier) in [
+                (cell.bold(), Modifier::BOLD),
+                (cell.italic(), Modifier::ITALIC),
+                (cell.underline(), Modifier::UNDERLINED),
+                (cell.inverse(), Modifier::REVERSED),
+            ] {
+                if on {
+                    style = style.add_modifier(modifier);
+                }
+            }
+            let contents = if cell.has_contents() {
+                cell.contents()
+            } else {
+                " "
+            };
+            frame.render_widget(
+                Span::styled(contents, style),
+                Rect::new(
+                    area.x + col,
+                    area.y + row,
+                    if cell.is_wide() {
+                        2.min(area.width - col)
+                    } else {
+                        1
+                    },
+                    1,
+                ),
+            );
+        }
+    }
+    let (row, col) = screen.cursor_position();
+    if !screen.hide_cursor() && row < area.height && col < area.width {
+        frame.set_cursor_position((area.x + col, area.y + row));
+    }
+}
+
+fn encode_key(key: KeyEvent, application: bool) -> Option<Vec<u8>> {
+    let mut bytes = match key.code {
+        KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            let c = c.to_ascii_lowercase();
+            if ('@'..='_').contains(&c) || c.is_ascii_lowercase() {
+                vec![(c as u8) & 0x1f]
+            } else {
+                return None;
+            }
+        }
+        KeyCode::Char(c) => c.to_string().into_bytes(),
+        KeyCode::Enter => vec![b'\r'],
+        KeyCode::Tab => vec![b'\t'],
+        KeyCode::BackTab => b"\x1b[Z".to_vec(),
+        KeyCode::Backspace => vec![127],
+        KeyCode::Esc => vec![27],
+        KeyCode::Up => if application { b"\x1bOA" } else { b"\x1b[A" }.to_vec(),
+        KeyCode::Down => if application { b"\x1bOB" } else { b"\x1b[B" }.to_vec(),
+        KeyCode::Right => if application { b"\x1bOC" } else { b"\x1b[C" }.to_vec(),
+        KeyCode::Left => if application { b"\x1bOD" } else { b"\x1b[D" }.to_vec(),
+        KeyCode::Home => b"\x1b[H".to_vec(),
+        KeyCode::End => b"\x1b[F".to_vec(),
+        KeyCode::Insert => b"\x1b[2~".to_vec(),
+        KeyCode::Delete => b"\x1b[3~".to_vec(),
+        KeyCode::PageUp => b"\x1b[5~".to_vec(),
+        KeyCode::PageDown => b"\x1b[6~".to_vec(),
+        KeyCode::F(n) => match n {
+            1 => b"\x1bOP".to_vec(),
+            2 => b"\x1bOQ".to_vec(),
+            3 => b"\x1bOR".to_vec(),
+            4 => b"\x1bOS".to_vec(),
+            5 => b"\x1b[15~".to_vec(),
+            6 => b"\x1b[17~".to_vec(),
+            7 => b"\x1b[18~".to_vec(),
+            8 => b"\x1b[19~".to_vec(),
+            9 => b"\x1b[20~".to_vec(),
+            10 => b"\x1b[21~".to_vec(),
+            11 => b"\x1b[23~".to_vec(),
+            12 => b"\x1b[24~".to_vec(),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    if key.modifiers.contains(KeyModifiers::ALT) {
+        bytes.insert(0, 27);
+    }
+    Some(bytes)
+}
+
+struct TerminalGuard;
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = execute!(io::stdout(), event::DisableBracketedPaste);
+        ratatui::restore();
+    }
+}
+
+pub async fn run(
+    config: Config,
+    hosts: Vec<String>,
+    tunnels: Vec<ManagedTunnel>,
+    store: Store,
+    restore: bool,
+    running: Arc<AtomicBool>,
+    initial: Option<SavedSession>,
+) -> Result<()> {
+    let mut sessions: Vec<Session> = store
+        .load()?
+        .into_iter()
+        .map(|saved| {
+            let mut session = Session::new(saved);
+            session.check_remote = true;
+            session.stopped = !restore;
+            if !restore {
+                session.status = "restauração pausada · r para conectar".into();
+            }
+            session
+        })
+        .collect();
+    let mut selected_host = 0;
+    let active = if let Some(saved) = initial {
+        selected_host = hosts
+            .iter()
+            .position(|host| host == &saved.host)
+            .unwrap_or(0);
+        let index = if let Some(index) = sessions.iter().position(|session| {
+            session.saved.name == saved.name && session.saved.host == saved.host
+        }) {
+            index
+        } else {
+            sessions.push(Session::new(saved));
+            sessions.len() - 1
+        };
+        sessions[index].stopped = true;
+        Some(index)
+    } else {
+        None
+    };
+    let selected_tunnel = tunnels
+        .iter()
+        .position(|t| t.mirror.is_some() && t.enabled)
+        .or_else(|| tunnels.iter().position(|t| t.mirror.is_some()))
+        .unwrap_or(0);
+    let mut app = App { config, hosts, tunnels, sessions, store, selected_host, selected_tunnel, active, prefix: false, direct_requested:active.is_some(),port_prompt:None,
+        message: "Túneis são mantidos enquanto este processo estiver aberto. Ctrl+B,d retorna; p cola clipboard; g baixa arquivo.".into() };
+    app.save()?;
+    let mut terminal = ratatui::init();
+    let _guard = TerminalGuard;
+    execute!(io::stdout(), event::EnableBracketedPaste)?;
+    terminal.draw(|frame| app.draw(frame))?;
+    let mut events = Some(crate::async_io::TerminalFd::duplicate(0)?);
+    let mut refresh = tokio::time::interval(Duration::from_millis(100));
+    refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    while running.load(Ordering::Relaxed) {
+        let direct_ready = if app.direct_requested {
+            if let Some(i) = app.active {
+                match app.sessions[i].prepare(&app.config) {
+                    Ok(ready) => {
+                        if app.sessions[i].ended {
+                            app.active = None;
+                            app.direct_requested = false;
+                        }
+                        ready
+                    }
+                    Err(error) => {
+                        app.sessions[i].fail(format!("Falha ao verificar: {error}"));
+                        app.active = None;
+                        app.direct_requested = false;
+                        app.message = error.to_string();
+                        false
+                    }
+                }
+            } else {
+                app.direct_requested = false;
+                false
+            }
+        } else {
+            false
+        };
+        if direct_ready {
+            app.direct_requested = false;
+            if let Some(i) = app.active {
+                execute!(io::stdout(), event::DisableBracketedPaste)?;
+                events.take();
+                ratatui::restore();
+                let saved = app.sessions[i].saved.clone();
+                if let Some(index) = app.hosts.iter().position(|host| host == &saved.host) {
+                    app.selected_host = index;
+                }
+                let titles = app
+                    .sessions
+                    .iter()
+                    .map(|session| session.saved.display_title().to_string())
+                    .collect();
+                let mut metadata = app
+                    .sessions
+                    .iter()
+                    .map(|s| s.saved.clone())
+                    .collect::<Vec<_>>();
+                let (before, rest) = app.sessions.split_at_mut(i);
+                let (session, after) = rest.split_first_mut().unwrap();
+                let (stop, mut stopped) = tokio::sync::oneshot::channel();
+                let tunnels = &mut app.tunnels;
+                let config = &app.config;
+                let store = &app.store;
+                let supervisor = async {
+                    let mut timer = tokio::time::interval(Duration::from_millis(100));
+                    loop {
+                        tokio::select! {
+                            _ = &mut stopped => break,
+                            _ = timer.tick() => {
+                                crate::tunnel::tick_all(config, tunnels, store)?;
+                                for session in before.iter_mut().chain(after.iter_mut()) {
+                                    session.tick(config).await;
+                                    tokio::task::yield_now().await;
+                                }
+                            },
+                        }
+                    }
+                    Ok::<_, anyhow::Error>(())
+                };
+                let direct = async {
+                    let result =
+                        crate::direct::run(config, session, &running, i, titles, |title| {
+                            let previous = metadata[i].clone();
+                            metadata[i].set_title(title)?;
+                            if let Err(error) = store.save(&metadata) {
+                                metadata[i] = previous;
+                                return Err(error);
+                            }
+                            Ok(metadata[i].display_title().to_string())
+                        })
+                        .await;
+                    let _ = stop.send(());
+                    result
+                };
+                let result = tokio::try_join!(supervisor, direct).map(|(_, result)| result);
+                terminal = ratatui::init();
+                events = Some(crate::async_io::TerminalFd::duplicate(0)?);
+                execute!(io::stdout(), event::EnableBracketedPaste)?;
+                match result {
+                    Ok(crate::direct::Exit::SessionEnded) => {
+                        app.sessions[i].ended = true;
+                        app.active = None;
+                    }
+                    Ok(crate::direct::Exit::Failed(code, diagnostic)) => {
+                        crate::bootstrap::invalidate(&app.config, &app.sessions[i].saved.host);
+                        app.sessions[i].fail(format!(
+                            "Falha ao retomar (código {code}): {}",
+                            diagnostic.trim()
+                        ));
+                        app.active = None;
+                        app.message = format!(
+                            "Falha ao retomar a aba {} (código {code}): {}",
+                            i + 1,
+                            diagnostic.trim()
+                        );
+                    }
+                    Ok(crate::direct::Exit::Quit) => running.store(false, Ordering::Relaxed),
+                    Ok(crate::direct::Exit::Next) => app.cycle(1),
+                    Ok(crate::direct::Exit::Previous) => app.cycle(-1),
+                    Ok(crate::direct::Exit::Tunnel) => {
+                        app.active = None;
+                        app.port_prompt = Some(PortPrompt {
+                            host: app.sessions[i].saved.host.clone(),
+                            input: String::new(),
+                            error: String::new(),
+                        });
+                    }
+                    Ok(crate::direct::Exit::Select(index)) if index < app.sessions.len() => {
+                        app.active = Some(index);
+                        app.direct_requested = true;
+                    }
+                    Ok(_) => app.active = None,
+                    Err(error) => {
+                        app.sessions[i].fail(format!("Falha ao retomar: {error}"));
+                        app.active = None;
+                        app.message = error.to_string();
+                    }
+                }
+            }
+        }
+        crate::tunnel::tick_all(&app.config, &mut app.tunnels, &app.store)?;
+        for session in &mut app.sessions {
+            session.tick(&app.config).await;
+        }
+        app.prune_finished_sessions()?;
+        if app.direct_requested && direct_ready {
+            continue;
+        }
+        terminal.draw(|frame| app.draw(frame))?;
+        let event = if event::poll(Duration::ZERO)? {
+            Some(event::read()?)
+        } else {
+            tokio::select! {
+                ready = events.as_ref().unwrap().readable() => { ready?; if event::poll(Duration::ZERO)? { Some(event::read()?) } else { None } },
+                _ = crate::async_io::CHANGED.notified() => None,
+                _ = refresh.tick() => None,
+            }
+        };
+        if let Some(event) = event {
+            match event {
+                Event::Key(key) => {
+                    if !app.key(key)? {
+                        break;
+                    }
+                }
+                Event::Paste(text) => {
+                    if let Some(i) = app.active {
+                        let bracketed = app.sessions[i].parser.screen().bracketed_paste();
+                        let text = if bracketed {
+                            format!("\x1b[200~{text}\x1b[201~")
+                        } else {
+                            text
+                        };
+                        if let Err(error) = app.sessions[i].write(text.as_bytes()) {
+                            app.message = error.to_string();
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    app.save()?;
+    app.store
+        .save_tunnels(&crate::tunnel::saved(&app.tunnels))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn create_mirror_from_selected_host_and_remember_toggle_without_toml() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App {
+            config: Config::default(),
+            hosts: vec!["first".into(), "eveo".into()],
+            tunnels: vec![],
+            sessions: vec![],
+            store: Store::open(dir.path()).unwrap(),
+            selected_host: 1,
+            selected_tunnel: 0,
+            active: None,
+            prefix: false,
+            direct_requested: false,
+            message: String::new(),
+            port_prompt: None,
+        };
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.key(key(KeyCode::Char('t'))).unwrap();
+        assert_eq!(app.port_prompt.as_ref().unwrap().host, "eveo");
+        app.key(key(KeyCode::Enter)).unwrap();
+        assert!(!app.port_prompt.as_ref().unwrap().error.is_empty());
+        for c in "5432".chars() {
+            app.key(key(KeyCode::Char(c))).unwrap();
+        }
+        app.key(key(KeyCode::Enter)).unwrap();
+        assert!(app.port_prompt.is_none());
+        assert_eq!(app.store.load_tunnels().unwrap()[0].host, "eveo");
+        assert_eq!(app.store.load_tunnels().unwrap()[0].remote_port, 5432);
+        app.create_mirror("eveo".into(), 5432).unwrap();
+        assert_eq!(app.tunnels.len(), 1);
+        app.key(key(KeyCode::Char(' '))).unwrap();
+        assert!(!app.store.load_tunnels().unwrap()[0].enabled);
+        app.key(key(KeyCode::Char('x'))).unwrap();
+        assert!(app.store.load_tunnels().unwrap().is_empty());
+    }
+    #[test]
+    fn control_and_application_keys() {
+        assert_eq!(
+            encode_key(
+                KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+                false
+            )
+            .unwrap(),
+            [3]
+        );
+        assert_eq!(
+            encode_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), true).unwrap(),
+            b"\x1bOA"
+        );
+    }
+    #[test]
+    fn terminal_renders_unicode_and_colors() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut terminal = Terminal::new(TestBackend::new(20, 4)).unwrap();
+        let mut parser = crate::session::new_parser(4, 20);
+        parser.process("\x1b[31mOlá 界".as_bytes());
+        terminal
+            .draw(|frame| render_terminal(frame, frame.area(), parser.screen()))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(0, 0)].symbol(), "O");
+        assert_eq!(buffer[(0, 0)].fg, Color::Indexed(1));
+        assert_eq!(buffer[(4, 0)].symbol(), "界");
+    }
+}

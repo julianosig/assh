@@ -1,0 +1,460 @@
+//! Per-user, detached PTY owner. SSH bridges attach to its private Unix socket.
+use anyhow::{Context, Result, bail};
+use fs2::FileExt;
+use portable_pty::{CommandBuilder, MasterPty, PtySize};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    fs::{self, OpenOptions},
+    io::{Read, Write},
+    os::unix::{
+        fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+        net::{UnixListener, UnixStream},
+        process::CommandExt,
+    },
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, SyncSender},
+    },
+    thread,
+    time::Duration,
+};
+
+const LIMIT: usize = 1024 * 1024;
+const HISTORY_LIMIT: usize = 16 * 1024 * 1024;
+
+#[derive(Deserialize, Serialize)]
+pub struct Attach {
+    pub name: String,
+    pub rows: u16,
+    pub cols: u16,
+}
+
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 100
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+pub fn runtime(path: Option<PathBuf>) -> Result<PathBuf> {
+    let path = path.unwrap_or_else(|| {
+        std::env::temp_dir().join(format!("assh-{}", unsafe { libc::geteuid() }))
+    });
+    match fs::create_dir(&path) {
+        Ok(()) => fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e.into()),
+    }
+    let metadata = fs::symlink_metadata(&path)?;
+    if !metadata.is_dir()
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.mode() & 0o077 != 0
+    {
+        bail!(
+            "Runtime precisa ser um diretório privado do usuário: {}",
+            path.display()
+        );
+    }
+    Ok(path)
+}
+
+pub fn write_frame(writer: &mut impl Write, tag: u8, data: &[u8]) -> Result<()> {
+    if data.len() > LIMIT {
+        bail!("Frame excede 1 MiB");
+    }
+    writer.write_all(&[tag])?;
+    writer.write_all(&(data.len() as u32).to_be_bytes())?;
+    writer.write_all(data)?;
+    writer.flush()?;
+    Ok(())
+}
+pub fn read_frame(reader: &mut impl Read) -> Result<(u8, Vec<u8>)> {
+    let mut header = [0; 5];
+    reader.read_exact(&mut header)?;
+    let len = u32::from_be_bytes(header[1..].try_into()?) as usize;
+    if len > LIMIT {
+        bail!("Frame excede 1 MiB");
+    }
+    let mut bytes = vec![0; len];
+    reader.read_exact(&mut bytes)?;
+    Ok((header[0], bytes))
+}
+
+struct RemoteSession {
+    master: Box<dyn MasterPty + Send>,
+    input: Box<dyn Write + Send>,
+    child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
+    pid: Option<u32>,
+    parser: vt100::Parser,
+    history: Vec<u8>,
+    truncated: bool,
+    clients: Vec<(u64, SyncSender<Vec<u8>>)>,
+    ended: bool,
+}
+impl Drop for RemoteSession {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+type Sessions = Arc<Mutex<HashMap<String, Arc<Mutex<RemoteSession>>>>>;
+
+fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
+    if !valid_name(&spec.name) {
+        bail!("Nome de sessão inválido");
+    }
+    let rows = spec.rows.clamp(1, 500);
+    let cols = spec.cols.clamp(1, 1000);
+    let pair = portable_pty::native_pty_system().openpty(PtySize {
+        rows,
+        cols,
+        pixel_width: 0,
+        pixel_height: 0,
+    })?;
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+    let mut command = CommandBuilder::new(shell);
+    command.arg("-l");
+    command.env(
+        "TERM",
+        std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".into()),
+    );
+    command.env("ASSH_SESSION", &spec.name);
+    let mut reader = pair.master.try_clone_reader()?;
+    let input = pair.master.take_writer()?;
+    let child = pair.slave.spawn_command(command)?;
+    drop(pair.slave);
+    let session = Arc::new(Mutex::new(RemoteSession {
+        master: pair.master,
+        input,
+        pid: child.process_id(),
+        child: Some(child),
+        parser: crate::session::new_parser(rows, cols),
+        history: vec![],
+        truncated: false,
+        clients: vec![],
+        ended: false,
+    }));
+    let output = session.clone();
+    thread::spawn(move || {
+        let mut buf = [0; 8192];
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            let Ok(mut state) = output.lock() else { return };
+            state.parser.process(&buf[..n]);
+            if !state.truncated {
+                if state.history.len() + n <= HISTORY_LIMIT {
+                    state.history.extend_from_slice(&buf[..n]);
+                } else {
+                    state.history.clear();
+                    state.truncated = true;
+                }
+            }
+            // A stalled client is disconnected instead of blocking every PTY or losing bytes.
+            state
+                .clients
+                .retain(|(_, client)| client.try_send(buf[..n].to_vec()).is_ok());
+        }
+        let child = if let Ok(mut state) = output.lock() {
+            state.ended = true;
+            state.clients.clear();
+            state.child.take()
+        } else {
+            None
+        };
+        if let Some(mut child) = child {
+            let _ = child.wait();
+        }
+    });
+    Ok(session)
+}
+
+fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
+    socket.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let (tag, bytes) = read_frame(&mut socket)?;
+    if tag == b'l' {
+        let states = sessions.lock().unwrap();
+        let list: Vec<_>=states.iter().map(|(name,s)| {let s=s.lock().unwrap(); serde_json::json!({"name":name,"pid":s.pid,"ended":s.ended,"clients":s.clients.len(),"connections":s.clients.iter().map(|(id,_)|*id).collect::<Vec<_>>()})}).collect();
+        socket.write_all(&serde_json::to_vec(&list)?)?;
+        return Ok(());
+    }
+    if tag == b'k' {
+        let name = String::from_utf8(bytes)?;
+        let session = sessions.lock().unwrap().remove(&name);
+        if let Some(session) = session {
+            let child = {
+                let mut s = session.lock().unwrap();
+                s.ended = true;
+                s.clients.clear();
+                s.child.take()
+            };
+            if let Some(mut child) = child {
+                child.kill()?;
+                let _ = child.wait();
+            }
+        }
+        return Ok(());
+    }
+    if tag != b'a' {
+        bail!("Protocolo inválido");
+    }
+    let spec: Attach = serde_json::from_slice(&bytes)?;
+    if !valid_name(&spec.name) {
+        bail!("Nome inválido");
+    }
+    let session = {
+        let mut sessions = sessions.lock().unwrap();
+        if !sessions.contains_key(&spec.name) {
+            sessions.insert(spec.name.clone(), spawn(&spec)?);
+        }
+        sessions[&spec.name].clone()
+    };
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let (tx, rx) = mpsc::sync_channel(256);
+    {
+        let mut state = session.lock().unwrap();
+        if state.ended {
+            return Ok(());
+        }
+        let rows = spec.rows.clamp(1, 500);
+        let cols = spec.cols.clamp(1, 1000);
+        state.master.resize(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        })?;
+        state
+            .parser
+            .screen_mut()
+            .set_size(rows.try_into()?, cols.try_into()?);
+        let mut snapshot = b"\x1b[2J\x1b[H".to_vec();
+        if state.truncated {
+            snapshot.extend(state.parser.screen().state_formatted().as_bytes());
+        } else {
+            snapshot.extend(&state.history);
+        }
+        tx.send(snapshot)?;
+        state.clients.push((id, tx));
+    }
+    struct Subscription {
+        session: Arc<Mutex<RemoteSession>>,
+        id: u64,
+    }
+    impl Drop for Subscription {
+        fn drop(&mut self) {
+            if let Ok(mut session) = self.session.lock() {
+                session.clients.retain(|(id, _)| *id != self.id);
+            }
+        }
+    }
+    let _subscription = Subscription {
+        session: session.clone(),
+        id,
+    };
+    socket.set_read_timeout(None)?;
+    let mut writer = socket.try_clone()?;
+    writer.set_write_timeout(Some(Duration::from_secs(10)))?;
+    thread::spawn(move || {
+        for bytes in rx {
+            if writer.write_all(&bytes).is_err() {
+                break;
+            }
+        }
+        let _ = writer.shutdown(std::net::Shutdown::Both);
+    });
+    while let Ok((tag, bytes)) = read_frame(&mut socket) {
+        let mut state = session.lock().unwrap();
+        match tag {
+            b'i' => {
+                state.input.write_all(&bytes)?;
+                state.input.flush()?;
+            }
+            b'r' if bytes.len() == 4 => {
+                let rows = u16::from_be_bytes(bytes[..2].try_into()?).clamp(1, 500);
+                let cols = u16::from_be_bytes(bytes[2..].try_into()?).clamp(1, 1000);
+                state.master.resize(PtySize {
+                    rows,
+                    cols,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })?;
+                state
+                    .parser
+                    .screen_mut()
+                    .set_size(rows.try_into()?, cols.try_into()?);
+            }
+            _ => bail!("Frame de entrada inválido"),
+        }
+    }
+    Ok(())
+}
+
+pub fn serve(dir: &Path) -> Result<()> {
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(dir.join("agent.lock"))?;
+    lock.try_lock_exclusive()
+        .context("Agente já está rodando")?;
+    fs::write(dir.join("agent.pid"), std::process::id().to_string())?;
+    let path = dir.join("agent.sock");
+    if path.exists() {
+        fs::remove_file(&path)?;
+    }
+    let listener = UnixListener::bind(&path)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    let sessions: Sessions = Arc::new(Mutex::new(HashMap::new()));
+    for socket in listener.incoming() {
+        let sessions = sessions.clone();
+        if let Ok(socket) = socket {
+            thread::spawn(move || {
+                if let Err(e) = handle(socket, sessions) {
+                    eprintln!("agent: {e:#}");
+                }
+            });
+        }
+    }
+    Ok(())
+}
+
+fn connect(dir: &Path) -> Result<UnixStream> {
+    if let Ok(socket) = UnixStream::connect(dir.join("agent.sock")) {
+        return Ok(socket);
+    }
+    let log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(dir.join("agent.log"))?;
+    let mut command = Command::new(std::env::current_exe()?);
+    command
+        .args(["agent", "--runtime"])
+        .arg(dir)
+        .arg("serve")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log);
+    // setsid detaches from the SSH controlling terminal without root or a service manager.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn()?;
+    thread::spawn(move || {
+        let _ = child.wait();
+    });
+    for _ in 0..100 {
+        if let Ok(socket) = UnixStream::connect(dir.join("agent.sock")) {
+            return Ok(socket);
+        }
+        thread::sleep(Duration::from_millis(30));
+    }
+    bail!(
+        "Agente não iniciou; consulte {}",
+        dir.join("agent.log").display()
+    )
+}
+
+pub fn query(dir: &Path, tag: u8, name: &str) -> Result<()> {
+    let mut socket = UnixStream::connect(dir.join("agent.sock")).context("Agente indisponível")?;
+    write_frame(&mut socket, tag, name.as_bytes())?;
+    std::io::copy(&mut socket, &mut std::io::stdout())?;
+    Ok(())
+}
+
+pub fn attach(dir: &Path, name: String) -> Result<()> {
+    let mut socket = connect(dir)?;
+    let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
+    write_frame(
+        &mut socket,
+        b'a',
+        &serde_json::to_vec(&Attach { name, rows, cols })?,
+    )?;
+    // Also apply the initial dimensions when attaching to an older running daemon.
+    let mut initial_size = rows.to_be_bytes().to_vec();
+    initial_size.extend(cols.to_be_bytes());
+    write_frame(&mut socket, b'r', &initial_size)?;
+    crossterm::terminal::enable_raw_mode()?;
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = crossterm::terminal::disable_raw_mode();
+        }
+    }
+    let _guard = Guard;
+    let input = Arc::new(Mutex::new(socket.try_clone()?));
+    let resize = input.clone();
+    thread::spawn(move || {
+        let mut size = (cols, rows);
+        loop {
+            thread::sleep(Duration::from_millis(100));
+            if let Ok(next) = crossterm::terminal::size()
+                && next != size
+            {
+                size = next;
+                let mut data = next.1.to_be_bytes().to_vec();
+                data.extend(next.0.to_be_bytes());
+                if write_frame(&mut *resize.lock().unwrap(), b'r', &data).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    thread::spawn(move || {
+        let mut buf = [0; 8192];
+        let mut stdin = std::io::stdin().lock();
+        while let Ok(n) = stdin.read(&mut buf) {
+            if n == 0 || write_frame(&mut *input.lock().unwrap(), b'i', &buf[..n]).is_err() {
+                break;
+            }
+        }
+        let _ = input.lock().unwrap().shutdown(std::net::Shutdown::Both);
+    });
+    let mut stdout = std::io::stdout().lock();
+    let mut buf = [0; 8192];
+    loop {
+        let n = socket.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        stdout.write_all(&buf[..n])?;
+        stdout.flush()?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn oversized_frames_are_rejected_before_allocation() {
+        let mut frame = vec![b'i'];
+        frame.extend(((LIMIT + 1) as u32).to_be_bytes());
+        assert!(read_frame(&mut &frame[..]).is_err());
+    }
+    #[test]
+    fn private_runtime_and_valid_names() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("agent");
+        runtime(Some(path.clone())).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(runtime(Some(path)).is_err());
+        assert!(!valid_name("../../oops"));
+    }
+}
