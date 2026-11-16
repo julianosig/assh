@@ -3,6 +3,11 @@ name = "assh"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
+description = "SSH workspace with a TUI dashboard, resumable sessions, file transfer and supervised tunnels"
+license = "MIT"
+readme = "README.md"
+keywords = ["ssh", "tui", "terminal", "tunnel", "cli"]
+categories = ["command-line-utilities", "network-programming"]
 
 [dependencies]
 anyhow = "1.0.104"
