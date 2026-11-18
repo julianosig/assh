@@ -1,6 +1,9 @@
+use super::Lang;
 use super::catalog::{Cli, Keys, Messages, OsMessages, Status, Term, Text, Ui};
 
 pub static TEXT: Text = Text {
+    lang: Lang::En,
+    name: "English",
     keys: Keys {
         space: "Space",
         select: "select",
@@ -30,6 +33,7 @@ pub static TEXT: Text = Text {
         paste: "paste",
         download: "download",
         select_short: "select",
+        language: "language",
     },
     ui: Ui {
         hosts_title: "HOSTS",
@@ -91,6 +95,10 @@ pub static TEXT: Text = Text {
         aliases_reloaded: "SSH aliases reloaded.",
         resume_failed_tab: |tab, code, detail: &str| {
             format!("Could not resume tab {tab} (code {code}): {detail}")
+        },
+        language_changed: |name: &str| format!("Language: {name}. Saved for the next start."),
+        language_not_saved: |error: &str| {
+            format!("The language changed, but it could not be saved: {error}")
         },
     },
     status: Status {

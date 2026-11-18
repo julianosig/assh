@@ -491,7 +491,12 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
                 },
                 Row {
                     title: "",
-                    hints: vec![("←→", k.tunnel), (k.space, k.on_off), ("x", k.remove)],
+                    hints: vec![
+                        ("←→", k.tunnel),
+                        (k.space, k.on_off),
+                        ("x", k.remove),
+                        ("l", app.text.lang.code()),
+                    ],
                 },
             ]],
             vec![CYAN, GREEN],
@@ -563,7 +568,15 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
     };
     // Keys that belong to no panel stay at the right edge of the notice row.
     let global = if idle && !compact {
-        vec![bold("q", MUTED), span(format!(" {} ", k.quit), TEXT)]
+        vec![
+            bold("l", MUTED),
+            span(
+                format!(" {}: {}{}", k.language, app.text.lang.code(), hints::GAP),
+                TEXT,
+            ),
+            bold("q", MUTED),
+            span(format!(" {} ", k.quit), TEXT),
+        ]
     } else {
         vec![]
     };
@@ -734,6 +747,7 @@ mod tests {
             direct_requested: false,
             message: "NOTICE".into(),
             text: Lang::En.text(),
+            unsaved_language: None,
             port_prompt: None,
         };
         // Full layout: every key, grouped, above the notice.
@@ -741,7 +755,17 @@ mod tests {
             let rows = screen(&mut app, width, height);
             let footer = rows[usize::from(height) - 4..].join("\n");
             for key in [
-                "↑↓", "Enter", " t ", " h ", "←→", " x ", "1–9", "Tab", " r ", " q ",
+                "↑↓",
+                "Enter",
+                " t ",
+                " h ",
+                "←→",
+                " x ",
+                "1–9",
+                "Tab",
+                " r ",
+                " l language: en",
+                " q ",
             ] {
                 assert!(
                     footer.contains(key),
@@ -787,6 +811,86 @@ mod tests {
     }
 
     #[test]
+    fn switching_language_redraws_states_and_replaces_the_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut paused = ManagedTunnel::mirror(SavedTunnel {
+            host: "dev".into(),
+            remote_port: 6379,
+            local_port: Some(6379),
+            enabled: false,
+        });
+        paused.state = TunnelState::Paused;
+        let mut failing = ManagedTunnel::mirror(SavedTunnel {
+            host: "dev".into(),
+            remote_port: 8080,
+            local_port: Some(8080),
+            enabled: true,
+        });
+        failing.state = TunnelState::RetryIn(4);
+        failing.last_error = Some(crate::tunnel::TunnelError::Exited(
+            "exit status: 255".into(),
+        ));
+        let mut session = Session::new(SavedSession {
+            host: "dev".into(),
+            name: "assh-1".into(),
+            title: None,
+        });
+        session.pause();
+        let mut app = App {
+            config: Config::default(),
+            hosts: vec!["dev".into()],
+            tunnels: vec![paused, failing],
+            sessions: vec![session],
+            store: Store::open(dir.path()).unwrap(),
+            selected_host: 0,
+            selected_tunnel: 0,
+            active: None,
+            prefix: false,
+            direct_requested: false,
+            message: "Mirror saved.".into(),
+            text: Lang::En.text(),
+            unsaved_language: None,
+            port_prompt: None,
+        };
+        let english = screen(&mut app, 120, 40).join("\n");
+        for expected in [
+            "paused",
+            "reconnecting in 4s",
+            "ssh exited: exit status: 255",
+            "tab saved · 1–9 to resume",
+            "Mirror saved.",
+            "language: en",
+        ] {
+            assert!(english.contains(expected), "{expected:?} in\n{english}");
+        }
+        app.set_language(Lang::PtBr);
+        let portuguese = screen(&mut app, 120, 40).join("\n");
+        for expected in [
+            "pausado",
+            "reconecta em 4s",
+            "ssh terminou: exit status: 255",
+            "aba salva · 1–9 para retomar",
+            "Idioma: Português (Brasil)",
+            "idioma: pt-BR",
+            "SESSÕES",
+        ] {
+            assert!(
+                portuguese.contains(expected),
+                "{expected:?} in\n{portuguese}"
+            );
+        }
+        for stale in [
+            "paused",
+            "reconnecting",
+            "ssh exited",
+            "tab saved",
+            "Mirror saved",
+        ] {
+            assert!(!portuguese.contains(stale), "{stale:?} in\n{portuguese}");
+        }
+    }
+
+    #[test]
     fn dashboard_sizes_and_visual_previews() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = App {
@@ -813,6 +917,7 @@ mod tests {
             direct_requested: false,
             message: String::new(),
             text: Lang::En.text(),
+            unsaved_language: None,
             port_prompt: None,
         };
         for (port, enabled, state) in [
@@ -943,6 +1048,7 @@ mod tests {
             direct_requested: false,
             message: String::new(),
             text: Lang::En.text(),
+            unsaved_language: None,
             port_prompt: None,
         };
         for (name, failed) in [

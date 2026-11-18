@@ -1,4 +1,4 @@
-use crate::i18n::{self, Text};
+use crate::i18n::{self, Lang, Text};
 use crate::terminal::status::SessionStatus;
 use crate::{
     config::Config,
@@ -42,6 +42,8 @@ struct App {
     message: String,
     /// The catalog every part of the dashboard is drawn with.
     text: &'static Text,
+    /// A language chosen with `l` that the main loop still has to save.
+    unsaved_language: Option<Lang>,
 }
 struct PortPrompt {
     host: String,
@@ -123,6 +125,15 @@ impl App {
         }
         self.message = self.text.ui.mirror_saved.into();
         Ok(())
+    }
+    /// Switches the interface language. States are data, so the next frame
+    /// renders them in the new language; the notice is replaced because it
+    /// was already rendered in the old one.
+    fn set_language(&mut self, lang: Lang) {
+        self.text = lang.text();
+        i18n::set(lang);
+        self.message = (self.text.ui.language_changed)(self.text.name);
+        self.unsaved_language = Some(lang);
     }
     fn save(&self) -> Result<()> {
         self.store.save(
@@ -325,6 +336,7 @@ impl App {
                         session.reconnect();
                     }
                 }
+                KeyCode::Char('l') => self.set_language(self.text.lang.next()),
                 KeyCode::Char('h') => {
                     self.hosts = crate::config::discover_hosts(&self.config.ssh_config)?;
                     self.selected_host = self.selected_host.min(self.hosts.len().saturating_sub(1));
@@ -517,6 +529,7 @@ pub async fn run(
         port_prompt: None,
         message: text.ui.welcome.into(),
         text,
+        unsaved_language: None,
     };
     app.save()?;
     let mut terminal = ratatui::init();
@@ -694,6 +707,18 @@ pub async fn run(
                     if !app.key(key)? {
                         break;
                     }
+                    if let Some(lang) = app.unsaved_language.take() {
+                        // Syncing a file must not stall the interface; a
+                        // failure is reported and the session carries on.
+                        let dir = app.store.dir().to_path_buf();
+                        let saved = tokio::task::spawn_blocking(move || {
+                            crate::state::save_language(&dir, lang)
+                        })
+                        .await;
+                        if let Err(error) = saved.map_err(anyhow::Error::from).and_then(|r| r) {
+                            app.message = (app.text.ui.language_not_saved)(&error.to_string());
+                        }
+                    }
                 }
                 Event::Paste(text) => {
                     if let Some(i) = app.active {
@@ -721,6 +746,65 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn language_key_works_only_in_the_idle_dashboard() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App {
+            config: Config::default(),
+            hosts: vec!["dev".into()],
+            tunnels: vec![],
+            sessions: vec![Session::new(SavedSession {
+                host: "dev".into(),
+                name: "assh-1".into(),
+                title: None,
+            })],
+            store: Store::open(dir.path()).unwrap(),
+            selected_host: 0,
+            selected_tunnel: 0,
+            active: None,
+            prefix: false,
+            direct_requested: false,
+            message: "a notice in English".into(),
+            text: Lang::En.text(),
+            unsaved_language: None,
+            port_prompt: None,
+        };
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let l = key(KeyCode::Char('l'));
+
+        // Idle: the language changes, the stale notice is replaced, and the
+        // choice is queued to be saved.
+        app.key(l).unwrap();
+        assert_eq!(app.text.lang, Lang::PtBr);
+        assert_eq!(i18n::current(), Lang::PtBr);
+        assert_eq!(
+            app.message,
+            "Idioma: Português (Brasil). Salvo para a próxima abertura."
+        );
+        assert_eq!(app.unsaved_language.take(), Some(Lang::PtBr));
+        app.key(l).unwrap();
+        assert_eq!(app.text.lang, Lang::En);
+        assert_eq!(app.unsaved_language.take(), Some(Lang::En));
+
+        // In the port dialog the key is not a digit and does nothing.
+        app.key(key(KeyCode::Char('t'))).unwrap();
+        app.key(l).unwrap();
+        assert!(app.port_prompt.as_ref().unwrap().input.is_empty());
+        app.key(key(KeyCode::Esc)).unwrap();
+        // After the prefix it is not a command.
+        app.key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL))
+            .unwrap();
+        app.key(l).unwrap();
+        // With a session on screen it belongs to the remote shell.
+        app.active = Some(0);
+        app.key(l).unwrap();
+        app.direct_requested = true;
+        app.key(l).unwrap();
+        assert_eq!(app.text.lang, Lang::En);
+        assert_eq!(app.unsaved_language, None);
+    }
+
     #[test]
     fn create_mirror_from_selected_host_and_remember_toggle_without_toml() {
         let dir = tempfile::tempdir().unwrap();
@@ -736,7 +820,8 @@ mod tests {
             prefix: false,
             direct_requested: false,
             message: String::new(),
-            text: i18n::Lang::En.text(),
+            text: Lang::En.text(),
+            unsaved_language: None,
             port_prompt: None,
         };
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);

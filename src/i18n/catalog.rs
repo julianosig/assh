@@ -1,6 +1,11 @@
 //! The shape of a language: one field per message. Parameterised messages
 //! are functions, so each language controls its own word order.
+use super::Lang;
+
 pub struct Text {
+    pub lang: Lang,
+    /// The language's own name, as shown when it is selected.
+    pub name: &'static str,
     pub keys: Keys,
     pub ui: Ui,
     pub status: Status,
@@ -43,6 +48,7 @@ pub struct Keys {
     pub paste: &'static str,
     pub download: &'static str,
     pub select_short: &'static str,
+    pub language: &'static str,
 }
 
 /// The dashboard.
@@ -94,6 +100,8 @@ pub struct Ui {
     pub ssh_input: fn(&str) -> String,
     pub aliases_reloaded: &'static str,
     pub resume_failed_tab: fn(usize, u32, &str) -> String,
+    pub language_changed: fn(&str) -> String,
+    pub language_not_saved: fn(&str) -> String,
 }
 
 /// States of tunnels and sessions.

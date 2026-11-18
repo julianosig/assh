@@ -1,6 +1,9 @@
+use super::Lang;
 use super::catalog::{Cli, Keys, Messages, OsMessages, Status, Term, Text, Ui};
 
 pub static TEXT: Text = Text {
+    lang: Lang::PtBr,
+    name: "Português (Brasil)",
     keys: Keys {
         space: "Espaço",
         select: "selecionar",
@@ -30,6 +33,7 @@ pub static TEXT: Text = Text {
         paste: "colar",
         download: "baixar",
         select_short: "seleção",
+        language: "idioma",
     },
     ui: Ui {
         hosts_title: "HOSTS",
@@ -91,6 +95,10 @@ pub static TEXT: Text = Text {
         aliases_reloaded: "Aliases SSH recarregados.",
         resume_failed_tab: |tab, code, detail: &str| {
             format!("Falha ao retomar a aba {tab} (código {code}): {detail}")
+        },
+        language_changed: |name: &str| format!("Idioma: {name}. Salvo para a próxima abertura."),
+        language_not_saved: |error: &str| {
+            format!("O idioma mudou, mas não foi possível salvá-lo: {error}")
         },
     },
     status: Status {

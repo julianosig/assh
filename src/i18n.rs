@@ -40,6 +40,12 @@ impl Lang {
         }
     }
 
+    /// The language after this one, wrapping around.
+    pub fn next(self) -> Lang {
+        let index = Lang::ALL.iter().position(|l| *l == self).unwrap_or(0);
+        Lang::ALL[(index + 1) % Lang::ALL.len()]
+    }
+
     /// Reads a language code or a POSIX locale name such as `pt_BR.UTF-8`.
     /// Only the language part decides; an unknown language is `None`.
     pub fn parse(value: &str) -> Option<Lang> {
@@ -162,10 +168,23 @@ mod tests {
     }
 
     #[test]
-    fn every_language_parses_its_own_code() {
+    fn every_language_parses_its_own_code_and_owns_its_catalog() {
         for lang in Lang::ALL {
             assert_eq!(Lang::parse(lang.code()), Some(lang));
+            assert_eq!(lang.text().lang, lang);
         }
+    }
+
+    #[test]
+    fn cycling_visits_every_language() {
+        let mut lang = Lang::En;
+        let mut seen = vec![];
+        for _ in Lang::ALL {
+            seen.push(lang);
+            lang = lang.next();
+        }
+        assert_eq!(lang, Lang::En);
+        assert_eq!(seen, Lang::ALL);
     }
 
     #[test]

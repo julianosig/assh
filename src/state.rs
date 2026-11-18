@@ -75,6 +75,7 @@ impl SavedSession {
 
 pub struct Store {
     pub path: PathBuf,
+    dir: PathBuf,
     _lock: File,
 }
 impl Store {
@@ -94,8 +95,13 @@ impl Store {
         lock.try_lock().context(i18n::t().msg.state_dir_in_use)?;
         Ok(Self {
             path: dir.join("sessions.json"),
+            dir: dir.to_path_buf(),
             _lock: lock,
         })
+    }
+    /// The state directory this store holds the lock of.
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
     pub fn load(&self) -> Result<Vec<SavedSession>> {
         if !self.path.exists() {
@@ -139,6 +145,17 @@ impl Store {
 struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     language: Option<String>,
+}
+
+/// Saves the language chosen in the dashboard. Call it while the [`Store`]
+/// of `dir` is open, and off the async runtime: it syncs the file to disk.
+pub fn save_language(dir: &Path, lang: Lang) -> Result<()> {
+    write_json(
+        &settings_path(dir),
+        &Settings {
+            language: Some(lang.code().to_string()),
+        },
+    )
 }
 
 fn settings_path(dir: &Path) -> PathBuf {
@@ -238,6 +255,39 @@ mod tests {
             .filter(|name| name.ends_with(".tmp") && name != "sessions.json.tmp")
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+    #[test]
+    fn language_preference_round_trips_and_bad_files_mean_no_preference() {
+        let dir = tempfile::tempdir().unwrap();
+        // Reading never creates anything, not even the directory.
+        let missing = dir.path().join("missing");
+        assert_eq!(saved_language(&missing), None);
+        assert!(!missing.exists());
+        let _store = Store::open(dir.path()).unwrap();
+        assert_eq!(saved_language(dir.path()), None);
+        for lang in Lang::ALL {
+            save_language(dir.path(), lang).unwrap();
+            assert_eq!(saved_language(dir.path()), Some(lang));
+        }
+        for contents in [
+            "",
+            "{ broken",
+            "[]",
+            r#"{"language":"xx"}"#,
+            r#"{"language":7}"#,
+        ] {
+            fs::write(dir.path().join("settings.json"), contents).unwrap();
+            assert_eq!(saved_language(dir.path()), None, "{contents:?}");
+        }
+        // A newer version may add fields; the language still reads.
+        fs::write(
+            dir.path().join("settings.json"),
+            r#"{"language":"pt-BR","theme":"dark"}"#,
+        )
+        .unwrap();
+        assert_eq!(saved_language(dir.path()), Some(Lang::PtBr));
+        // A directory that cannot be written reports the error to the caller.
+        assert!(save_language(&missing, Lang::En).is_err());
     }
     #[test]
     fn no_remote_shell_injection() {
