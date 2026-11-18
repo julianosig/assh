@@ -244,10 +244,18 @@ fn probe(args: &[OsString]) -> Probe {
                 .long("version")
                 .action(ArgAction::Count),
         );
+    // Help is printed as soon as the real parse meets its flag, even when a
+    // mistake follows, while the tolerant parse stops at the mistake. A plain
+    // scan recovers the options it did not reach.
+    let scanned_lang = scan_option(args, "--lang")
+        .and_then(|value| value.to_str())
+        .and_then(Lang::parse);
+    let scanned_state_dir = scan_option(args, "--state-dir").map(PathBuf::from);
     let Ok(matches) = tolerant.try_get_matches_from(args) else {
         return Probe {
+            lang: scanned_lang,
+            state_dir: scanned_state_dir,
             reads_preferences: true,
-            ..Probe::default()
         };
     };
     // A value given after a subcommand is stored at that level.
@@ -268,13 +276,57 @@ fn probe(args: &[OsString]) -> Probe {
         }
     }
     let remote = matches!(matches.subcommand_name(), Some("agent" | "file"));
-    // After an ignored error Clap may not have filled in the flag's default.
-    let version = matches!(matches.try_get_one::<u8>("version"), Ok(Some(1..)));
+    let version = version_runs(args);
     Probe {
-        lang,
-        state_dir,
+        lang: lang.or(scanned_lang),
+        state_dir: state_dir.or(scanned_state_dir),
         reads_preferences: !remote && !version,
     }
+}
+
+/// Whether the arguments ask for the version before they ask for help:
+/// whichever flag the parser meets first is the one that runs.
+fn version_runs(args: &[OsString]) -> bool {
+    for arg in args.iter().skip(1).filter_map(|arg| arg.to_str()) {
+        match arg {
+            "--" => break,
+            "--version" => return true,
+            "--help" => return false,
+            // assh has no other short options, so this is a cluster of flags.
+            _ if arg.starts_with('-') && !arg.starts_with("--") => {
+                match arg.chars().find(|c| matches!(c, 'h' | 'V')) {
+                    Some('V') => return true,
+                    Some(_) => return false,
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The last value given to the long option `name`, as `--name value` or
+/// `--name=value`, among the arguments before a `--` separator.
+fn scan_option<'a>(args: &'a [OsString], name: &str) -> Option<&'a std::ffi::OsStr> {
+    let mut found = None;
+    let mut rest = args.iter().skip(1);
+    while let Some(arg) = rest.next() {
+        if arg == "--" {
+            break;
+        }
+        if arg == name {
+            found = rest.next().map(OsString::as_os_str);
+        } else if let Some(value) = arg
+            .to_str()
+            .and_then(|text| text.strip_prefix(name)?.strip_prefix('='))
+        {
+            // The value is UTF-8 here, so it is a suffix of the argument.
+            let start = arg.len() - value.len();
+            found = Some(std::ffi::OsStr::new(&arg.to_str()?[start..]));
+        }
+    }
+    found
 }
 
 /// The language for this run, in order of precedence: `--lang`, `ASSH_LANG`,
@@ -607,6 +659,11 @@ mod tests {
             &["assh", "help", "connect", "--lang", "pt-BR"],
             &["assh", "-hh", "--lang", "pt-BR"],
             &["assh", "--help", "-h", "--lang=pt-BR"],
+            // Help wins before the mistake is reached; the language after
+            // it must still be honoured.
+            &["assh", "--help", "--bogus", "--lang", "pt-BR"],
+            &["assh", "--help", "--bogus", "--lang=pt-BR"],
+            &["assh", "hosts", "--help", "extra", "--lang", "pt-BR"],
         ] {
             assert_eq!(probe(&args(list)).lang, Some(Lang::PtBr), "{list:?}");
         }
@@ -615,6 +672,8 @@ mod tests {
             &["assh", "--lang", "xx"],
             &["assh", "--", "--lang", "pt-BR"],
             &["assh", "upload", "--lang"],
+            &["assh", "--bogus", "--", "--lang", "pt-BR"],
+            &["assh", "--language", "pt-BR"],
         ] {
             assert_eq!(probe(&args(list)).lang, None, "{list:?}");
         }
@@ -624,6 +683,17 @@ mod tests {
         );
         assert_eq!(
             probe(&args(&["assh", "--state-dir=/tmp/s"])).state_dir,
+            Some(PathBuf::from("/tmp/s"))
+        );
+        assert_eq!(
+            probe(&args(&[
+                "assh",
+                "--help",
+                "--bogus",
+                "--state-dir",
+                "/tmp/s"
+            ]))
+            .state_dir,
             Some(PathBuf::from("/tmp/s"))
         );
     }
@@ -639,6 +709,9 @@ mod tests {
             &["assh", "connect", "agent", "--help"],
             &["assh", "upload", "agent", "file"],
             &["assh", "--bogus"],
+            // Help comes first, so help is what runs.
+            &["assh", "--help", "--version"],
+            &["assh", "-hV"],
         ] {
             assert!(probe(&args(list)).reads_preferences, "{list:?}");
         }
@@ -650,6 +723,8 @@ mod tests {
             &["assh", "--version"],
             &["assh", "-V"],
             &["assh", "-VV"],
+            &["assh", "--version", "--help"],
+            &["assh", "-Vh"],
         ] {
             assert!(!probe(&args(list)).reads_preferences, "{list:?}");
         }

@@ -121,6 +121,22 @@ fn help_language_follows_flag_then_variable_then_saved_choice_then_locale() {
         language(&["hosts", "--lang=en", "--help"], &[("ASSH_LANG", "pt-BR")]),
         "en"
     );
+    // Help printed before a mistake is reached honours a language after it.
+    assert_eq!(
+        language(
+            &["--help", "--bogus", "--lang", "pt-BR"],
+            &[("ASSH_LANG", "en")]
+        ),
+        "pt-BR"
+    );
+    // Help that comes before --version is help, with the saved choice.
+    assert_eq!(
+        language(
+            &["--state-dir", state_dir, "--help", "--version"],
+            &english_locale
+        ),
+        "pt-BR"
+    );
     // A repeated help flag is still help, in the requested language.
     assert_eq!(
         language(&["-hh", "--lang", "pt-BR"], &[("ASSH_LANG", "en")]),
