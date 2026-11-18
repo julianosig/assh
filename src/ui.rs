@@ -1,3 +1,4 @@
+use crate::i18n::{self, Text};
 use crate::terminal::status::SessionStatus;
 use crate::{
     config::Config,
@@ -39,6 +40,8 @@ struct App {
     prefix: bool,
     direct_requested: bool,
     message: String,
+    /// The catalog every part of the dashboard is drawn with.
+    text: &'static Text,
 }
 struct PortPrompt {
     host: String,
@@ -53,7 +56,7 @@ impl App {
             .sessions
             .iter()
             .find(|s| s.failed)
-            .map(|s| format!("{}: {}", s.saved.display_title(), s.status.text()));
+            .map(|s| format!("{}: {}", s.saved.display_title(), s.status.text(self.text)));
         let count = self.sessions.iter().filter(|s| s.ended || s.failed).count();
         if count == 0 {
             return Ok(());
@@ -70,16 +73,13 @@ impl App {
         });
         self.save()?;
         self.message = if failed > 0 {
-            let notice = if failed == 1 {
-                "Aba com falha removida do histórico.".into()
-            } else {
-                format!("{failed} abas com falha removidas do histórico.")
-            };
-            format!("{notice} {}", failure.unwrap_or_default())
-        } else if count == 1 {
-            "Shell remoto encerrado. Aba removida da lista de retomada.".into()
+            format!(
+                "{} {}",
+                (self.text.ui.failed_tabs_removed)(failed),
+                failure.unwrap_or_default()
+            )
         } else {
-            format!("{count} shells remotos encerrados. Abas removidas da lista de retomada.")
+            (self.text.ui.shells_ended)(count)
         };
         Ok(())
     }
@@ -121,9 +121,7 @@ impl App {
             self.tunnels.push(ManagedTunnel::mirror(saved));
             self.selected_tunnel = self.tunnels.len() - 1;
         }
-        self.message =
-            "Espelhamento salvo. A porta ativa aparece na lista e será restaurada ao reabrir."
-                .into();
+        self.message = self.text.ui.mirror_saved.into();
         Ok(())
     }
     fn save(&self) -> Result<()> {
@@ -187,8 +185,7 @@ impl App {
                         Some(i.min(self.sessions.len() - 1))
                     };
                     self.save()?;
-                    self.message =
-                        "Aba removida do histórico; a sessão remota foi preservada.".into();
+                    self.message = self.text.ui.tab_removed.into();
                 }
             }
             KeyCode::Char(']') | KeyCode::Char('/') | KeyCode::Right | KeyCode::Tab => {
@@ -243,7 +240,7 @@ impl App {
                             }
                         }
                     } else {
-                        prompt.error = "Informe uma porta entre 1 e 65535.".into();
+                        prompt.error = self.text.ui.port_invalid.into();
                     }
                 }
                 _ => {}
@@ -273,7 +270,7 @@ impl App {
             if let Some(bytes) = encode_key(key, application)
                 && let Err(error) = self.sessions[i].write(&bytes)
             {
-                self.message = format!("Entrada SSH: {error}");
+                self.message = (self.text.ui.ssh_input)(&error.to_string());
             }
         } else {
             match key.code {
@@ -331,7 +328,7 @@ impl App {
                 KeyCode::Char('h') => {
                     self.hosts = crate::config::discover_hosts(&self.config.ssh_config)?;
                     self.selected_host = self.selected_host.min(self.hosts.len().saturating_sub(1));
-                    self.message = "Aliases SSH recarregados.".into();
+                    self.message = self.text.ui.aliases_reloaded.into();
                 }
                 KeyCode::Char(c @ '1'..='9') => {
                     self.control(KeyCode::Char(c))?;
@@ -468,6 +465,7 @@ pub async fn run(
     running: Arc<AtomicBool>,
     initial: Option<SavedSession>,
 ) -> Result<()> {
+    let text = i18n::t();
     let mut sessions: Vec<Session> = store
         .load()?
         .into_iter()
@@ -505,8 +503,21 @@ pub async fn run(
         .position(|t| t.mirror.is_some() && t.enabled)
         .or_else(|| tunnels.iter().position(|t| t.mirror.is_some()))
         .unwrap_or(0);
-    let mut app = App { config, hosts, tunnels, sessions, store, selected_host, selected_tunnel, active, prefix: false, direct_requested:active.is_some(),port_prompt:None,
-        message: "Túneis são mantidos enquanto este processo estiver aberto. Ctrl+B,d retorna; p cola clipboard; g baixa arquivo.".into() };
+    let mut app = App {
+        config,
+        hosts,
+        tunnels,
+        sessions,
+        store,
+        selected_host,
+        selected_tunnel,
+        active,
+        prefix: false,
+        direct_requested: active.is_some(),
+        port_prompt: None,
+        message: text.ui.welcome.into(),
+        text,
+    };
     app.save()?;
     let mut terminal = ratatui::init();
     let _guard = TerminalGuard;
@@ -623,11 +634,8 @@ pub async fn run(
                             detail: diagnostic.trim().to_string(),
                         });
                         app.active = None;
-                        app.message = format!(
-                            "Falha ao retomar a aba {} (código {code}): {}",
-                            i + 1,
-                            diagnostic.trim()
-                        );
+                        app.message =
+                            (app.text.ui.resume_failed_tab)(i + 1, code, diagnostic.trim());
                     }
                     Ok(crate::terminal::direct::Exit::Quit) => {
                         running.store(false, Ordering::Relaxed)
@@ -726,6 +734,7 @@ mod tests {
             prefix: false,
             direct_requested: false,
             message: String::new(),
+            text: i18n::Lang::En.text(),
             port_prompt: None,
         };
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);

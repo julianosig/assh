@@ -1,3 +1,4 @@
+use crate::i18n::Text;
 use crate::state::{SavedTunnel, Store};
 use crate::terminal::async_io::{Task, changed};
 use crate::{
@@ -29,16 +30,17 @@ pub enum TunnelState {
     SpawnFailed,
 }
 impl TunnelState {
-    pub fn text(&self) -> String {
+    pub fn text(&self, text: &Text) -> String {
+        let t = &text.status;
         match self {
-            Self::Waiting => "aguardando".into(),
-            Self::Paused => "pausado".into(),
-            Self::Connecting => "conectando".into(),
-            Self::Authenticated => "SSH autenticado".into(),
-            Self::Listening(port) => format!("ativo em 127.0.0.1:{port}"),
-            Self::RetryIn(seconds) => format!("reconecta em {seconds}s"),
-            Self::PortUnavailable => "porta local indisponível".into(),
-            Self::SpawnFailed => "falha ao iniciar ssh".into(),
+            Self::Waiting => t.waiting.into(),
+            Self::Paused => t.paused.into(),
+            Self::Connecting => t.connecting.into(),
+            Self::Authenticated => t.authenticated.into(),
+            Self::Listening(port) => (t.listening_on)(*port),
+            Self::RetryIn(seconds) => (t.retry_in)(*seconds),
+            Self::PortUnavailable => t.port_unavailable.into(),
+            Self::SpawnFailed => t.spawn_failed.into(),
         }
     }
 }
@@ -54,13 +56,11 @@ pub enum TunnelError {
     PortsUnavailable(String),
 }
 impl TunnelError {
-    pub fn text(&self) -> String {
+    pub fn text(&self, text: &Text) -> String {
         match self {
             Self::Raw(message) => message.clone(),
-            Self::Exited(status) => format!("ssh terminou: {status}"),
-            Self::PortsUnavailable(detail) => {
-                format!("Não foi possível abrir as portas locais ({detail})")
-            }
+            Self::Exited(status) => (text.status.ssh_exited)(status),
+            Self::PortsUnavailable(detail) => (text.status.ports_unavailable)(detail),
         }
     }
 }

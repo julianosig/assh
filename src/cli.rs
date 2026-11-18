@@ -2,6 +2,7 @@
 use crate::{
     agent,
     config::{self, Config},
+    i18n,
     remote::{ssh, transfer},
     state,
     terminal::async_io,
@@ -96,6 +97,9 @@ enum FileAction {
 
 /// Parses the process arguments and runs the selected mode to completion.
 pub async fn run() -> Result<()> {
+    if let Some(lang) = i18n::from_env(|name| std::env::var(name).ok()) {
+        i18n::set(lang);
+    }
     let cli = Cli::parse();
     // Remote modes do not load user SSH config or start the local dashboard.
     let command = match cli.command {
@@ -248,6 +252,7 @@ async fn supervise(
     store: &state::Store,
     running: &AtomicBool,
 ) -> Result<()> {
+    let text = i18n::t();
     let mut last = String::new();
     while running.load(Ordering::Relaxed) {
         tunnel::tick_all(config, tunnels, store)?;
@@ -257,8 +262,11 @@ async fn supervise(
                 format!(
                     "{}: {} · {}",
                     ssh::safe_text(&t.spec.name),
-                    t.state.text(),
-                    t.last_error.as_ref().map(|e| e.text()).unwrap_or_default()
+                    t.state.text(text),
+                    t.last_error
+                        .as_ref()
+                        .map(|e| e.text(text))
+                        .unwrap_or_default()
                 )
             })
             .collect::<Vec<_>>()

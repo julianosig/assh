@@ -69,6 +69,7 @@ fn tunnel_reconnects_and_releases_child_on_shutdown() {
         ])
         .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
         .env("ASSH_TEST_DIR", dir.path())
+        .env("ASSH_LANG", "en")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -142,6 +143,8 @@ impl Workspace {
         command.env("PATH", format!("{}:/usr/bin:/bin", dir.display()));
         command.env("ASSH_TEST_DIR", dir);
         command.env("TERM", "xterm-256color");
+        // The assertions below read English text whatever the host locale is.
+        command.env("ASSH_LANG", "en");
         let mut reader = pair.master.try_clone_reader().unwrap();
         let input = pair.master.take_writer().unwrap();
         let child = pair.slave.spawn_command(command).unwrap();
@@ -257,8 +260,8 @@ fn connect_command_keeps_dashboard_and_history_available() {
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut output = vec![];
     while !output
-        .windows(b"aba salva".len())
-        .any(|bytes| bytes == b"aba salva")
+        .windows(b"tab saved".len())
+        .any(|bytes| bytes == b"tab saved")
     {
         assert!(Instant::now() < deadline);
         output.extend(
@@ -289,7 +292,7 @@ fn ctrl_d_closes_tab_but_dashboard_detach_keeps_it() {
     // Wait for the explicit dashboard detach before selecting the saved tab.
     let mut output = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !String::from_utf8_lossy(&output).contains("aba salva") {
+    while !String::from_utf8_lossy(&output).contains("tab saved") {
         assert!(Instant::now() < deadline);
         output.extend(
             workspace
@@ -443,7 +446,7 @@ fn shortcuts_cancel_a_stalled_upload_without_freezing_terminal() {
     wait_until(|| dir.path().join("upload-pid").exists());
     let started = Instant::now();
     workspace.send(b"\x02d");
-    workspace.wait_text("aba salva");
+    workspace.wait_text("tab saved");
     assert!(started.elapsed() < Duration::from_secs(1));
     let pid = fs::read_to_string(dir.path().join("upload-pid")).unwrap();
     wait_until(|| {

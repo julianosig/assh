@@ -1,5 +1,6 @@
 //! What a session reports about itself. Kept as data and rendered to text
 //! only where it is shown, so no logic depends on a translated string.
+use crate::i18n::Text;
 
 /// How a status should be coloured.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,26 +71,21 @@ impl SessionStatus {
             _ => Tone::Ok,
         }
     }
-    pub fn text(&self) -> String {
+    pub fn text(&self, text: &Text) -> String {
+        let t = &text.status;
         match self {
-            Self::Waiting => "aguardando".into(),
-            Self::Checking => "verificando sessão no servidor… · Esc cancela".into(),
-            Self::EndedOnServer => "encerrada no servidor".into(),
-            Self::Running => "SSH em execução".into(),
+            Self::Waiting => t.waiting.into(),
+            Self::Checking => t.checking.into(),
+            Self::EndedOnServer => t.ended_on_server.into(),
+            Self::Running => t.running.into(),
             Self::Exited(status) => format!("ssh: {status}"),
             Self::Io(error) => error.clone(),
-            Self::RetryIn(seconds) => {
-                format!("reconecta em {seconds}s · Ctrl+B, r para tentar agora")
-            }
-            Self::Saved => "aba salva · 1–9 para retomar".into(),
-            Self::SavedConnected => "aba salva · conexão SSH preservada".into(),
-            Self::RestorePaused => "restauração pausada · r para conectar".into(),
-            Self::CheckFailed(error) => format!("Falha ao verificar: {error}"),
-            Self::ResumeFailed {
-                code: Some(code),
-                detail,
-            } => format!("Falha ao retomar (código {code}): {detail}"),
-            Self::ResumeFailed { code: None, detail } => format!("Falha ao retomar: {detail}"),
+            Self::RetryIn(seconds) => (t.session_retry_in)(*seconds),
+            Self::Saved => t.saved.into(),
+            Self::SavedConnected => t.saved_connected.into(),
+            Self::RestorePaused => t.restore_paused.into(),
+            Self::CheckFailed(error) => (t.check_failed)(error),
+            Self::ResumeFailed { code, detail } => (t.resume_failed)(*code, detail),
         }
     }
 }

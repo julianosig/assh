@@ -63,6 +63,7 @@ fn detach_preserves_shell_and_original_protocol_bytes() {
         .args(["agent", "--runtime", runtime.to_str().unwrap(), "serve"])
         .env("HOME", dir.path())
         .env("SHELL", "/bin/sh")
+        .env("ASSH_LANG", "en")
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .spawn()

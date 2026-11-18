@@ -9,6 +9,7 @@ mod agent;
 mod cli;
 mod config;
 mod hints;
+mod i18n;
 mod platform;
 mod remote;
 mod state;

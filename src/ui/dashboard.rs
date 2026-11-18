@@ -1,6 +1,7 @@
 //! Dashboard layout. The direct SSH stream keeps its own protocol-aware chrome.
 use super::{App, PortPrompt, render_terminal};
 use crate::hints::{self, Row};
+use crate::i18n::Text;
 use crate::remote::ssh::safe_text;
 use crate::terminal::status::{SessionStatus, Tone};
 use crate::tunnel::TunnelState;
@@ -74,7 +75,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     if area.width < 60 || area.height < 20 {
         compact_workspace(app, frame, area);
         if let Some(prompt) = &app.port_prompt {
-            modal(prompt, frame);
+            modal(prompt, app.text, frame);
         }
         return;
     }
@@ -93,7 +94,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
             format!(
                 "{} · {}",
                 safe_text(session.saved.display_title()),
-                safe_text(&session.status.text())
+                safe_text(&session.status.text(app.text))
             ),
             CYAN,
         );
@@ -106,7 +107,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     }
     footer(app, frame, areas[3], false);
     if let Some(prompt) = &app.port_prompt {
-        modal(prompt, frame);
+        modal(prompt, app.text, frame);
     }
 }
 
@@ -115,7 +116,7 @@ fn header(app: &App, frame: &mut Frame, area: Rect) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let mut tabs = vec![Span::styled(
-        " dashboard ",
+        format!(" {} ", app.text.keys.dashboard),
         Style::default()
             .fg(if app.active.is_none() { BG } else { CYAN })
             .bg(if app.active.is_none() { CYAN } else { PANEL })
@@ -146,44 +147,37 @@ fn summary(app: &App, frame: &mut Frame, area: Rect) {
         .iter()
         .filter(|t| t.enabled && matches!(t.state, TunnelState::Listening(_)))
         .count();
+    let t = &app.text.ui;
     let cols = Layout::horizontal([Constraint::Ratio(1, 3); 3]).split(area);
-    for (rect, title, value, detail, color) in [
+    // (title, count, what the count means, the same in one word, colour)
+    for (rect, (title, value, detail, brief, color)) in cols.iter().zip([
         (
-            cols[0],
-            "HOSTS",
+            t.hosts_title,
             app.hosts.len(),
-            "no SSH config".to_string(),
+            t.in_ssh_config.to_string(),
+            app.text.keys.hosts,
             CYAN,
         ),
         (
-            cols[1],
-            "TÚNEIS",
+            t.tunnels_title,
             listening,
-            format!("ouvindo / {enabled} ligados"),
+            (t.listening_of_enabled)(enabled),
+            t.listening,
             GREEN,
         ),
         (
-            cols[2],
-            "SESSÕES",
+            t.sessions_title,
             app.sessions.len(),
-            "salvas".to_string(),
+            t.saved.to_string(),
+            t.saved,
             PURPLE,
         ),
-    ] {
+    ]) {
         let block = panel(title.into(), color);
-        let inner = block.inner(rect);
-        frame.render_widget(block, rect);
+        let inner = block.inner(*rect);
+        frame.render_widget(block, *rect);
         let text = if inner.width < 22 {
-            format!(
-                " {value} {}",
-                if title == "TÚNEIS" {
-                    "ouvindo"
-                } else if title == "HOSTS" {
-                    "hosts"
-                } else {
-                    "salvas"
-                }
-            )
+            format!(" {value} {brief}")
         } else {
             format!(" {value}  {detail}")
         };
@@ -202,17 +196,18 @@ fn dashboard(app: &App, frame: &mut Frame, area: Rect) {
 }
 
 fn hosts(app: &App, frame: &mut Frame, area: Rect) {
+    let t = &app.text.ui;
     let label = if area.width < 24 {
-        "HOSTS"
+        t.hosts_title
     } else {
-        "SERVIDORES"
+        t.servers_title
     };
     let block = panel(format!("01 {label} · {}", app.hosts.len()), CYAN);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if app.hosts.is_empty() {
         frame.render_widget(
-            Paragraph::new(" Nenhum alias encontrado.\n Confira ~/.ssh/config")
+            Paragraph::new(format!(" {}\n {}", t.no_alias, t.check_ssh_config))
                 .style(Style::default().fg(MUTED)),
             inner,
         );
@@ -249,7 +244,7 @@ fn hosts(app: &App, frame: &mut Frame, area: Rect) {
             .unwrap_or("");
         frame.render_widget(
             Paragraph::new(vec![
-                Line::from(span(" ─ selecionado ─", BORDER)),
+                Line::from(span(format!(" ─ {} ─", t.selected), BORDER)),
                 Line::from(bold(
                     format!(" {}", fit(host, inner.width.saturating_sub(2) as usize)),
                     CYAN,
@@ -261,9 +256,11 @@ fn hosts(app: &App, frame: &mut Frame, area: Rect) {
 }
 
 fn tunnels(app: &App, frame: &mut Frame, area: Rect) {
+    let t = &app.text.ui;
     let block = panel(
         format!(
-            "02 TÚNEIS · {}/{}",
+            "02 {} · {}/{}",
+            t.tunnels_title,
             if app.tunnels.is_empty() {
                 0
             } else {
@@ -279,9 +276,9 @@ fn tunnels(app: &App, frame: &mut Frame, area: Rect) {
         frame.render_widget(
             Paragraph::new(vec![
                 Line::from(""),
-                Line::from(bold("  Espelhe uma porta", GREEN)),
-                Line::from(span("  Selecione um host e pressione t.", TEXT)),
-                Line::from(span("  Seus túneis voltam ao reabrir.", MUTED)),
+                Line::from(bold(format!("  {}", t.mirror_a_port), GREEN)),
+                Line::from(span(format!("  {}", t.mirror_how), TEXT)),
+                Line::from(span(format!("  {}", t.mirror_restored), MUTED)),
             ]),
             inner,
         );
@@ -291,32 +288,32 @@ fn tunnels(app: &App, frame: &mut Frame, area: Rect) {
     let items = app
         .tunnels
         .iter()
-        .map(|t| {
-            let listening = matches!(t.state, TunnelState::Listening(_));
-            let color = if !t.enabled {
+        .map(|tunnel| {
+            let listening = matches!(tunnel.state, TunnelState::Listening(_));
+            let color = if !tunnel.enabled {
                 MUTED
-            } else if t.last_error.is_some() {
+            } else if tunnel.last_error.is_some() {
                 RED
             } else if listening {
                 GREEN
             } else {
                 AMBER
             };
-            let status = if !t.enabled {
-                "pausado".to_string()
+            let status = if !tunnel.enabled {
+                t.paused.to_string()
             } else if listening {
-                "ouvindo".to_string()
+                t.listening.to_string()
             } else {
-                t.state.text()
+                tunnel.state.text(app.text)
             };
             let status = status.as_str();
             let name_width = width.saturating_sub(status.width().min(22) + 5);
             let mut lines = vec![Line::from(vec![
                 bold("● ", color),
-                bold(fit(&t.spec.name, name_width), TEXT),
+                bold(fit(&tunnel.spec.name, name_width), TEXT),
                 span(format!("  {}", fit(status, 22)), color),
             ])];
-            let route = if let Some(m) = &t.mirror {
+            let route = if let Some(m) = &tunnel.mirror {
                 format!(
                     "127.0.0.1:{} → {}:{}",
                     m.local_port.unwrap_or(m.remote_port),
@@ -324,23 +321,27 @@ fn tunnels(app: &App, frame: &mut Frame, area: Rect) {
                     m.remote_port
                 )
             } else {
-                format!("{} {}", t.spec.kind.flag(), t.spec.forward)
+                format!("{} {}", tunnel.spec.kind.flag(), tunnel.spec.forward)
             };
             lines.push(Line::from(span(
                 format!("  {}", fit(&route, width.saturating_sub(2))),
                 CYAN,
             )));
             if inner.height >= 8 {
-                let detail = if let Some(error) = &t.last_error {
-                    fit(&error.text(), width.saturating_sub(2))
-                } else if t.restarts > 0 {
-                    format!("{} reconexões · keepalive ligado", t.restarts)
+                let detail = if let Some(error) = &tunnel.last_error {
+                    fit(&error.text(app.text), width.saturating_sub(2))
+                } else if tunnel.restarts > 0 {
+                    (t.reconnections)(tunnel.restarts)
                 } else {
-                    "keepalive + reconexão automática".into()
+                    t.keepalive.into()
                 };
                 lines.push(Line::from(span(
                     format!("  {detail}"),
-                    if t.last_error.is_none() { MUTED } else { RED },
+                    if tunnel.last_error.is_none() {
+                        MUTED
+                    } else {
+                        RED
+                    },
                 )));
                 lines.push(Line::from(""));
             }
@@ -358,15 +359,19 @@ fn tunnels(app: &App, frame: &mut Frame, area: Rect) {
 }
 
 fn sessions(app: &App, frame: &mut Frame, area: Rect) {
-    let block = panel(format!("03 SESSÕES · {}", app.sessions.len()), PURPLE);
+    let t = &app.text.ui;
+    let block = panel(
+        format!("03 {} · {}", t.sessions_title, app.sessions.len()),
+        PURPLE,
+    );
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if app.sessions.is_empty() {
         frame.render_widget(
             Paragraph::new(vec![
                 Line::from(""),
-                Line::from(span("  Enter abre o host selecionado.", TEXT)),
-                Line::from(span("  As abas ficam salvas automaticamente.", MUTED)),
+                Line::from(span(format!("  {}", t.sessions_empty), TEXT)),
+                Line::from(span(format!("  {}", t.sessions_saved_hint), MUTED)),
             ]),
             inner,
         );
@@ -379,11 +384,11 @@ fn sessions(app: &App, frame: &mut Frame, area: Rect) {
         .map(|(i, s)| {
             let checking = s.check_remote || s.status == SessionStatus::Checking;
             let (badge, color) = if s.status.tone() == Tone::Error {
-                ("falha", RED)
+                (t.badge_failed, RED)
             } else if checking {
-                ("verificando", AMBER)
+                (t.badge_checking, AMBER)
             } else if s.stopped || s.process.is_some() {
-                ("retomar", PURPLE)
+                (t.badge_resume, PURPLE)
             } else {
                 ("SSH", CYAN)
             };
@@ -398,7 +403,7 @@ fn sessions(app: &App, frame: &mut Frame, area: Rect) {
                     format!(
                         "   {} · {}",
                         safe_text(&s.saved.host),
-                        safe_text(&s.status.text())
+                        safe_text(&s.status.text(app.text))
                     ),
                     MUTED,
                 )));
@@ -443,21 +448,22 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
     let width = inner.width as usize;
     let opening = app.direct_requested && app.active.is_some();
     let idle = !app.prefix && !opening;
+    let (t, k) = (&app.text.ui, &app.text.keys);
     let (variants, colors): (Vec<Vec<Row>>, Vec<Color>) = if app.prefix {
         (
             vec![vec![
                 Row {
-                    title: "PREFIXO",
+                    title: t.prefix_title,
                     hints: vec![
-                        ("d", "painel"),
-                        ("n", "nova sessão"),
-                        ("t", "espelhar porta"),
-                        ("r", "reconectar"),
+                        ("d", k.dashboard),
+                        ("n", k.new_session),
+                        ("t", k.mirror_port),
+                        ("r", k.reconnect),
                     ],
                 },
                 Row {
                     title: "",
-                    hints: vec![("[ ]", "trocar aba"), ("1–9", "abrir aba"), ("q", "sair")],
+                    hints: vec![("[ ]", k.switch_tab), ("1–9", k.open_tab), ("q", k.quit)],
                 },
             ]],
             vec![AMBER, AMBER],
@@ -465,8 +471,8 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
     } else if opening {
         (
             vec![vec![Row {
-                title: "ABRINDO",
-                hints: vec![("Esc", "cancelar"), ("q", "sair")],
+                title: t.opening_title,
+                hints: vec![("Esc", k.cancel), ("q", k.quit)],
             }]],
             vec![PURPLE],
         )
@@ -476,16 +482,16 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
                 Row {
                     title: "",
                     hints: vec![
-                        ("↑↓", "host"),
+                        ("↑↓", k.host),
                         ("Enter", "SSH"),
-                        ("q", "sair"),
-                        ("t", "túnel"),
-                        ("Tab", "abas"),
+                        ("q", k.quit),
+                        ("t", k.tunnel),
+                        ("Tab", k.tabs),
                     ],
                 },
                 Row {
                     title: "",
-                    hints: vec![("←→", "túnel"), ("Espaço", "liga/pausa"), ("x", "remove")],
+                    hints: vec![("←→", k.tunnel), (k.space, k.on_off), ("x", k.remove)],
                 },
             ]],
             vec![CYAN, GREEN],
@@ -496,19 +502,19 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
                 Row {
                     title: hosts,
                     hints: vec![
-                        ("↑↓", "host"),
+                        ("↑↓", k.host),
                         ("Enter", "SSH"),
-                        ("t", "túnel"),
-                        ("h", "hosts"),
+                        ("t", k.tunnel),
+                        ("h", k.hosts),
                     ],
                 },
                 Row {
                     title: tunnels,
-                    hints: vec![("←→", "túnel"), ("Espaço", "liga"), ("x", "remove")],
+                    hints: vec![("←→", k.tunnel), (k.space, k.on_off), ("x", k.remove)],
                 },
                 Row {
                     title: sessions,
-                    hints: vec![("1–9", "abrir"), ("Tab", "próxima"), ("r", "recon.")],
+                    hints: vec![("1–9", k.open), ("Tab", k.next), ("r", k.reconnect_short)],
                 },
             ]
         };
@@ -516,28 +522,24 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
             vec![
                 vec![
                     Row {
-                        title: "HOSTS",
+                        title: t.hosts_title,
                         hints: vec![
-                            ("↑↓", "selecionar"),
-                            ("Enter", "abrir SSH"),
-                            ("t", "espelhar porta"),
-                            ("h", "recarregar"),
+                            ("↑↓", k.select),
+                            ("Enter", k.open_ssh),
+                            ("t", k.mirror_port),
+                            ("h", k.reload),
                         ],
                     },
                     Row {
-                        title: "TÚNEIS",
-                        hints: vec![
-                            ("←→", "selecionar"),
-                            ("Espaço", "ligar/pausar"),
-                            ("x", "remover"),
-                        ],
+                        title: t.tunnels_title,
+                        hints: vec![("←→", k.select), (k.space, k.on_pause), ("x", k.remove)],
                     },
                     Row {
-                        title: "SESSÕES",
-                        hints: vec![("1–9", "abrir"), ("Tab", "próxima"), ("r", "reconectar")],
+                        title: t.sessions_title,
+                        hints: vec![("1–9", k.open), ("Tab", k.next), ("r", k.reconnect)],
                     },
                 ],
-                short("HOSTS", "TÚNEIS", "SESSÕES"),
+                short(t.hosts_title, t.tunnels_title, t.sessions_title),
                 short("", "", ""),
             ],
             vec![CYAN, GREEN, PURPLE],
@@ -553,15 +555,15 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
     // The notice always sits on the last row, below the keys.
     lines.resize((inner.height as usize).saturating_sub(1), Line::from(""));
     let notice = if app.prefix {
-        "Esc cancela · Ctrl+B envia o prefixo ao SSH"
+        t.prefix_notice
     } else if app.message.is_empty() {
-        "Estado salvo automaticamente · Ctrl+B dentro do SSH abre os comandos locais"
+        t.idle_notice
     } else {
         &app.message
     };
     // Keys that belong to no panel stay at the right edge of the notice row.
     let global = if idle && !compact {
-        vec![bold("q", MUTED), span(" sair ", TEXT)]
+        vec![bold("q", MUTED), span(format!(" {} ", k.quit), TEXT)]
     } else {
         vec![]
     };
@@ -582,14 +584,15 @@ fn compact_workspace(app: &App, frame: &mut Frame, area: Rect) {
     ])
     .split(area);
     header(app, frame, rows[0]);
-    let block = panel("WORKSPACE COMPACTO".into(), CYAN);
+    let t = &app.text.ui;
+    let block = panel(t.compact_title.into(), CYAN);
     let inner = block.inner(rows[1]);
     frame.render_widget(block, rows[1]);
     let host = app
         .hosts
         .get(app.selected_host)
         .map(String::as_str)
-        .unwrap_or("sem hosts");
+        .unwrap_or(t.no_hosts);
     let mut lines = vec![Line::from(bold(
         format!(
             " Host: {}",
@@ -600,29 +603,27 @@ fn compact_workspace(app: &App, frame: &mut Frame, area: Rect) {
     if let Some(tunnel) = app.tunnels.get(app.selected_tunnel) {
         lines.push(Line::from(span(
             format!(
-                " Túnel: {}",
-                fit(&tunnel.spec.name, inner.width.saturating_sub(8) as usize)
+                " {}: {}",
+                t.tunnel_label,
+                fit(
+                    &tunnel.spec.name,
+                    (inner.width as usize).saturating_sub(t.tunnel_label.width() + 3)
+                )
             ),
             GREEN,
         )));
     }
     lines.push(Line::from(span(
-        format!(
-            " {} túneis · {} sessões",
-            app.tunnels.len(),
-            app.sessions.len()
-        ),
+        format!(" {}", (t.counts)(app.tunnels.len(), app.sessions.len())),
         PURPLE,
     )));
-    lines.push(Line::from(span(
-        " Amplie para 60×20 para ver os painéis.",
-        MUTED,
-    )));
+    lines.push(Line::from(span(format!(" {}", t.enlarge), MUTED)));
     frame.render_widget(Paragraph::new(lines), inner);
     footer(app, frame, rows[2], true);
 }
 
-fn modal(prompt: &PortPrompt, frame: &mut Frame) {
+fn modal(prompt: &PortPrompt, text: &Text, frame: &mut Frame) {
+    let (t, k) = (&text.ui, &text.keys);
     let screen = frame.area();
     let width = screen.width.saturating_sub(4).min(70);
     let height = screen.height.min(12);
@@ -635,8 +636,12 @@ fn modal(prompt: &PortPrompt, frame: &mut Frame) {
     frame.render_widget(Clear, area);
     let block = panel(
         format!(
-            "ESPELHAR PORTA · {}",
-            fit(&prompt.host, width.saturating_sub(24) as usize)
+            "{} · {}",
+            t.mirror_port_title,
+            fit(
+                &prompt.host,
+                (width as usize).saturating_sub(t.mirror_port_title.width() + 10)
+            )
         ),
         GREEN,
     )
@@ -644,7 +649,7 @@ fn modal(prompt: &PortPrompt, frame: &mut Frame) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let port = if prompt.input.is_empty() {
-        "ex.: 5432"
+        t.port_example
     } else {
         &prompt.input
     };
@@ -659,15 +664,12 @@ fn modal(prompt: &PortPrompt, frame: &mut Frame) {
         ]),
         Line::from(""),
         Line::from(vec![
-            span("  Porta no servidor: ", TEXT),
+            span(format!("  {} ", t.port_on_server), TEXT),
             bold(format!(" {port} ▏ "), CYAN),
         ]),
         Line::from(""),
-        Line::from(span("  Local → mesma porta; se ocupada, porta + 1.", MUTED)),
-        Line::from(span(
-            "  Salvo automaticamente para a próxima abertura.",
-            MUTED,
-        )),
+        Line::from(span(format!("  {}", t.port_rule), MUTED)),
+        Line::from(span(format!("  {}", t.port_saved), MUTED)),
         Line::from(span(
             format!(
                 "  {}",
@@ -677,8 +679,8 @@ fn modal(prompt: &PortPrompt, frame: &mut Frame) {
         )),
         Line::from(
             [
-                hint("Enter", "abrir e salvar", GREEN),
-                hint("Esc", "cancelar", MUTED),
+                hint("Enter", t.open_and_save, GREEN),
+                hint("Esc", k.cancel, MUTED),
             ]
             .concat(),
         ),
@@ -691,6 +693,7 @@ mod tests {
     use super::*;
     use crate::{
         config::Config,
+        i18n::Lang,
         state::{SavedSession, SavedTunnel, Store},
         terminal::session::Session,
         tunnel::ManagedTunnel,
@@ -730,6 +733,7 @@ mod tests {
             prefix: false,
             direct_requested: false,
             message: "NOTICE".into(),
+            text: Lang::En.text(),
             port_prompt: None,
         };
         // Full layout: every key, grouped, above the notice.
@@ -808,6 +812,7 @@ mod tests {
             prefix: false,
             direct_requested: false,
             message: String::new(),
+            text: Lang::En.text(),
             port_prompt: None,
         };
         for (port, enabled, state) in [
@@ -843,57 +848,68 @@ mod tests {
             s.stopped = true;
             app.sessions.push(s);
         }
-        for (name, width, height, modal) in [
-            ("dashboard", 140, 42, false),
-            ("compact", 80, 24, false),
-            ("selected", 80, 24, false),
-            ("prefix", 80, 24, false),
-            ("small", 60, 20, false),
-            ("tunnel", 100, 30, true),
-            ("tunnel-small", 60, 20, true),
-            ("wide", 180, 48, false),
-            ("tiny", 40, 14, false),
-        ] {
-            app.selected_tunnel = if name == "selected" { 2 } else { 0 };
-            app.prefix = name == "prefix";
-            app.port_prompt = modal.then(|| PortPrompt {
-                host: "eveo".into(),
-                input: "5432".into(),
-                error: String::new(),
-            });
-            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-            terminal.draw(|f| app.draw(f)).unwrap();
-            let buffer = terminal.backend().buffer();
-            let text = buffer
-                .content
-                .iter()
-                .map(|c| c.symbol())
-                .collect::<String>();
-            assert!(text.contains("SSH WORKSPACE"), "{name}: missing header");
-            if name == "selected" {
-                assert!(text.contains("eveo:8080"));
-                assert!(text.contains("3/3"));
+        for lang in Lang::ALL {
+            app.text = lang.text();
+            let t = &app.text.ui;
+            for (name, width, height, modal) in [
+                ("dashboard", 140, 42, false),
+                ("compact", 80, 24, false),
+                ("selected", 80, 24, false),
+                ("prefix", 80, 24, false),
+                ("small", 60, 20, false),
+                ("tunnel", 100, 30, true),
+                ("tunnel-small", 60, 20, true),
+                ("wide", 180, 48, false),
+                ("tiny", 40, 14, false),
+            ] {
+                app.selected_tunnel = if name == "selected" { 2 } else { 0 };
+                app.prefix = name == "prefix";
+                app.port_prompt = modal.then(|| PortPrompt {
+                    host: "eveo".into(),
+                    input: "5432".into(),
+                    error: String::new(),
+                });
+                let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+                terminal.draw(|f| app.draw(f)).unwrap();
+                let buffer = terminal.backend().buffer();
+                let text = buffer
+                    .content
+                    .iter()
+                    .map(|c| c.symbol())
+                    .collect::<String>();
+                assert!(text.contains("SSH WORKSPACE"), "{name}: missing header");
+                if name == "selected" {
+                    assert!(text.contains("eveo:8080"));
+                    assert!(text.contains("3/3"));
+                }
+                if app.prefix {
+                    assert!(text.contains(t.prefix_title));
+                }
+                if width >= 60 {
+                    assert!(
+                        text.contains(if app.prefix { t.prefix_title } else { "Enter" }),
+                        "{name}: missing keyboard help"
+                    );
+                    assert!(text.contains("eveo"), "{name}: missing selected host");
+                    assert!(
+                        text.contains(
+                            if modal {
+                                t.port_on_server.to_string()
+                            } else {
+                                format!("03 {}", t.sessions_title)
+                            }
+                            .as_str()
+                        ),
+                        "{name}: missing panel"
+                    );
+                }
+                // Previews are exported once, in the source language.
+                if lang == Lang::En {
+                    export(name, buffer);
+                }
             }
-            if app.prefix {
-                assert!(text.contains("PREFIXO"));
-            }
-            if width >= 60 {
-                assert!(
-                    text.contains(if app.prefix { "PREFIXO" } else { "Enter" }),
-                    "{name}: missing keyboard help"
-                );
-                assert!(text.contains("eveo"), "{name}: missing selected host");
-                assert!(
-                    text.contains(if modal {
-                        "Porta no servidor:"
-                    } else {
-                        "03 SESSÕES"
-                    }),
-                    "{name}: missing panel"
-                );
-            }
-            export(name, buffer);
         }
+        app.text = Lang::En.text();
         app.tunnels.clear();
         app.sessions.clear();
         app.port_prompt = None;
@@ -907,8 +923,8 @@ mod tests {
             .iter()
             .map(|c| c.symbol())
             .collect::<String>();
-        assert!(text.contains("Espelhe uma porta"));
-        assert!(text.contains("Enter abre o host"));
+        assert!(text.contains("Mirror a port"));
+        assert!(text.contains("Enter opens the selected host."));
         export("empty", terminal.backend().buffer());
     }
     #[test]
@@ -926,6 +942,7 @@ mod tests {
             prefix: false,
             direct_requested: false,
             message: String::new(),
+            text: Lang::En.text(),
             port_prompt: None,
         };
         for (name, failed) in [
@@ -959,8 +976,16 @@ mod tests {
             .iter()
             .map(|c| c.symbol())
             .collect::<String>();
-        assert!(!text.contains("[falha]"));
-        assert!(text.contains("retomar"));
+        assert!(!text.contains("[failed]"));
+        assert!(text.contains("[resume]"));
+        // The notice names the failure in the selected language.
+        assert!(
+            app.message.contains(
+                "Failed tab removed from the history. easi-hetzner-failed: Check failed:"
+            ),
+            "{}",
+            app.message
+        );
         export("failed-cleanup", terminal.backend().buffer());
     }
     fn export(name: &str, buffer: &ratatui::buffer::Buffer) {
