@@ -191,12 +191,12 @@ fn mouse_scroll_stays_local_and_selection_does_not_type_into_the_shell() {
     let mut workspace = Workspace::start_mode(dir.path(), true);
     workspace.wait_text("SCROLL_READY");
     workspace.send(b"\x1b[<64;10;6M");
-    workspace.wait_text("HISTÓRICO");
+    workspace.wait_text("HISTORY");
     workspace.send(b"\x02m");
-    workspace.wait_text("SELEÇÃO");
+    workspace.wait_text("SELECTION");
     workspace.send(b"should-not-reach-shell");
     workspace.send(b"\x1b");
-    workspace.wait_text("SSH ativo");
+    workspace.wait_text("SSH active");
     workspace.send(b"hello\r");
     wait_until(|| fs::read_to_string(dir.path().join("input")).unwrap_or_default() == "hello");
     workspace.quit();
@@ -255,7 +255,7 @@ fn connect_command_keeps_dashboard_and_history_available() {
     );
     let mut workspace = Workspace::start_mode(dir.path(), true);
     wait_until(|| dir.path().join("started").exists());
-    workspace.wait_text("Aba 1 de 1");
+    workspace.wait_text("Tab 1 of 1");
     workspace.send(b"\x02d");
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut output = vec![];
@@ -287,7 +287,7 @@ fn ctrl_d_closes_tab_but_dashboard_detach_keeps_it() {
     );
     let mut workspace = Workspace::start_mode(dir.path(), true);
     wait_until(|| lines(&dir.path().join("starts")) == 1);
-    workspace.wait_text("Aba 1 de 1");
+    workspace.wait_text("Tab 1 of 1");
     workspace.send(b"\x02d");
     // Wait for the explicit dashboard detach before selecting the saved tab.
     let mut output = Vec::new();
@@ -311,7 +311,7 @@ fn ctrl_d_closes_tab_but_dashboard_detach_keeps_it() {
     workspace.send(b"1");
     output.clear();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !String::from_utf8_lossy(&output).contains("Aba 1 de 1") {
+    while !String::from_utf8_lossy(&output).contains("Tab 1 of 1") {
         assert!(Instant::now() < deadline);
         output.extend(
             workspace
@@ -439,7 +439,7 @@ fn shortcuts_cancel_a_stalled_upload_without_freezing_terminal() {
         false,
     );
     let mut workspace = Workspace::start_mode(dir.path(), true);
-    workspace.wait_text("Aba 1 de 1");
+    workspace.wait_text("Tab 1 of 1");
     let path = dir.path().join("payload.bin");
     fs::write(&path, vec![42; 1024 * 1024]).unwrap();
     workspace.send(format!("\x1b[200~{}\x1b[201~", path.display()).as_bytes());
@@ -467,7 +467,7 @@ fn continuous_remote_output_does_not_starve_shortcuts() {
         false,
     );
     let mut workspace = Workspace::start_mode(dir.path(), true);
-    workspace.wait_text("Aba 1 de 1");
+    workspace.wait_text("Tab 1 of 1");
     let started = Instant::now();
     workspace.send(b"\x02q");
     wait_until(|| workspace.child.try_wait().unwrap().is_some());

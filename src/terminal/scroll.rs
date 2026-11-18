@@ -1,5 +1,6 @@
 //! Local terminal history for inline applications, remote mouse events for
 //! applications that request them. The physical screen belongs to assh.
+use crate::i18n::Text;
 use crate::terminal::footer::Footer;
 
 #[derive(Default)]
@@ -44,14 +45,11 @@ impl View {
             self.dirty = true;
         }
     }
-    pub fn status(&self) -> String {
+    pub fn status(&self, text: &Text) -> String {
         if self.selection {
-            "SELEÇÃO · arraste e copie no terminal · Esc volta ao vivo".into()
+            text.term.selection.into()
         } else {
-            format!(
-                "HISTÓRICO · {} linhas acima · Esc ao vivo · Ctrl+B,m selecionar",
-                self.frozen.as_ref().map_or(0, |s| s.scrollback())
-            )
+            (text.term.history)(self.frozen.as_ref().map_or(0, |s| s.scrollback()))
         }
     }
     pub fn mouse(&mut self, bytes: &[u8], live: &vt100::Screen, footer: &Footer) -> Mouse {
@@ -156,6 +154,23 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::Lang;
+
+    #[test]
+    fn status_line_is_translated() {
+        let mut view = View::default();
+        assert!(
+            view.status(Lang::En.text())
+                .starts_with("HISTORY · 0 lines above")
+        );
+        assert!(
+            view.status(Lang::PtBr.text())
+                .starts_with("HISTÓRICO · 0 linhas acima")
+        );
+        view.selection = true;
+        assert!(view.status(Lang::En.text()).starts_with("SELECTION"));
+        assert!(view.status(Lang::PtBr.text()).starts_with("SELEÇÃO"));
+    }
     fn parser() -> vt100::Parser {
         let mut p = crate::terminal::parser::new_parser(9, 90);
         for i in 0..80 {
@@ -166,7 +181,7 @@ mod tests {
     #[test]
     fn inline_scroll_uses_its_own_history_without_touching_live_parser() {
         let p = parser();
-        let f = Footer::new(90, 15);
+        let f = Footer::new(90, 15, Lang::En.text());
         let mut view = View::default();
         let before = p.screen().contents();
         assert!(matches!(
@@ -194,7 +209,7 @@ mod tests {
     #[test]
     fn wheel_is_forwarded_in_the_encoding_requested_by_the_remote_application() {
         let mut p = parser();
-        let f = Footer::new(90, 15);
+        let f = Footer::new(90, 15, Lang::En.text());
         let mut view = View::default();
         p.process(b"\x1b[?1000h\x1b[?1006h");
         let Mouse::Remote(bytes) = view.mouse(b"\x1b[<64;10;5M", p.screen(), &f) else {
@@ -217,7 +232,7 @@ mod tests {
     #[test]
     fn frozen_selection_is_stable_while_the_remote_screen_changes() {
         let mut p = parser();
-        let f = Footer::new(90, 15);
+        let f = Footer::new(90, 15, Lang::En.text());
         let mut view = View::default();
         view.select(p.screen());
         let before = view.screen(p.screen()).contents();

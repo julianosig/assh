@@ -1,6 +1,7 @@
 //! Transparent terminal stream. Render through the real terminal, without VT100 re-encoding.
 use crate::{
     config::Config,
+    i18n::Text,
     remote::{ssh::Backoff, transfer},
     terminal::{
         session::Session,
@@ -58,9 +59,10 @@ pub async fn run(
     running: &std::sync::atomic::AtomicBool,
     tab_index: usize,
     titles: Vec<String>,
+    text: &'static Text,
     rename: impl FnMut(&str) -> Result<String>,
 ) -> Result<Exit> {
-    let result = run_inner(config, session, running, tab_index, titles, rename).await;
+    let result = run_inner(config, session, running, tab_index, titles, text, rename).await;
     // Cancelling a transfer must not leave subsequent keyboard input deferred.
     session.deferred_input = None;
     if matches!(
@@ -78,13 +80,15 @@ async fn run_inner(
     running: &std::sync::atomic::AtomicBool,
     tab_index: usize,
     titles: Vec<String>,
+    text: &'static Text,
     mut rename: impl FnMut(&str) -> Result<String>,
 ) -> Result<Exit> {
+    let t = &text.term;
     let saved = session.saved.clone();
     saved.validate()?;
     let restoring = session.process.is_some();
     let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
-    let mut footer = crate::terminal::footer::Footer::new(cols, rows);
+    let mut footer = crate::terminal::footer::Footer::new(cols, rows, text);
     let mut current_title = titles
         .get(tab_index)
         .cloned()
@@ -119,9 +123,9 @@ async fn run_inner(
         // Preserve the real parser and its scrollback across tab switches.
     }
     let mut status = if restoring {
-        Notice::ok("SSH ativo · sessão retomada")
+        Notice::ok(t.resumed)
     } else {
-        Notice::busy("conectando")
+        Notice::busy(text.status.connecting)
     };
     let mut awaiting_output = !restoring;
     let mut prefix = false;
@@ -144,12 +148,12 @@ async fn run_inner(
             match result {
                 Ok(OperationResult::Paste(text)) => {
                     paste_text(session, &text)?;
-                    status = Notice::ok("clipboard enviado");
+                    status = Notice::ok(t.clipboard_sent);
                 }
                 Ok(OperationResult::Download) => {
-                    status = Notice::ok("arquivo copiado ao clipboard");
+                    status = Notice::ok(t.file_copied);
                 }
-                Err(error) => status = Notice::error(format!("erro transferência: {error}")),
+                Err(error) => status = Notice::error((t.transfer_error)(&error.to_string())),
             }
             if let Some(bytes) = deferred {
                 write_input(session, &bytes)?;
@@ -169,7 +173,7 @@ async fn run_inner(
                     break;
                 };
                 if awaiting_output {
-                    status = Notice::ok("SSH ativo");
+                    status = Notice::ok(t.active);
                     awaiting_output = false;
                 }
                 let start = output.len();
@@ -203,7 +207,7 @@ async fn run_inner(
                 session.process = None;
                 retry_at = Instant::now() + backoff.next(config.reconnect_max_seconds);
                 footer.reset_stream(&mut output)?;
-                status = Notice::busy("reconectando... r tenta agora");
+                status = Notice::busy(t.reconnecting_retry);
             }
         } else if Instant::now() >= retry_at {
             match if session.prepare(config)? {
@@ -217,7 +221,7 @@ async fn run_inner(
                     footer.reserve(session.parser.screen(), &mut output)?;
                 }
                 Err(error) => {
-                    status = Notice::error(format!("falha: {error}"));
+                    status = Notice::error((t.failure)(&error.to_string()));
                     footer.invalidate();
                     retry_at = Instant::now() + backoff.next(config.reconnect_max_seconds);
                 }
@@ -238,7 +242,7 @@ async fn run_inner(
                 footer.paint_view(viewport.screen(session.parser.screen()), &mut output)?;
                 footer.invalidate();
                 let message = if viewport.active() {
-                    Notice::ok(viewport.status())
+                    Notice::ok(viewport.status(text))
                 } else {
                     status.clone()
                 };
@@ -324,7 +328,7 @@ async fn run_inner(
                     }
                     b',' => {
                         let title = prompt(
-                            &format!("Nome da aba (atual: {current_title}): "),
+                            &(t.tab_name_prompt)(&current_title),
                             &mut footer,
                             session.parser.screen(),
                             &input,
@@ -337,10 +341,10 @@ async fn run_inner(
                                     current_title = title.clone();
                                     session.saved.set_title(&title)?;
                                     footer.rename_current(title);
-                                    status = Notice::ok("nome salvo");
+                                    status = Notice::ok(t.name_saved);
                                 }
                                 Err(error) => {
-                                    status = Notice::error(format!("erro ao renomear: {error}"));
+                                    status = Notice::error((t.rename_error)(&error.to_string()));
                                 }
                             }
                         }
@@ -350,7 +354,7 @@ async fn run_inner(
                         retry_at = Instant::now();
                         backoff.reset();
                         footer.reset_stream(&mut output)?;
-                        status = Notice::busy("reconectando...");
+                        status = Notice::busy(t.reconnecting);
                     }
                     b'p' => {
                         if pending.is_none() {
@@ -362,12 +366,12 @@ async fn run_inner(
                                     .await
                                     .map(OperationResult::Paste)
                             }));
-                            status = Notice::ok("transferindo clipboard… · atalhos disponíveis");
+                            status = Notice::ok(t.transferring_clipboard);
                         }
                     }
                     b'g' => {
                         let path = prompt(
-                            "Baixar caminho remoto: ",
+                            t.download_prompt,
                             &mut footer,
                             session.parser.screen(),
                             &input,
@@ -383,11 +387,11 @@ async fn run_inner(
                                     .await??;
                                 Ok(OperationResult::Download)
                             }));
-                            status = Notice::ok("baixando arquivo… · atalhos disponíveis");
+                            status = Notice::ok(t.downloading);
                         }
                     }
                     _ => {
-                        status = Notice::error("Atalho desconhecido. Veja as teclas abaixo.");
+                        status = Notice::error(t.unknown_shortcut);
                     }
                 }
                 continue;
@@ -452,7 +456,7 @@ async fn run_inner(
                                 }
                                 Ok(OperationResult::Paste(paths.join(" ")))
                             }));
-                            status = Notice::ok("enviando arquivos… · atalhos disponíveis");
+                            status = Notice::ok(t.uploading);
                             footer.invalidate();
                         } else {
                             write_input(session, b"\x1b[200~")?;

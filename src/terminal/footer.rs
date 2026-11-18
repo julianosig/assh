@@ -1,5 +1,6 @@
 //! Reserve help rows while forwarding the original terminal protocols.
 use crate::hints::{self, Row};
+use crate::i18n::Text;
 use crate::terminal::status::{Notice, Tone};
 use std::io::{self, Write};
 use unicode_width::UnicodeWidthChar;
@@ -37,11 +38,14 @@ pub struct Footer {
     needs_reserve: bool,
     owned_screen: bool,
     selection: bool,
+    /// The catalog the frame and the help rows are drawn with.
+    text: &'static Text,
 }
 impl Footer {
-    pub fn new(cols: u16, rows: u16) -> Self {
+    pub fn new(cols: u16, rows: u16, text: &'static Text) -> Self {
         let content = content_rows(rows);
         Self {
+            text,
             tabs: vec![],
             current_tab: 0,
             cols: cols.max(1),
@@ -539,7 +543,7 @@ impl Footer {
         let count = self.tabs.len().max(1);
         let index = self.current_tab.min(count - 1);
         let title = self.tabs.get(index).map(String::as_str).unwrap_or(host);
-        let legend = format!(" Aba {} de {}: {} ", index + 1, count, title);
+        let legend = format!(" {} ", (self.text.term.tab_legend)(index + 1, count, title));
         let inner = self.cols.saturating_sub(3);
         let title = fit(&legend, inner);
         let padding = usize::from(inner).saturating_sub(text_width(&title));
@@ -594,11 +598,15 @@ impl Footer {
     ) -> io::Result<()> {
         let width = self.cols.saturating_sub(1);
         if row == 0 {
-            let guide = if prefix {
-                " PREFIXO ATIVO "
-            } else {
-                " Ctrl+B → tecla "
-            };
+            let guide = format!(
+                " {} ",
+                if prefix {
+                    self.text.term.prefix_active
+                } else {
+                    self.text.term.prefix_hint
+                }
+            );
+            let guide = guide.as_str();
             let remaining = usize::from(width).saturating_sub(text_width(guide) + 1);
             let left = fit(&format!(" ● {host}  ·  {}", status.text), remaining as u16);
             let color = match status.tone {
@@ -618,9 +626,9 @@ impl Footer {
             return Ok(());
         }
         let rows = if height >= 3 {
-            help_rows()
+            help_rows(self.text)
         } else {
-            vec![essential_rows()]
+            vec![essential_rows(self.text)]
         };
         let lines = hints::flow(&rows, usize::from(width));
         let Some(line) = lines.into_iter().nth(usize::from(row) - 1) else {
@@ -712,26 +720,27 @@ impl Footer {
 /// The two help rows of a full footer, from the most to the least
 /// descriptive labels. The first hints of each row are the ones kept when
 /// the terminal is too narrow for all of them.
-fn help_rows() -> Vec<Vec<Row<'static>>> {
+fn help_rows(text: &Text) -> Vec<Vec<Row<'_>>> {
+    let (t, k) = (&text.term, &text.keys);
     let long = vec![
         Row {
-            title: "ABAS",
+            title: t.tabs_title,
             hints: vec![
-                ("d", "painel"),
-                ("[ ]", "trocar"),
-                ("1-9", "abrir"),
-                (",", "renomear"),
+                ("d", k.dashboard),
+                ("[ ]", k.switch),
+                ("1-9", k.open),
+                (",", k.rename),
             ],
         },
         Row {
-            title: "SESSÃO",
+            title: t.session_title,
             hints: vec![
-                ("p", "colar"),
-                ("g", "baixar"),
-                ("t", "espelhar porta"),
-                ("m", "selecionar"),
-                ("r", "reconectar"),
-                ("q", "sair"),
+                ("p", k.paste),
+                ("g", k.download),
+                ("t", k.mirror_port),
+                ("m", k.select),
+                ("r", k.reconnect),
+                ("q", k.quit),
             ],
         },
     ];
@@ -740,39 +749,40 @@ fn help_rows() -> Vec<Vec<Row<'static>>> {
             Row {
                 title: tabs,
                 hints: vec![
-                    ("d", "painel"),
-                    ("[ ]", "trocar"),
-                    ("1-9", "abrir"),
-                    (",", "nome"),
+                    ("d", k.dashboard),
+                    ("[ ]", k.switch),
+                    ("1-9", k.open),
+                    (",", k.rename_short),
                 ],
             },
             Row {
                 title: session,
                 hints: vec![
-                    ("p", "colar"),
-                    ("g", "baixar"),
-                    ("t", "túnel"),
-                    ("m", "seleção"),
-                    ("r", "recon."),
-                    ("q", "sair"),
+                    ("p", k.paste),
+                    ("g", k.download),
+                    ("t", k.tunnel),
+                    ("m", k.select_short),
+                    ("r", k.reconnect_short),
+                    ("q", k.quit),
                 ],
             },
         ]
     };
-    vec![long, short("ABAS", "SESSÃO"), short("", "")]
+    vec![long, short(t.tabs_title, t.session_title), short("", "")]
 }
 
 /// The single help row of a terminal too short for both.
-fn essential_rows() -> Vec<Row<'static>> {
+fn essential_rows(text: &Text) -> Vec<Row<'_>> {
+    let k = &text.keys;
     vec![Row {
         title: "",
         hints: vec![
-            ("d", "painel"),
-            ("p", "colar"),
-            ("[ ]", "abas"),
-            ("t", "túnel"),
-            ("r", "recon."),
-            ("q", "sair"),
+            ("d", k.dashboard),
+            ("p", k.paste),
+            ("[ ]", k.tabs),
+            ("t", k.tunnel),
+            ("r", k.reconnect_short),
+            ("q", k.quit),
         ],
     }]
 }
@@ -834,6 +844,7 @@ fn translate_cursor(text: &str, top: u16, offset: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::Lang;
     #[test]
     fn owned_screen_survives_remote_screen_and_mouse_mode_changes() {
         let (mut f, mut l, mut p) = setup();
@@ -864,14 +875,26 @@ mod tests {
             vt100::MouseProtocolEncoding::Sgr
         );
         assert!(p.screen().contents().contains("MAIN VIEW"));
-        assert!(p.screen().rows(0, 90).next().unwrap().contains("Aba"));
+        assert!(
+            p.screen()
+                .rows(0, 90)
+                .next()
+                .unwrap()
+                .contains("Tab 1 of 1")
+        );
         assert!(p.screen().rows(0, 90).nth(12).unwrap().contains("Ctrl+B"));
         let mut view = l.screen().clone();
         view.set_scrollback(1);
         let mut out = Vec::new();
         f.paint_view(&view, &mut out).unwrap();
         p.process(&out);
-        assert!(p.screen().rows(0, 90).next().unwrap().contains("Aba"));
+        assert!(
+            p.screen()
+                .rows(0, 90)
+                .next()
+                .unwrap()
+                .contains("Tab 1 of 1")
+        );
         assert!(p.screen().rows(0, 90).nth(12).unwrap().contains("Ctrl+B"));
         let mut out = Vec::new();
         f.select_locally(true, l.screen(), &mut out).unwrap();
@@ -908,7 +931,7 @@ mod tests {
         physical.process(&output);
     }
     fn setup() -> (Footer, vt100::Parser, vt100::Parser) {
-        let mut f = Footer::new(90, 15);
+        let mut f = Footer::new(90, 15, Lang::En.text());
         let logical = crate::terminal::parser::new_parser(f.content_rows(), 90);
         let mut physical = crate::terminal::parser::new_parser(15, 90);
         let mut output = vec![];
@@ -917,8 +940,8 @@ mod tests {
         (f, logical, physical)
     }
     /// The physical screen of a `cols`x`rows` terminal after one draw.
-    fn drawn(cols: u16, rows: u16, host: &str) -> Vec<String> {
-        let mut footer = Footer::new(cols, rows);
+    fn drawn(cols: u16, rows: u16, host: &str, lang: Lang) -> Vec<String> {
+        let mut footer = Footer::new(cols, rows, lang.text());
         let logical = crate::terminal::parser::new_parser(footer.content_rows(), cols);
         let mut physical = crate::terminal::parser::new_parser(rows, cols);
         let mut output = vec![];
@@ -937,62 +960,89 @@ mod tests {
     }
     #[test]
     fn help_rows_keep_the_most_useful_keys_as_the_terminal_shrinks() {
-        // Wide enough: both groups with every key.
-        for cols in [80, 90, 120, 200] {
-            let rows = drawn(cols, 24, "dev");
-            let (tabs, session) = (&rows[22], &rows[23]);
-            for key in [" d ", "[ ]", "1-9", " , "] {
-                assert!(tabs.contains(key), "{cols}: {key:?} in {tabs:?}");
+        for lang in Lang::ALL {
+            let t = lang.text();
+            // Wide enough: both groups, titled, with every key.
+            for cols in [80, 90, 120, 200] {
+                let rows = drawn(cols, 24, "dev", lang);
+                let (tabs, session) = (&rows[22], &rows[23]);
+                assert!(tabs.contains(t.term.tabs_title), "{cols}: {tabs:?}");
+                assert!(
+                    session.contains(t.term.session_title),
+                    "{cols}: {session:?}"
+                );
+                for key in [" d ", "[ ]", "1-9", " , "] {
+                    assert!(tabs.contains(key), "{cols}: {key:?} in {tabs:?}");
+                }
+                for key in [" p ", " g ", " t ", " m ", " r ", " q "] {
+                    assert!(session.contains(key), "{cols}: {key:?} in {session:?}");
+                }
             }
-            for key in [" p ", " g ", " t ", " m ", " r ", " q "] {
-                assert!(session.contains(key), "{cols}: {key:?} in {session:?}");
+            // Narrow: the dashboard key and the transfer keys survive;
+            // quitting stays reachable through the dashboard.
+            for cols in [40, 50, 60] {
+                let rows = drawn(cols, 24, "dev", lang);
+                assert!(rows[22].contains("d "), "{cols}: {:?}", rows[22]);
+                for key in ["p ", " g ", " t "] {
+                    assert!(rows[23].contains(key), "{cols}: {key:?} in {:?}", rows[23]);
+                }
             }
-        }
-        // Narrow: the dashboard key and the transfer keys survive; quitting
-        // stays reachable through the dashboard.
-        for cols in [40, 50, 60] {
-            let rows = drawn(cols, 24, "dev");
-            assert!(rows[22].contains("d "), "{cols}: {:?}", rows[22]);
-            for key in ["p ", " g ", " t "] {
-                assert!(rows[23].contains(key), "{cols}: {key:?} in {:?}", rows[23]);
+            // Two footer rows: the status line plus one row of essentials.
+            let rows = drawn(80, 4, "dev", lang);
+            assert!(rows[2].contains("dev"), "{:?}", rows[2]);
+            for key in ["d ", " p ", "[ ]", " t ", " r ", " q "] {
+                assert!(rows[3].contains(key), "{key:?} in {:?}", rows[3]);
             }
+            // One footer row: only the status line, never a clipped help row.
+            let rows = drawn(80, 3, "dev", lang);
+            assert!(rows[2].contains("dev") && rows[2].contains("Ctrl+B"));
         }
-        // Two footer rows: the status line plus one row of essentials.
-        let rows = drawn(80, 4, "dev");
-        assert!(rows[2].contains("dev"), "{:?}", rows[2]);
-        for key in ["d ", " p ", "[ ]", " t ", " r ", " q "] {
-            assert!(rows[3].contains(key), "{key:?} in {:?}", rows[3]);
-        }
-        // One footer row: only the status line, never a clipped help row.
-        let rows = drawn(80, 3, "dev");
-        assert!(rows[2].contains("dev") && rows[2].contains("Ctrl+B"));
+    }
+    #[test]
+    fn frame_and_prefix_chip_are_translated() {
+        let english = drawn(80, 24, "dev", Lang::En);
+        assert!(english[0].contains("Tab 1 of 1: dev"), "{:?}", english[0]);
+        assert!(english[21].contains("Ctrl+B → key"), "{:?}", english[21]);
+        let portuguese = drawn(80, 24, "dev", Lang::PtBr);
+        assert!(
+            portuguese[0].contains("Aba 1 de 1: dev"),
+            "{:?}",
+            portuguese[0]
+        );
+        assert!(
+            portuguese[21].contains("Ctrl+B → tecla"),
+            "{:?}",
+            portuguese[21]
+        );
+        assert!(portuguese[23].contains("q sair"), "{:?}", portuguese[23]);
     }
     #[test]
     fn footer_never_writes_past_the_last_column() {
-        for cols in [20, 40, 60, 80, 120] {
-            for rows in [3, 4, 8, 24] {
-                // Wide characters in the host must not push text off screen.
-                let screen = drawn(cols, rows, "servidor-東京-生産環境");
-                assert_eq!(screen.len(), usize::from(rows));
-                let mut footer = Footer::new(cols, rows);
-                let logical = crate::terminal::parser::new_parser(footer.content_rows(), cols);
-                let mut output = vec![];
-                footer.reserve(logical.screen(), &mut output).unwrap();
-                footer
-                    .draw(
-                        logical.screen(),
-                        "servidor-東京-生産環境",
-                        &Notice::ok("ok"),
-                        false,
-                        &mut output,
-                    )
-                    .unwrap();
-                // A terminal one column wider must show an untouched last column.
-                let mut wider = crate::terminal::parser::new_parser(rows, cols + 1);
-                wider.process(&output);
-                for row in 0..rows {
-                    let cell = wider.screen().cell(row, cols).unwrap();
-                    assert_eq!(cell.contents(), "", "{cols}x{rows} row {row}");
+        // Wide characters in the host must not push text off screen.
+        let host = "servidor-東京-生産環境";
+        for lang in Lang::ALL {
+            for cols in [20, 40, 60, 80, 120] {
+                for rows in [3, 4, 8, 24] {
+                    let mut footer = Footer::new(cols, rows, lang.text());
+                    let logical = crate::terminal::parser::new_parser(footer.content_rows(), cols);
+                    let mut output = vec![];
+                    footer.reserve(logical.screen(), &mut output).unwrap();
+                    footer
+                        .draw(
+                            logical.screen(),
+                            host,
+                            &Notice::ok("ok"),
+                            false,
+                            &mut output,
+                        )
+                        .unwrap();
+                    // On a terminal one column wider the extra column stays empty.
+                    let mut wider = crate::terminal::parser::new_parser(rows, cols + 1);
+                    wider.process(&output);
+                    for row in 0..rows {
+                        let cell = wider.screen().cell(row, cols).unwrap();
+                        assert_eq!(cell.contents(), "", "{cols}x{rows} row {row}");
+                    }
                 }
             }
         }
@@ -1017,9 +1067,9 @@ mod tests {
                 .unwrap()
                 .contains("FULLSCREEN")
         );
-        assert!(p.screen().rows(0, 90).nth(14).unwrap().contains("q sair"));
+        assert!(p.screen().rows(0, 90).nth(14).unwrap().contains("q quit"));
         feed(&mut f, &mut l, &mut p, b"\x1b[?1049l");
-        assert!(p.screen().rows(0, 90).nth(14).unwrap().contains("q sair"));
+        assert!(p.screen().rows(0, 90).nth(14).unwrap().contains("q quit"));
     }
     #[test]
     fn remote_saved_cursor_and_wrap_are_preserved() {
@@ -1072,7 +1122,7 @@ mod tests {
         );
         feed(&mut f, &mut l, &mut p, b"\x1b[Hshell");
         let rows = p.screen().rows(0, 90).collect::<Vec<_>>();
-        assert!(rows[0].contains("Aba 2 de 3: Banco principal"));
+        assert!(rows[0].contains("Tab 2 of 3: Banco principal"));
         assert!(rows[1].contains("[2: Banco principal]"));
         assert!(rows[3].starts_with("shell"));
         assert_eq!(f.input(b"\x1b[5;10R").unwrap(), b"\x1b[2;10R");

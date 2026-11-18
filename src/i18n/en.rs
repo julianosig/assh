@@ -1,4 +1,4 @@
-use super::catalog::{Keys, Status, Text, Ui};
+use super::catalog::{Keys, Status, Term, Text, Ui};
 
 pub static TEXT: Text = Text {
     keys: Keys {
@@ -24,6 +24,12 @@ pub static TEXT: Text = Text {
         tabs: "tabs",
         on_off: "on/off",
         reconnect_short: "recon.",
+        switch: "switch",
+        rename: "rename",
+        rename_short: "name",
+        paste: "paste",
+        download: "download",
+        select_short: "select",
     },
     ui: Ui {
         hosts_title: "HOSTS",
@@ -110,5 +116,30 @@ pub static TEXT: Text = Text {
             Some(code) => format!("Could not resume (code {code}): {detail}"),
             None => format!("Could not resume: {detail}"),
         },
+    },
+    term: Term {
+        tab_legend: |index, count, title: &str| format!("Tab {index} of {count}: {title}"),
+        prefix_hint: "Ctrl+B → key",
+        prefix_active: "PREFIX ACTIVE",
+        tabs_title: "TABS",
+        session_title: "SESSION",
+        active: "SSH active",
+        resumed: "SSH active · session resumed",
+        reconnecting: "reconnecting…",
+        reconnecting_retry: "reconnecting… r tries now",
+        failure: |error: &str| format!("failed: {error}"),
+        clipboard_sent: "clipboard sent",
+        file_copied: "file copied to the clipboard",
+        transfer_error: |error: &str| format!("transfer error: {error}"),
+        transferring_clipboard: "transferring the clipboard… · shortcuts still work",
+        downloading: "downloading the file… · shortcuts still work",
+        uploading: "uploading files… · shortcuts still work",
+        name_saved: "name saved",
+        rename_error: |error: &str| format!("could not rename: {error}"),
+        unknown_shortcut: "Unknown shortcut. See the keys below.",
+        tab_name_prompt: |current: &str| format!("Tab name (current: {current}): "),
+        download_prompt: "Download remote path: ",
+        selection: "SELECTION · drag and copy in the terminal · Esc returns to live",
+        history: |lines| format!("HISTORY · {lines} lines above · Esc live · Ctrl+B,m select"),
     },
 };

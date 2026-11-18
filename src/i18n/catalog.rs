@@ -4,6 +4,7 @@ pub struct Text {
     pub keys: Keys,
     pub ui: Ui,
     pub status: Status,
+    pub term: Term,
 }
 
 /// Labels of key hints, shared by the dashboard and terminal footers.
@@ -32,6 +33,13 @@ pub struct Keys {
     pub tabs: &'static str,
     pub on_off: &'static str,
     pub reconnect_short: &'static str,
+    // The attached terminal.
+    pub switch: &'static str,
+    pub rename: &'static str,
+    pub rename_short: &'static str,
+    pub paste: &'static str,
+    pub download: &'static str,
+    pub select_short: &'static str,
 }
 
 /// The dashboard.
@@ -106,4 +114,32 @@ pub struct Status {
     pub restore_paused: &'static str,
     pub check_failed: fn(&str) -> String,
     pub resume_failed: fn(Option<u32>, &str) -> String,
+}
+
+/// The chrome around an attached terminal.
+pub struct Term {
+    /// The legend of the tab frame: position, tab count and title.
+    pub tab_legend: fn(usize, usize, &str) -> String,
+    pub prefix_hint: &'static str,
+    pub prefix_active: &'static str,
+    pub tabs_title: &'static str,
+    pub session_title: &'static str,
+    pub active: &'static str,
+    pub resumed: &'static str,
+    pub reconnecting: &'static str,
+    pub reconnecting_retry: &'static str,
+    pub failure: fn(&str) -> String,
+    pub clipboard_sent: &'static str,
+    pub file_copied: &'static str,
+    pub transfer_error: fn(&str) -> String,
+    pub transferring_clipboard: &'static str,
+    pub downloading: &'static str,
+    pub uploading: &'static str,
+    pub name_saved: &'static str,
+    pub rename_error: fn(&str) -> String,
+    pub unknown_shortcut: &'static str,
+    pub tab_name_prompt: fn(&str) -> String,
+    pub download_prompt: &'static str,
+    pub selection: &'static str,
+    pub history: fn(usize) -> String,
 }

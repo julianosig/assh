@@ -1,4 +1,4 @@
-use super::catalog::{Keys, Status, Text, Ui};
+use super::catalog::{Keys, Status, Term, Text, Ui};
 
 pub static TEXT: Text = Text {
     keys: Keys {
@@ -24,6 +24,12 @@ pub static TEXT: Text = Text {
         tabs: "abas",
         on_off: "liga",
         reconnect_short: "recon.",
+        switch: "trocar",
+        rename: "renomear",
+        rename_short: "nome",
+        paste: "colar",
+        download: "baixar",
+        select_short: "seleção",
     },
     ui: Ui {
         hosts_title: "HOSTS",
@@ -113,6 +119,33 @@ pub static TEXT: Text = Text {
         resume_failed: |code, detail: &str| match code {
             Some(code) => format!("Falha ao retomar (código {code}): {detail}"),
             None => format!("Falha ao retomar: {detail}"),
+        },
+    },
+    term: Term {
+        tab_legend: |index, count, title: &str| format!("Aba {index} de {count}: {title}"),
+        prefix_hint: "Ctrl+B → tecla",
+        prefix_active: "PREFIXO ATIVO",
+        tabs_title: "ABAS",
+        session_title: "SESSÃO",
+        active: "SSH ativo",
+        resumed: "SSH ativo · sessão retomada",
+        reconnecting: "reconectando…",
+        reconnecting_retry: "reconectando… r tenta agora",
+        failure: |error: &str| format!("falha: {error}"),
+        clipboard_sent: "clipboard enviado",
+        file_copied: "arquivo copiado ao clipboard",
+        transfer_error: |error: &str| format!("erro na transferência: {error}"),
+        transferring_clipboard: "transferindo clipboard… · atalhos disponíveis",
+        downloading: "baixando arquivo… · atalhos disponíveis",
+        uploading: "enviando arquivos… · atalhos disponíveis",
+        name_saved: "nome salvo",
+        rename_error: |error: &str| format!("erro ao renomear: {error}"),
+        unknown_shortcut: "Atalho desconhecido. Veja as teclas abaixo.",
+        tab_name_prompt: |current: &str| format!("Nome da aba (atual: {current}): "),
+        download_prompt: "Baixar caminho remoto: ",
+        selection: "SELEÇÃO · arraste e copie no terminal · Esc volta ao vivo",
+        history: |lines| {
+            format!("HISTÓRICO · {lines} linhas acima · Esc ao vivo · Ctrl+B,m selecionar")
         },
     },
 };

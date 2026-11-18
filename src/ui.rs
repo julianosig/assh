@@ -578,6 +578,7 @@ pub async fn run(
                 let tunnels = &mut app.tunnels;
                 let config = &app.config;
                 let store = &app.store;
+                let text = app.text;
                 let supervisor = async {
                     let mut timer = tokio::time::interval(Duration::from_millis(100));
                     loop {
@@ -601,6 +602,7 @@ pub async fn run(
                         &running,
                         i,
                         titles,
+                        text,
                         |title| {
                             let previous = metadata[i].clone();
                             metadata[i].set_title(title)?;

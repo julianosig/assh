@@ -1004,7 +1004,7 @@ mod tests {
     #[test]
     fn ssh_chrome_with_scrolling_tables_visual_preview() {
         let (width, height) = (120, 36);
-        let mut footer = crate::terminal::footer::Footer::new(width, height);
+        let mut footer = crate::terminal::footer::Footer::new(width, height, Lang::En.text());
         footer.set_tabs(
             1,
             vec![
@@ -1076,11 +1076,11 @@ mod tests {
             .draw(|f| render_terminal(f, f.area(), physical.screen()))
             .unwrap();
         let text = physical.screen().contents();
-        assert!(text.contains("Aba 2 de 3"));
+        assert!(text.contains("Tab 2 of 3"));
         assert!(text.contains("Logs de aplicação"));
         assert!(text.contains("Validação do workspace SSH"));
         assert!(text.contains("Ctrl+B"));
-        assert!(text.contains("renomear"));
+        assert!(text.contains("rename"));
         export("ssh", terminal.backend().buffer());
     }
 }
