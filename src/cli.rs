@@ -257,8 +257,8 @@ async fn supervise(
                 format!(
                     "{}: {} · {}",
                     ssh::safe_text(&t.spec.name),
-                    t.status,
-                    t.last_error
+                    t.state.text(),
+                    t.last_error.as_ref().map(|e| e.text()).unwrap_or_default()
                 )
             })
             .collect::<Vec<_>>()

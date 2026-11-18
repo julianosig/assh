@@ -14,12 +14,63 @@ use tokio::{
     sync::mpsc::{self, Receiver},
 };
 
+/// Where a tunnel is in its lifecycle. Rendered to text only when shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TunnelState {
+    Waiting,
+    Paused,
+    Connecting,
+    Authenticated,
+    /// The local port of a mirror that is accepting connections.
+    Listening(u16),
+    /// Seconds until the next reconnection attempt.
+    RetryIn(u64),
+    PortUnavailable,
+    SpawnFailed,
+}
+impl TunnelState {
+    pub fn text(&self) -> String {
+        match self {
+            Self::Waiting => "aguardando".into(),
+            Self::Paused => "pausado".into(),
+            Self::Connecting => "conectando".into(),
+            Self::Authenticated => "SSH autenticado".into(),
+            Self::Listening(port) => format!("ativo em 127.0.0.1:{port}"),
+            Self::RetryIn(seconds) => format!("reconecta em {seconds}s"),
+            Self::PortUnavailable => "porta local indisponível".into(),
+            Self::SpawnFailed => "falha ao iniciar ssh".into(),
+        }
+    }
+}
+
+/// The most recent problem of a tunnel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TunnelError {
+    /// A diagnostic line printed by `ssh`, or an operating-system error.
+    Raw(String),
+    /// `ssh` ended without printing a diagnostic; carries its exit status.
+    Exited(String),
+    /// No candidate local port could be bound; carries the per-port errors.
+    PortsUnavailable(String),
+}
+impl TunnelError {
+    pub fn text(&self) -> String {
+        match self {
+            Self::Raw(message) => message.clone(),
+            Self::Exited(status) => format!("ssh terminou: {status}"),
+            Self::PortsUnavailable(detail) => {
+                format!("Não foi possível abrir as portas locais ({detail})")
+            }
+        }
+    }
+}
+
 pub struct ManagedTunnel {
     pub mirror: Option<SavedTunnel>,
     pub spec: Tunnel,
     pub enabled: bool,
-    pub status: String,
-    pub last_error: String,
+    pub state: TunnelState,
+    pub last_error: Option<TunnelError>,
     pub restarts: u64,
     child: Option<Child>,
     logs: Option<Receiver<String>>,
@@ -58,8 +109,8 @@ impl ManagedTunnel {
             mirror: None,
             enabled: spec.enabled,
             spec,
-            status: "aguardando".into(),
-            last_error: String::new(),
+            state: TunnelState::Waiting,
+            last_error: None,
             restarts: 0,
             child: None,
             logs: None,
@@ -88,7 +139,7 @@ impl ManagedTunnel {
             saved
         })
     }
-    fn choose_local_port(&mut self) -> std::io::Result<()> {
+    fn choose_local_port(&mut self) -> Result<(), String> {
         let Some(saved) = &mut self.mirror else {
             return Ok(());
         };
@@ -101,7 +152,7 @@ impl ManagedTunnel {
         self.enabled = !self.enabled;
         if !self.enabled {
             self.stop();
-            self.status = "pausado".into();
+            self.state = TunnelState::Paused;
         } else {
             self.retry_at = Instant::now();
             self.backoff.reset();
@@ -120,22 +171,22 @@ impl ManagedTunnel {
     }
     pub fn tick(&mut self, config: &Config) {
         if !self.enabled {
-            self.status = "pausado".into();
+            self.state = TunnelState::Paused;
             return;
         }
         if let Some(logs) = &mut self.logs {
             for _ in 0..64 {
                 let Ok(message) = logs.try_recv() else { break };
                 if message.contains("Authenticated to ") {
-                    self.status = "SSH autenticado".into();
+                    self.state = TunnelState::Authenticated;
                 }
                 if message.contains("Local forwarding listening on 127.0.0.1 port")
                     && let Some(port) = self.mirror.as_ref().and_then(|m| m.local_port)
                 {
-                    self.status = format!("ativo em 127.0.0.1:{port}");
+                    self.state = TunnelState::Listening(port);
                 }
                 if !message.starts_with("debug") && !message.contains("Authenticated to ") {
-                    self.last_error = safe_text(&message);
+                    self.last_error = Some(TunnelError::Raw(safe_text(&message)));
                 }
             }
         }
@@ -148,28 +199,27 @@ impl ManagedTunnel {
                     return;
                 }
                 Ok(Some(status)) => {
-                    if self.last_error.is_empty() {
-                        self.last_error = format!("ssh terminou: {status}");
+                    if self.last_error.is_none() {
+                        self.last_error = Some(TunnelError::Exited(status.to_string()));
                     }
                 }
-                Err(error) => self.last_error = error.to_string(),
+                Err(error) => self.last_error = Some(TunnelError::Raw(error.to_string())),
             }
             self.stop();
             self.retry(config);
         }
         if Instant::now() < self.retry_at {
-            self.status = format!(
-                "reconecta em {}s",
+            self.state = TunnelState::RetryIn(
                 self.retry_at
                     .saturating_duration_since(Instant::now())
                     .as_secs()
-                    + 1
+                    + 1,
             );
             return;
         }
-        if let Err(error) = self.choose_local_port() {
-            self.last_error = error.to_string();
-            self.status = "porta local indisponível".into();
+        if let Err(detail) = self.choose_local_port() {
+            self.last_error = Some(TunnelError::PortsUnavailable(detail));
+            self.state = TunnelState::PortUnavailable;
             self.retry(config);
             return;
         }
@@ -199,13 +249,13 @@ impl ManagedTunnel {
                 self.logs = Some(rx);
                 self.child = Some(child);
                 self.started = Instant::now();
-                self.status = "conectando".into();
-                self.last_error.clear();
+                self.state = TunnelState::Connecting;
+                self.last_error = None;
             }
             Err(error) => {
-                self.last_error = error.to_string();
+                self.last_error = Some(TunnelError::Raw(error.to_string()));
                 self.retry(config);
-                self.status = "falha ao iniciar ssh".into();
+                self.state = TunnelState::SpawnFailed;
             }
         }
     }
@@ -222,7 +272,8 @@ fn probe_bind(port: u16) -> std::io::Result<socket2::Socket> {
     Ok(socket)
 }
 /// Prefer the previously selected port on restore; never go beyond remote+1.
-fn choose_port(remote: u16, previous: Option<u16>) -> std::io::Result<u16> {
+/// The error lists why each candidate port could not be bound.
+fn choose_port(remote: u16, previous: Option<u16>) -> Result<u16, String> {
     let mut ports = vec![];
     for port in previous
         .into_iter()
@@ -240,13 +291,7 @@ fn choose_port(remote: u16, previous: Option<u16>) -> std::io::Result<u16> {
             Err(error) => errors.push(format!("{port}: {error}")),
         }
     }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::AddrInUse,
-        format!(
-            "Não foi possível abrir as portas locais ({})",
-            errors.join("; ")
-        ),
-    ))
+    Err(errors.join("; "))
 }
 pub fn saved(tunnels: &[ManagedTunnel]) -> Vec<SavedTunnel> {
     tunnels.iter().filter_map(ManagedTunnel::saved).collect()

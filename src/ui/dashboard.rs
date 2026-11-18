@@ -1,6 +1,7 @@
 //! Dashboard layout. The direct SSH stream keeps its own protocol-aware chrome.
 use super::{App, PortPrompt, render_terminal};
 use crate::remote::ssh::safe_text;
+use crate::tunnel::TunnelState;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -141,7 +142,7 @@ fn summary(app: &App, frame: &mut Frame, area: Rect) {
     let listening = app
         .tunnels
         .iter()
-        .filter(|t| t.enabled && t.status.starts_with("ativo"))
+        .filter(|t| t.enabled && matches!(t.state, TunnelState::Listening(_)))
         .count();
     let cols = Layout::horizontal([Constraint::Ratio(1, 3); 3]).split(area);
     for (rect, title, value, detail, color) in [
@@ -300,22 +301,24 @@ fn tunnels(app: &App, frame: &mut Frame, area: Rect) {
         .tunnels
         .iter()
         .map(|t| {
+            let listening = matches!(t.state, TunnelState::Listening(_));
             let color = if !t.enabled {
                 MUTED
-            } else if !t.last_error.is_empty() {
+            } else if t.last_error.is_some() {
                 RED
-            } else if t.status.starts_with("ativo") {
+            } else if listening {
                 GREEN
             } else {
                 AMBER
             };
             let status = if !t.enabled {
-                "pausado"
-            } else if t.status.starts_with("ativo") {
-                "ouvindo"
+                "pausado".to_string()
+            } else if listening {
+                "ouvindo".to_string()
             } else {
-                &t.status
+                t.state.text()
             };
+            let status = status.as_str();
             let name_width = width.saturating_sub(status.width().min(22) + 5);
             let mut lines = vec![Line::from(vec![
                 bold("● ", color),
@@ -337,8 +340,8 @@ fn tunnels(app: &App, frame: &mut Frame, area: Rect) {
                 CYAN,
             )));
             if inner.height >= 8 {
-                let detail = if !t.last_error.is_empty() {
-                    fit(&t.last_error, width.saturating_sub(2))
+                let detail = if let Some(error) = &t.last_error {
+                    fit(&error.text(), width.saturating_sub(2))
                 } else if t.restarts > 0 {
                     format!("{} reconexões · keepalive ligado", t.restarts)
                 } else {
@@ -346,7 +349,7 @@ fn tunnels(app: &App, frame: &mut Frame, area: Rect) {
                 };
                 lines.push(Line::from(span(
                     format!("  {detail}"),
-                    if t.last_error.is_empty() { MUTED } else { RED },
+                    if t.last_error.is_none() { MUTED } else { RED },
                 )));
                 lines.push(Line::from(""));
             }
@@ -654,10 +657,10 @@ mod tests {
             message: String::new(),
             port_prompt: None,
         };
-        for (port, enabled, status) in [
-            (5432, true, "ativo em 127.0.0.1:5432"),
-            (6379, false, "pausado"),
-            (8080, true, "reconecta em 4s"),
+        for (port, enabled, state) in [
+            (5432, true, TunnelState::Listening(5432)),
+            (6379, false, TunnelState::Paused),
+            (8080, true, TunnelState::RetryIn(4)),
         ] {
             let mut t = ManagedTunnel::mirror(SavedTunnel {
                 host: "eveo".into(),
@@ -665,9 +668,11 @@ mod tests {
                 local_port: Some(port),
                 enabled,
             });
-            t.status = status.into();
+            t.state = state;
             if port == 8080 {
-                t.last_error = "Conexão recusada · nova tentativa automática".into();
+                t.last_error = Some(crate::tunnel::TunnelError::Raw(
+                    "Conexão recusada · nova tentativa automática".into(),
+                ));
                 t.restarts = 2;
             }
             app.tunnels.push(t);
