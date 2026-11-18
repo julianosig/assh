@@ -23,7 +23,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Both footers group keys by what they act on, in one key style, and list
   only the keys that work in the current state. The dashboard panels no
   longer repeat them on their borders.
-- A session whose check or resume failed shows the failure badge.
 - Subcommands no longer have their own `help` subcommand; use
   `assh help <command>` or `--help`.
 - The README, the example configuration and the code comments are in English.
