@@ -42,6 +42,8 @@ class Workspace:
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.environ["TERM"] = "xterm-256color"
+            # The checks below match the Portuguese interface text.
+            os.environ["ASSH_LANG"] = "pt-BR"
             os.execv(str(args[0]), [str(a) for a in args])
         # Explicit window size makes the terminal path match real terminal use.
         import fcntl

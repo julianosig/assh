@@ -73,6 +73,8 @@ src/agent.rs       remote side: persistent PTYs behind a private socket
 src/config.rs      TOML options, SSH alias discovery, host validation
 src/state.rs       saved sessions and tunnels, instance lock
 src/tunnel.rs      supervised forwards
+src/i18n/          message catalog: one file per language
+src/hints.rs       layout of the key hints in both footers
 src/ui/            dashboard (Ratatui)
 src/terminal/      attached session: PTY/TTY I/O, pass-through stream, footer, scroll
 src/remote/        everything that runs `ssh`: arguments, quoting, install, transfer
@@ -86,9 +88,16 @@ Integration tests are modules of `tests/it/main.rs` and drive the real binary.
 
 ## Rules the lints cannot check
 
-- **English** for code, comments, docs and commit messages. On-screen strings
-  are still Portuguese pending one full translation; until then match the
-  language of the screen you are editing.
+- **English** for code, comments, docs and commit messages.
+- **Every string a person reads lives in `src/i18n/`**, in every language,
+  English first. Never decide anything by matching translated text: keep
+  state as data (`TunnelState`, `SessionStatus`, `Tone`) and render it where
+  it is drawn. Renderers take the catalog as a value; only error messages
+  and command output use the global `i18n::t()`.
+- **Text another program matches is protocol, not interface:**
+  `agent::UNAVAILABLE`, the `--version` line, the agent's JSON and the upload
+  reply stay byte-for-byte, because installed agents and clients of the same
+  version must keep understanding each other.
 - **Remote commands are a security boundary.** Anything interpolated into a
   command that runs on the server goes through `remote::ssh::shell_path` or
   `shell_words::quote`, and host names through `config::valid_host`. Add a
@@ -102,7 +111,8 @@ Integration tests are modules of `tests/it/main.rs` and drive the real binary.
 - **Unsafe:** every block has a `// SAFETY:` comment (lint-enforced). Prefer
   a safe wrapper in `platform` over `unsafe` at the call site.
 - **Tests are hermetic:** no network, no real `~/.ssh`, state in `tempfile`
-  directories, a fake `ssh` on `PATH`. Wait with a deadline, never a bare
+  directories, a fake `ssh` on `PATH`, and `ASSH_LANG` set whenever they
+  read text from the real binary. Layout tests run in every language. Wait with a deadline, never a bare
   sleep. Tests that need a real server are `#[ignore]`.
 - Prefer a lint in `Cargo.toml` over a new rule in this file.
 

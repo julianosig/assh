@@ -2,8 +2,6 @@
 
 An SSH workspace written in Rust: a TUI dashboard, persistent sessions, file transfer and supervised tunnels. The same binary is both the client and the remote agent. **No tmux, no sudo, no system service and no Rust toolchain on the server.**
 
-> The interface messages are currently in Portuguese. Translating them to English is planned; this document quotes on-screen text as it appears today.
-
 ## Getting started
 
 Your computer needs OpenSSH. The distributed macOS client embeds a static Linux x86_64 agent: on the first connection it detects the remote system and architecture, sends the agent over SSH to `~/.local/bin/assh` and starts the session, with no sudo and no manual deploy. For destinations with the same system and architecture as the client, it sends its own executable. The macOS client integrates natively with the clipboard for text, files and images.
@@ -41,9 +39,9 @@ PATH=/path/to/zig:$PATH sh scripts/package-macos.sh
 
 The dashboard uses btop-inspired panels: servers in cyan, tunnels in green and sessions in violet. The selected host and tunnel are highlighted; the tunnel list shows the local port, the destination, pauses, errors and reconnections. The top bar summarizes the hosts in the SSH config, the listening local ports and the saved sessions. These indicators do not measure the health of the remote service.
 
-Shortcuts are grouped in the footer. The layout adapts from 60×20 upwards; in smaller windows a compact view keeps the selected host and the main commands. Inside SSH, the active tab stays in the top frame and local commands remain in the footer.
+The footer is the one place that lists the keys. It has a row for each panel (hosts, tunnels, sessions) in that panel's colour, with aligned columns, and a last row with the current notice on the left and the global keys on the right. It only shows keys that work in the current state: while a session is opening, for example, only cancelling and quitting. On narrower windows the labels get shorter before any key is dropped. The layout adapts from 60×20 upwards; in smaller windows a compact view keeps the selected host and the main commands. Inside SSH, the active tab stays in the top frame and local commands remain in the footer.
 
-The first screen opens before any network connection. Checking the agent and the saved sessions happens in the background, with preparation shared between tabs of the same host. Meanwhile the tab shows `verificando`; `Esc` cancels the selected opening and `q` quits without waiting for a slow server. Old entries that the agent confirms as closed are removed automatically from the list and from the history, without trying to reattach them. Tabs that fail to verify or resume are removed from the dashboard and from the history; the reason appears in the footer. Sessions that are reconnecting automatically after a transport drop keep being supervised.
+The first screen opens before any network connection. Checking the agent and the saved sessions happens in the background, with preparation shared between tabs of the same host. Meanwhile the tab shows `checking`; `Esc` cancels the selected opening and `q` quits without waiting for a slow server. Old entries that the agent confirms as closed are removed automatically from the list and from the history, without trying to reattach them. Tabs that fail to verify or resume are removed from the dashboard and from the history; the reason appears in the footer. Sessions that are reconnecting automatically after a transport drop keep being supervised.
 
 The client uses Tokio for tasks, SSH processes, host preparation, transfers, signals and timers. The PTY and local terminal descriptors use `AsyncFd` with non-blocking reads and writes; notifications wake the interface when data arrives. Uploads and downloads run in cancellable tasks, keeping the shortcuts available. During a file paste, the next input waits for the remote path to preserve command order. Clipboard access and image encoding use the `spawn_blocking` pool. The remote agent keeps its own independent PTY backend; the async runtime is concentrated in the client.
 
@@ -51,7 +49,7 @@ The client uses Tokio for tasks, SSH processes, host preparation, transfers, sig
 
 Normal use does not require creating or editing configuration. In the dashboard, select the host with `↑`/`↓`, press **`t`**, type the port and confirm with **Enter**. Inside SSH, **`Ctrl+B`, release, `t`** opens the same dialog for the host of the current session.
 
-For example, given `5432`, assh tries to open `127.0.0.1:5432` on your computer and forward it to `127.0.0.1:5432` as seen by the selected host. If the local port is unavailable, it tries `5433`. The list shows **Acesse: 127.0.0.1:PORT**, the destination and the state. If both are unavailable, it shows the error and keeps retrying with progressive backoff; it does not pick a third port.
+For example, given `5432`, assh tries to open `127.0.0.1:5432` on your computer and forward it to `127.0.0.1:5432` as seen by the selected host. If the local port is unavailable, it tries `5433`. The list shows the route `127.0.0.1:PORT → host:PORT` and the state. If both are unavailable, it shows the error and keeps retrying with progressive backoff; it does not pick a third port.
 
 The mirror is saved automatically. On reopening, enabled tunnels are started again and the last chosen local port is reused when available, even if the original port has become free. Keys, ssh-agent and the existing SSH config keep being used as usual.
 
@@ -63,7 +61,7 @@ In the dashboard, `←`/`→` select a tunnel, **Space** enables or pauses it an
 
 Selecting a server and pressing `Enter` creates a session and opens the **direct terminal**, with an always-on help footer. The original output reaches the local terminal without being redrawn cell by cell: colors, mouse, hyperlinks, OSC 52 and image protocols pass through SSH. The dashboard uses Ratatui; the active terminal uses pass-through.
 
-A fixed frame at the top shows the tab name, its position (for example, “Aba 2 de 3”) and the list of tabs, highlighting the current one. The footer uses three rows organized by function: connection state, navigation and actions. Keys have their own colors with good contrast on a dark background. Top and footer are reserved outside the usable shell area. The remote PTY area follows that reservation and window resizes. Pressing the prefix shows `PREFIXO ATIVO`. The footer is also redrawn after clears and screen switches; it is never inserted inside fragmented graphics or clipboard sequences.
+A fixed frame at the top shows the tab name, its position (for example, “Tab 2 of 3”) and the list of tabs, highlighting the current one. The footer has three rows: the connection state with the prefix reminder, the keys that act on tabs, and the keys that act on the session. Labels get shorter on narrow terminals before any key is dropped, and a terminal too short for three rows shows one row of essentials. Top and footer are reserved outside the usable shell area. The remote PTY area follows that reservation and window resizes. Pressing the prefix shows `PREFIX ACTIVE`. The footer is also redrawn after clears and screen switches; it is never inserted inside fragmented graphics or clipboard sequences.
 
 Returning to the dashboard and switching tabs keeps the SSH transports open. Inactive tabs keep following their output in the background. On resume, the client draws a single textual image of the current viewport and continues with live output; selecting the already active tab does not reconnect. This textual restoration does not rebuild old images: graphical programs may need to redraw their content. Live image and clipboard protocols keep being forwarded directly. Reconnecting the transport or reopening the client still uses the agent restoration described below.
 
@@ -141,7 +139,22 @@ In the dashboard:
 | `x` | Remove the selected mirror |
 | `r` | Reconnect the clients of the saved sessions |
 | `h` | Refresh SSH aliases |
+| `l` | Switch the interface language; the choice is saved |
 | `q` | Quit |
+
+## Language
+
+The interface, the error messages and the command-line help are available in English (`en`) and Brazilian Portuguese (`pt-BR`). The language is chosen, in this order, by:
+
+1. `--lang <code>` on the command line;
+2. the `ASSH_LANG` environment variable;
+3. the choice made with `l` in the dashboard, saved in `settings.json` in the state directory;
+4. the locale (`LC_ALL`, `LC_MESSAGES`, `LANG`);
+5. English.
+
+Pressing `l` switches the running interface immediately and saves the choice for the next start; `--lang` and `ASSH_LANG` still win for the runs where they are given. The agent on the server uses the server's own environment. Messages produced by the argument parser itself, such as an unknown option, are in English.
+
+To add a language, add a variant to `Lang` in `src/i18n.rs` and copy `src/i18n/en.rs` to a new file: the compiler lists every message that is still missing.
 
 ## Configuration and commands
 
@@ -174,6 +187,8 @@ OpenSSH keeps its own authentication and host key verification. The SSH terminal
 ```sh
 cargo install --path . --locked
 assh hosts
+assh --lang pt-BR dashboard        # One run in another language
+assh help connect                  # Same as: assh connect --help
 assh check                         # Validates TOML/aliases and ssh -V, without connecting
 assh dashboard --no-restore        # Enabled tunnels still start
 assh connect devbox --name work    # Opens directly; Ctrl+B,d reaches the dashboard
@@ -194,7 +209,7 @@ python3 scripts/test-real-ssh.py --host devbox \
   --binary dist/assh-macos-arm64 --native-clipboard
 ```
 
-The local suite covers host discovery, persistence, frames, resuming the same shell, OSC/Kitty output, fragmented paste, keyboard handling, dashboard rendering and the tunnel lifecycle. The footer tests cover scrolling, the alternate screen, clears, cursor restoration, line wrapping, origin mode and fragmented image/UTF-8 sequences. The suite never reaches real servers and never modifies the user's clipboard.
+The suite reads English text and sets `ASSH_LANG` itself, so it does not depend on your locale. The local suite covers host discovery, persistence, frames, resuming the same shell, OSC/Kitty output, fragmented paste, keyboard handling, dashboard rendering and the tunnel lifecycle. The footer tests cover scrolling, the alternate screen, clears, cursor restoration, line wrapping, origin mode and fragmented image/UTF-8 sequences. The suite never reaches real servers and never modifies the user's clipboard.
 
 To generate visual previews of the real widget rendering, using demo data:
 
@@ -220,7 +235,9 @@ Those scenarios last passed on 2026-11-02 against a Linux x86_64 host (UID 1000)
 | `src/state.rs` | Session and tunnel history, instance lock |
 | `src/tunnel.rs` | Supervision of forwards |
 | `src/ui.rs`, `src/ui/dashboard.rs` | Dashboard, session selection and layout |
-| `src/terminal/` | `direct` (transparent terminal, shortcuts, pastes), `session` (SSH/PTY client and background preview), `footer` (persistent help and reserved rows), `scroll` (local history and mouse), `parser`, `async_io` (readiness-driven descriptors) |
+| `src/i18n.rs`, `src/i18n/` | Languages and the message catalog: one file per language |
+| `src/hints.rs` | Layout of the key hints shared by both footers |
+| `src/terminal/` | `direct` (transparent terminal, shortcuts, pastes), `session` (SSH/PTY client and background preview), `status` (session state as data), `footer` (persistent help and reserved rows), `scroll` (local history and mouse), `parser`, `async_io` (readiness-driven descriptors) |
 | `src/remote/` | `ssh` (OpenSSH arguments, quoting, backoff), `bootstrap` (platform detection and rootless installation), `transfer` (deploy, binary transfer, clipboard paste) |
 | `src/platform/` | `clipboard` (native macOS pasteboard), `share` (delivering uploads to the session user on Linux) |
 | `tests/it/` | Integration tests that drive the real binary |
