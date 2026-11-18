@@ -204,7 +204,9 @@ fn print_help(text: &'static Text, path: &[String]) -> Result<()> {
     for name in path {
         target = target
             .find_subcommand_mut(name)
-            .with_context(|| (text.cli.unknown_command)(name))?;
+            // The name comes from the command line: show it without the
+            // control characters a terminal would act on.
+            .with_context(|| (text.cli.unknown_command)(&ssh::safe_text(name)))?;
     }
     target.print_help()?;
     Ok(())
@@ -645,6 +647,9 @@ mod tests {
     fn help_of_an_unknown_subcommand_is_an_error() {
         let error = print_help(Lang::En.text(), &["nope".into()]).unwrap_err();
         assert_eq!(error.to_string(), "Unknown command: nope");
+        // An escape sequence in the name is not passed on to the terminal.
+        let error = print_help(Lang::En.text(), &["\x1b[31mred\x07".into()]).unwrap_err();
+        assert_eq!(error.to_string(), "Unknown command: [31mred");
     }
 
     #[test]
