@@ -53,6 +53,8 @@ struct PortPrompt {
     error: String,
 }
 
+type WriteLanguage = dyn Fn(&Path, Lang) -> Result<()> + Send + Sync;
+
 /// Saves the chosen language in the background, one write at a time, so the
 /// dashboard keeps drawing and reading keys while a file is synced to disk.
 struct LanguageSaver {
@@ -60,6 +62,8 @@ struct LanguageSaver {
     /// The latest choice not yet handed to a write; older ones are obsolete.
     pending: Option<Lang>,
     running: Option<tokio::task::JoinHandle<Result<()>>>,
+    /// Performs one write; replaced in tests to control its timing.
+    write: Arc<WriteLanguage>,
 }
 impl LanguageSaver {
     fn new(dir: &Path) -> Self {
@@ -67,6 +71,7 @@ impl LanguageSaver {
             dir: dir.to_path_buf(),
             pending: None,
             running: None,
+            write: Arc::new(crate::state::save_language),
         }
     }
     fn request(&mut self, lang: Lang) {
@@ -89,8 +94,9 @@ impl LanguageSaver {
             && let Some(lang) = self.pending.take()
         {
             let dir = self.dir.clone();
+            let write = self.write.clone();
             self.running = Some(tokio::task::spawn_blocking(move || {
-                let saved = crate::state::save_language(&dir, lang);
+                let saved = write(&dir, lang);
                 // Wake the dashboard so it collects the result.
                 crate::terminal::async_io::changed();
                 saved
@@ -606,6 +612,9 @@ pub async fn run(
     let mut refresh = tokio::time::interval(Duration::from_millis(100));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut saver = LanguageSaver::new(app.store.dir());
+    // The loop runs in a block so that every way out of it, errors included,
+    // reaches the code below that waits for pending writes.
+    let outcome: Result<()> = async {
     while running.load(Ordering::Relaxed) {
         if let Some(lang) = app.unsaved_language.take() {
             saver.request(lang);
@@ -665,12 +674,18 @@ pub async fn run(
                 let config = &app.config;
                 let store = &app.store;
                 let text = app.text;
+                let mut save_error = None;
                 let supervisor = async {
                     let mut timer = tokio::time::interval(Duration::from_millis(100));
                     loop {
                         tokio::select! {
                             _ = &mut stopped => break,
                             _ = timer.tick() => {
+                                // A choice queued behind a slow write must not
+                                // wait for the user to leave the terminal.
+                                if let Some(error) = saver.poll().await {
+                                    save_error = Some(error);
+                                }
                                 crate::tunnel::tick_all(config, tunnels, store)?;
                                 for session in before.iter_mut().chain(after.iter_mut()) {
                                     session.tick(config).await;
@@ -704,6 +719,9 @@ pub async fn run(
                     result
                 };
                 let result = tokio::try_join!(supervisor, direct).map(|(_, result)| result);
+                if let Some(error) = save_error {
+                    app.message = (app.text.ui.language_not_saved)(&error.to_string());
+                }
                 terminal = ratatui::init();
                 events = Some(crate::terminal::async_io::TerminalFd::duplicate(0)?);
                 execute!(io::stdout(), event::EnableBracketedPaste)?;
@@ -798,11 +816,16 @@ pub async fn run(
             }
         }
     }
-    // Finish writing preferences while this process still holds the lock.
+    Ok(())
+    }
+    .await;
+    // Finish writing preferences while this process still holds the lock: a
+    // write left behind could land after another instance had saved its own.
     if let Some(lang) = app.unsaved_language.take() {
         saver.request(lang);
     }
     let unsaved = saver.finish().await;
+    outcome?;
     app.save()?;
     app.store
         .save_tunnels(&crate::tunnel::saved(&app.tunnels))?;
@@ -839,6 +862,43 @@ mod tests {
         assert!(broken.poll().await.is_none());
         broken.request(Lang::En);
         assert!(broken.finish().await.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_choice_queued_behind_a_slow_write_only_needs_polling() {
+        use std::sync::{Mutex, mpsc};
+        let (release, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let written = Arc::new(Mutex::new(vec![]));
+        let log = written.clone();
+        let mut saver = LanguageSaver::new(Path::new("/unused"));
+        // The first write stalls until released, like a slow disk.
+        saver.write = Arc::new(move |_, lang| {
+            if lang == Lang::PtBr {
+                let _ = gate.lock().unwrap().recv();
+            }
+            log.lock().unwrap().push(lang);
+            Ok(())
+        });
+        saver.request(Lang::PtBr);
+        assert!(saver.poll().await.is_none());
+        saver.request(Lang::En);
+        // Polling during the stall neither blocks nor drops the queued choice.
+        for _ in 0..3 {
+            assert!(saver.poll().await.is_none());
+        }
+        assert!(written.lock().unwrap().is_empty());
+        assert_eq!(saver.pending, Some(Lang::En));
+        release.send(()).unwrap();
+        // Polling alone, as the supervisor does while a terminal is attached,
+        // completes both writes in order.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while written.lock().unwrap().len() < 2 {
+            assert!(std::time::Instant::now() < deadline);
+            assert!(saver.poll().await.is_none());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(*written.lock().unwrap(), [Lang::PtBr, Lang::En]);
     }
 
     #[test]
