@@ -872,20 +872,25 @@ mod tests {
         let written = Arc::new(Mutex::new(vec![]));
         let log = written.clone();
         let mut saver = LanguageSaver::new(Path::new("/unused"));
-        // The first write stalls until released, like a slow disk.
+        // The first write stalls until released, like a slow disk. Every
+        // wait here has a deadline, so a regression fails instead of hanging.
+        let patience = Duration::from_secs(10);
         saver.write = Arc::new(move |_, lang| {
             if lang == Lang::PtBr {
-                let _ = gate.lock().unwrap().recv();
+                let _ = gate.lock().unwrap().recv_timeout(patience);
             }
             log.lock().unwrap().push(lang);
             Ok(())
         });
+        let prompt = Duration::from_secs(2);
         saver.request(Lang::PtBr);
-        assert!(saver.poll().await.is_none());
+        let started = tokio::time::timeout(prompt, saver.poll()).await;
+        assert!(started.expect("poll waited for the write").is_none());
         saver.request(Lang::En);
         // Polling during the stall neither blocks nor drops the queued choice.
         for _ in 0..3 {
-            assert!(saver.poll().await.is_none());
+            let polled = tokio::time::timeout(prompt, saver.poll()).await;
+            assert!(polled.expect("poll waited for the write").is_none());
         }
         assert!(written.lock().unwrap().is_empty());
         assert_eq!(saver.pending, Some(Lang::En));
