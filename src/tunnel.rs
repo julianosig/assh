@@ -186,7 +186,7 @@ impl ManagedTunnel {
                     self.state = TunnelState::Listening(port);
                 }
                 if !message.starts_with("debug") && !message.contains("Authenticated to ") {
-                    self.last_error = Some(TunnelError::Raw(safe_text(&message)));
+                    self.last_error = diagnostic(&message);
                 }
             }
         }
@@ -259,6 +259,12 @@ impl ManagedTunnel {
             }
         }
     }
+}
+/// What a line of `ssh` output says went wrong. A blank line says nothing:
+/// it clears the previous diagnostic so the exit status can be reported.
+fn diagnostic(line: &str) -> Option<TunnelError> {
+    let text = safe_text(line);
+    (!text.trim().is_empty()).then_some(TunnelError::Raw(text))
 }
 fn probe_bind(port: u16) -> std::io::Result<socket2::Socket> {
     let socket = socket2::Socket::new(
@@ -339,6 +345,18 @@ mod tests {
             args[args.len() - 3..],
             ["-L", "127.0.0.1:5433:localhost:5432", "prod"]
         );
+    }
+    #[test]
+    fn blank_ssh_output_is_not_a_diagnostic() {
+        assert_eq!(
+            diagnostic("Connection refused"),
+            Some(TunnelError::Raw("Connection refused".into()))
+        );
+        // Otherwise the tunnel would turn red with no text and the exit
+        // status would never be shown.
+        for blank in ["", "   ", "\r", "\x1b"] {
+            assert_eq!(diagnostic(blank), None, "{blank:?}");
+        }
     }
     #[test]
     fn mirrored_port_uses_original_then_next_and_restores_the_choice() {
