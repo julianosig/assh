@@ -364,14 +364,21 @@ mod tests {
         std::os::unix::fs::symlink(&valid, &settings).unwrap();
         assert_eq!(saved_language(dir.path()), None);
         fs::remove_file(&settings).unwrap();
-        // A FIFO with no writer must not block; reaching the assertion is
-        // the point of the test.
+        // A FIFO with no writer must not block. The read runs on another
+        // thread so that a regression fails here instead of hanging the run.
         let made = std::process::Command::new("mkfifo")
             .arg(&settings)
             .status()
             .unwrap();
         assert!(made.success());
-        assert_eq!(saved_language(dir.path()), None);
+        let (done, result) = std::sync::mpsc::channel();
+        let state_dir = dir.path().to_path_buf();
+        std::thread::spawn(move || done.send(saved_language(&state_dir)));
+        assert_eq!(
+            result.recv_timeout(std::time::Duration::from_secs(5)),
+            Ok(None),
+            "reading a FIFO blocked"
+        );
         fs::remove_file(&settings).unwrap();
         fs::create_dir(&settings).unwrap();
         assert_eq!(saved_language(dir.path()), None);
