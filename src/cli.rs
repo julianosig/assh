@@ -318,7 +318,11 @@ fn scan_option<'a>(args: &'a [OsString], name: &str) -> Option<&'a std::ffi::OsS
             break;
         }
         if arg == name {
-            found = rest.next().map(OsString::as_os_str);
+            // The separator ends the options even where a value is missing.
+            match rest.next() {
+                Some(value) if value != "--" => found = Some(value.as_os_str()),
+                _ => break,
+            }
         } else if let Some(value) = arg
             .to_str()
             .and_then(|text| text.strip_prefix(name)?.strip_prefix('='))
@@ -678,6 +682,7 @@ mod tests {
             &["assh", "--", "--lang", "pt-BR"],
             &["assh", "upload", "--lang"],
             &["assh", "--bogus", "--", "--lang", "pt-BR"],
+            &["assh", "--help", "--lang", "--", "--lang", "pt-BR"],
             &["assh", "--language", "pt-BR"],
         ] {
             assert_eq!(probe(&args(list)).lang, None, "{list:?}");
