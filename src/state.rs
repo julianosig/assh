@@ -6,6 +6,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -153,20 +154,38 @@ pub fn saved_language(dir: &Path) -> Option<Lang> {
     Lang::parse(&settings.language?)
 }
 
+/// Replaces `path` with `value` as JSON, atomically: readers see the old
+/// file or the new one, never a partial write.
+///
+/// The temporary file is created exclusively, with a name that is unique to
+/// this write and private permissions, so a file or symbolic link that
+/// someone else placed in the directory is never opened or followed.
 fn write_json(path: &Path, value: &(impl Serialize + ?Sized)) -> Result<()> {
-    let temp = path.with_extension("json.tmp");
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let bytes = serde_json::to_vec_pretty(value)?;
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let temp = path.with_file_name(name);
     let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(&temp)?;
-    file.write_all(&serde_json::to_vec_pretty(value)?)?;
-    file.sync_all()?;
-    fs::rename(temp, path)?;
-    Ok(())
+    let written = options.open(&temp).and_then(|mut file| {
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        fs::rename(&temp, path)
+    });
+    if written.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    Ok(written?)
 }
 
 #[cfg(test)]
@@ -187,6 +206,38 @@ mod tests {
         assert_eq!(store.load().unwrap()[0].name, "assh-1");
         drop(store);
         assert!(Store::open(dir.path()).is_ok());
+    }
+    #[test]
+    fn saving_never_follows_a_planted_link_and_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let victim = dir.path().join("victim");
+        fs::write(&victim, "untouched").unwrap();
+        // The name older versions used for their temporary file, and the
+        // destination itself, both planted as links to another file.
+        std::os::unix::fs::symlink(&victim, dir.path().join("sessions.json.tmp")).unwrap();
+        std::os::unix::fs::symlink(&victim, dir.path().join("sessions.json")).unwrap();
+        let session = SavedSession {
+            host: "prod".into(),
+            name: "assh-1".into(),
+            title: None,
+        };
+        store.save(std::slice::from_ref(&session)).unwrap();
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "untouched");
+        // The destination link was replaced by a regular private file.
+        let saved = fs::symlink_metadata(dir.path().join("sessions.json")).unwrap();
+        assert!(saved.file_type().is_file());
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(saved.permissions().mode() & 0o777, 0o600);
+        assert_eq!(store.load().unwrap()[0].name, session.name);
+        store.save(&[]).unwrap();
+        let leftovers: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp") && name != "sessions.json.tmp")
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
     }
     #[test]
     fn no_remote_shell_injection() {
