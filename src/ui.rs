@@ -20,6 +20,7 @@ use ratatui::{
 mod dashboard;
 use std::{
     io,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -42,13 +43,78 @@ struct App {
     message: String,
     /// The catalog every part of the dashboard is drawn with.
     text: &'static Text,
-    /// A language chosen with `l` that the main loop still has to save.
+    /// A language chosen with `l` that the main loop still has to hand to
+    /// its [`LanguageSaver`].
     unsaved_language: Option<Lang>,
 }
 struct PortPrompt {
     host: String,
     input: String,
     error: String,
+}
+
+/// Saves the chosen language in the background, one write at a time, so the
+/// dashboard keeps drawing and reading keys while a file is synced to disk.
+struct LanguageSaver {
+    dir: PathBuf,
+    /// The latest choice not yet handed to a write; older ones are obsolete.
+    pending: Option<Lang>,
+    running: Option<tokio::task::JoinHandle<Result<()>>>,
+}
+impl LanguageSaver {
+    fn new(dir: &Path) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            pending: None,
+            running: None,
+        }
+    }
+    fn request(&mut self, lang: Lang) {
+        self.pending = Some(lang);
+    }
+    /// Collects a write that has finished and starts the next one. Never
+    /// waits for the disk. Returns the error of a write that failed.
+    async fn poll(&mut self) -> Option<anyhow::Error> {
+        let mut failure = None;
+        if self.running.as_ref().is_some_and(|task| task.is_finished())
+            && let Some(task) = self.running.take()
+        {
+            failure = task
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|r| r)
+                .err();
+        }
+        if self.running.is_none()
+            && let Some(lang) = self.pending.take()
+        {
+            let dir = self.dir.clone();
+            self.running = Some(tokio::task::spawn_blocking(move || {
+                let saved = crate::state::save_language(&dir, lang);
+                // Wake the dashboard so it collects the result.
+                crate::terminal::async_io::changed();
+                saved
+            }));
+        }
+        failure
+    }
+    /// Waits for every requested write, for use before the state lock is
+    /// released on the way out.
+    async fn finish(&mut self) -> Option<anyhow::Error> {
+        let mut failure = None;
+        while self.running.is_some() || self.pending.is_some() {
+            if let Some(task) = self.running.take() {
+                failure = task
+                    .await
+                    .map_err(anyhow::Error::from)
+                    .and_then(|r| r)
+                    .err()
+                    .or(failure);
+            }
+            failure = self.poll().await.or(failure);
+        }
+        failure
+    }
 }
 
 impl App {
@@ -539,7 +605,14 @@ pub async fn run(
     let mut events = Some(crate::terminal::async_io::TerminalFd::duplicate(0)?);
     let mut refresh = tokio::time::interval(Duration::from_millis(100));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut saver = LanguageSaver::new(app.store.dir());
     while running.load(Ordering::Relaxed) {
+        if let Some(lang) = app.unsaved_language.take() {
+            saver.request(lang);
+        }
+        if let Some(error) = saver.poll().await {
+            app.message = (app.text.ui.language_not_saved)(&error.to_string());
+        }
         let direct_ready = if app.direct_requested {
             if let Some(i) = app.active {
                 match app.sessions[i].prepare(&app.config) {
@@ -707,18 +780,6 @@ pub async fn run(
                     if !app.key(key)? {
                         break;
                     }
-                    if let Some(lang) = app.unsaved_language.take() {
-                        // Syncing a file must not stall the interface; a
-                        // failure is reported and the session carries on.
-                        let dir = app.store.dir().to_path_buf();
-                        let saved = tokio::task::spawn_blocking(move || {
-                            crate::state::save_language(&dir, lang)
-                        })
-                        .await;
-                        if let Err(error) = saved.map_err(anyhow::Error::from).and_then(|r| r) {
-                            app.message = (app.text.ui.language_not_saved)(&error.to_string());
-                        }
-                    }
                 }
                 Event::Paste(text) => {
                     if let Some(i) = app.active {
@@ -737,15 +798,48 @@ pub async fn run(
             }
         }
     }
+    // Finish writing preferences while this process still holds the lock.
+    if let Some(lang) = app.unsaved_language.take() {
+        saver.request(lang);
+    }
+    let unsaved = saver.finish().await;
     app.save()?;
     app.store
         .save_tunnels(&crate::tunnel::saved(&app.tunnels))?;
+    if let Some(error) = unsaved {
+        anyhow::bail!((app.text.ui.language_not_saved)(&error.to_string()));
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn language_is_saved_in_the_background_and_failures_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let _store = Store::open(dir.path()).unwrap();
+        let mut saver = LanguageSaver::new(dir.path());
+        // Rapid changes: only the latest choice has to reach the disk.
+        saver.request(Lang::PtBr);
+        saver.request(Lang::En);
+        saver.request(Lang::PtBr);
+        assert!(saver.poll().await.is_none());
+        assert!(saver.pending.is_none() && saver.running.is_some());
+        // A choice made while a write is running waits its turn.
+        saver.request(Lang::En);
+        assert!(saver.finish().await.is_none());
+        assert_eq!(crate::state::saved_language(dir.path()), Some(Lang::En));
+
+        // A failed write is reported once and the saver keeps working.
+        let mut broken = LanguageSaver::new(&dir.path().join("missing"));
+        broken.request(Lang::PtBr);
+        assert!(broken.finish().await.is_some());
+        assert!(broken.poll().await.is_none());
+        broken.request(Lang::En);
+        assert!(broken.finish().await.is_some());
+    }
 
     #[test]
     fn language_key_works_only_in_the_idle_dashboard() {
