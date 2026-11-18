@@ -1,4 +1,4 @@
-use super::catalog::{Keys, Messages, OsMessages, Status, Term, Text, Ui};
+use super::catalog::{Cli, Keys, Messages, OsMessages, Status, Term, Text, Ui};
 
 pub static TEXT: Text = Text {
     keys: Keys {
@@ -217,5 +217,47 @@ pub static TEXT: Text = Text {
         clipboard_macos_only: "The native clipboard is available on the macOS client; use upload/download for files",
         not_ssh_owner: |a: &str| format!("{a} does not belong to the SSH user"),
         image_error: |a: &str| format!("Image: {a}"),
+    },
+    cli: Cli {
+        about: "SSH workspace in Rust: resumable terminals and supervised tunnels",
+        config: "TOML configuration (default: ~/.config/assh/config.toml)",
+        state_dir: "State directory (default: ~/.local/state/assh)",
+        lang: "Interface language: en or pt-BR (default: the saved choice, then the locale)",
+        upload: "Sends a file over SSH and prints its new remote path",
+        download: "Downloads a remote file to ~/Downloads/assh",
+        agent: "Per-user remote agent: starts automatically when a session attaches",
+        deploy: "Transfers the binary compatible with the server, without sudo",
+        connect: "Terminal with direct protocol pass-through, with no emulation in between",
+        file: "Binary transfer over SSH, without scp/sftp on the server",
+        dashboard: "Opens the dashboard (also the default action)",
+        no_restore: "Opens the history without reconnecting saved sessions automatically",
+        hosts: "Lists literal ssh_config aliases, without connecting",
+        check: "Validates the configuration, host discovery and OpenSSH availability",
+        init: "Creates an example configuration; never overwrites files",
+        supervise: "Supervises tunnels only, without the TUI. Use it with a service manager",
+        help_command: "Print this message or the help of the given subcommand(s)",
+        help_flag: "Print help",
+        version_flag: "Print version",
+        usage: "Usage:",
+        commands: "Commands",
+        arguments: "Arguments",
+        options: "Options",
+        unknown_command: |name: &str| format!("Unknown command: {name}"),
+        lang_unsupported: |value: &str, available: &str| {
+            format!("unsupported language '{value}' (available: {available})")
+        },
+        config_not_found: |path: &str| format!("Configuration file not found: {path}"),
+        config_create_failed: |path: &str| {
+            format!("Could not create {path} (existing files are kept)")
+        },
+        config_created: |path: &str| {
+            format!("Configuration created at {path}. Edit the aliases before enabling tunnels.")
+        },
+        openssh_missing: "OpenSSH was not found on PATH",
+        ssh_version_failed: "ssh -V failed",
+        check_summary: |aliases, tunnels| {
+            format!("Configuration is valid · {aliases} aliases · {tunnels} tunnels")
+        },
+        check_no_network: "No network connection was made. The assh binary must be available on the server.",
     },
 };

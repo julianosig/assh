@@ -1,4 +1,4 @@
-use super::catalog::{Keys, Messages, OsMessages, Status, Term, Text, Ui};
+use super::catalog::{Cli, Keys, Messages, OsMessages, Status, Term, Text, Ui};
 
 pub static TEXT: Text = Text {
     keys: Keys {
@@ -223,5 +223,47 @@ pub static TEXT: Text = Text {
         clipboard_macos_only: "Clipboard nativo disponível no cliente macOS; use upload/download para arquivos",
         not_ssh_owner: |a: &str| format!("{a} não pertence ao usuário do SSH"),
         image_error: |a: &str| format!("Imagem: {a}"),
+    },
+    cli: Cli {
+        about: "SSH workspace em Rust: terminais retomáveis e túneis supervisionados",
+        config: "Configuração TOML (padrão: ~/.config/assh/config.toml)",
+        state_dir: "Diretório de estado (padrão: ~/.local/state/assh)",
+        lang: "Idioma da interface: en ou pt-BR (padrão: a escolha salva, depois o locale)",
+        upload: "Envia um arquivo pelo SSH e imprime seu novo caminho remoto",
+        download: "Baixa um arquivo remoto para ~/Downloads/assh",
+        agent: "Agente remoto por usuário: inicia automaticamente ao anexar uma sessão",
+        deploy: "Transfere o binário compatível com o servidor, sem sudo",
+        connect: "Terminal com passagem direta de protocolos, sem emulação intermediária",
+        file: "Transferência binária pelo SSH, sem scp/sftp no servidor",
+        dashboard: "Abre o dashboard (também é a ação padrão)",
+        no_restore: "Abre o histórico sem reconectar sessões salvas automaticamente",
+        hosts: "Lista aliases literais do ssh_config, sem conectar",
+        check: "Valida configuração, descoberta de hosts e disponibilidade do OpenSSH",
+        init: "Cria configuração de exemplo; não sobrescreve arquivos",
+        supervise: "Supervisiona somente túneis, sem TUI. Use com um gerenciador de serviços",
+        help_command: "Mostra esta mensagem ou a ajuda do subcomando informado",
+        help_flag: "Mostra a ajuda",
+        version_flag: "Mostra a versão",
+        usage: "Uso:",
+        commands: "Comandos",
+        arguments: "Argumentos",
+        options: "Opções",
+        unknown_command: |name: &str| format!("Comando desconhecido: {name}"),
+        lang_unsupported: |value: &str, available: &str| {
+            format!("idioma '{value}' não suportado (disponíveis: {available})")
+        },
+        config_not_found: |path: &str| format!("Arquivo de configuração não encontrado: {path}"),
+        config_create_failed: |path: &str| {
+            format!("Não foi possível criar {path} (arquivos existentes são preservados)")
+        },
+        config_created: |path: &str| {
+            format!("Configuração criada em {path}. Edite os aliases antes de ativar túneis.")
+        },
+        openssh_missing: "OpenSSH não encontrado no PATH",
+        ssh_version_failed: "ssh -V falhou",
+        check_summary: |aliases, tunnels| {
+            format!("Configuração válida · {aliases} aliases · {tunnels} túneis")
+        },
+        check_no_network: "Sem conexões de rede. O binário assh precisa estar disponível no servidor.",
     },
 };

@@ -5,4 +5,5 @@
 #![cfg(unix)]
 
 mod agent;
+mod cli;
 mod lifecycle;

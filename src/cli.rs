@@ -2,15 +2,16 @@
 use crate::{
     agent,
     config::{self, Config},
-    i18n,
+    i18n::{self, Lang, Text},
     remote::{ssh, transfer},
     state,
     terminal::async_io,
     tunnel, ui,
 };
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand};
+use clap::{Arg, ArgAction, Command, CommandFactory, FromArgMatches, Parser, Subcommand};
 use std::{
+    ffi::OsString,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -19,65 +20,70 @@ use std::{
     time::Duration,
 };
 
+/// The English texts here document the code; what a user reads comes from
+/// the catalog through [`localized`], and a test keeps the two identical.
 #[derive(Parser)]
 #[command(
     version,
-    about = "SSH workspace em Rust: terminais retomáveis e túneis supervisionados"
+    about = "SSH workspace in Rust: resumable terminals and supervised tunnels"
 )]
 struct Cli {
-    /// Configuração TOML (padrão: ~/.config/assh/config.toml).
+    /// TOML configuration (default: ~/.config/assh/config.toml).
     #[arg(long, global = true)]
     config: Option<PathBuf>,
-    /// Diretório de estado (padrão: ~/.local/state/assh).
+    /// State directory (default: ~/.local/state/assh).
     #[arg(long, global = true)]
     state_dir: Option<PathBuf>,
+    /// Interface language: en or pt-BR (default: the saved choice, then the locale).
+    #[arg(long, global = true, value_name = "LANG", value_parser = parse_lang)]
+    lang: Option<Lang>,
     #[command(subcommand)]
     command: Option<Action>,
 }
 
 #[derive(Subcommand)]
 enum Action {
-    /// Envia um arquivo pelo SSH e imprime seu novo caminho remoto.
+    /// Sends a file over SSH and prints its new remote path.
     Upload { host: String, path: PathBuf },
-    /// Baixa um arquivo remoto para ~/Downloads/assh.
+    /// Downloads a remote file to ~/Downloads/assh.
     Download { host: String, path: String },
-    /// Agente remoto por usuário: inicia automaticamente ao anexar uma sessão.
+    /// Per-user remote agent: starts automatically when a session attaches.
     Agent {
         #[arg(long, global = true)]
         runtime: Option<PathBuf>,
         #[command(subcommand)]
         action: AgentAction,
     },
-    /// Transfere o binário compatível com o servidor, sem sudo.
+    /// Transfers the binary compatible with the server, without sudo.
     Deploy {
         host: String,
         #[arg(long)]
         binary: PathBuf,
     },
-    /// Terminal com passagem direta de protocolos, sem emulação intermediária.
+    /// Terminal with direct protocol pass-through, with no emulation in between.
     Connect {
         host: String,
         #[arg(long)]
         name: Option<String>,
     },
-    /// Transferência binária pelo SSH, sem scp/sftp no servidor.
+    /// Binary transfer over SSH, without scp/sftp on the server.
     File {
         #[command(subcommand)]
         action: FileAction,
     },
-    /// Abre o dashboard (também é a ação padrão).
+    /// Opens the dashboard (also the default action).
     Dashboard {
-        /// Abre o histórico sem reconectar sessões salvas automaticamente.
+        /// Opens the history without reconnecting saved sessions automatically.
         #[arg(long)]
         no_restore: bool,
     },
-    /// Lista aliases literais do ssh_config, sem conectar.
+    /// Lists literal ssh_config aliases, without connecting.
     Hosts,
-    /// Valida configuração, descoberta de hosts e disponibilidade do OpenSSH.
+    /// Validates the configuration, host discovery and OpenSSH availability.
     Check,
-    /// Cria configuração de exemplo; não sobrescreve arquivos.
+    /// Creates an example configuration; never overwrites files.
     Init,
-    /// Supervisiona somente túneis, sem TUI. Use com um gerenciador de serviços.
+    /// Supervises tunnels only, without the TUI. Use it with a service manager.
     Supervise,
 }
 
@@ -95,12 +101,225 @@ enum FileAction {
     Get { path: PathBuf },
 }
 
+fn parse_lang(value: &str) -> Result<Lang, String> {
+    Lang::parse(value).ok_or_else(|| {
+        let available: Vec<_> = Lang::ALL.iter().map(|lang| lang.code()).collect();
+        (i18n::t().cli.lang_unsupported)(value, &available.join(", "))
+    })
+}
+
+/// The help layout Clap uses by default, with a translated usage heading in
+/// Clap's heading style.
+fn help_template(usage: &str) -> String {
+    format!(
+        "{{before-help}}{{about-with-newline}}\n\x1b[1m\x1b[4m{usage}\x1b[0m {{usage}}\n\n{{all-args}}{{after-help}}"
+    )
+}
+
+/// Translates the headings of `command` and of everything below it.
+fn localize_headings(mut command: Command, text: &'static Text) -> Command {
+    let c = &text.cli;
+    let arguments: Vec<_> = command
+        .get_arguments()
+        .map(|arg| (arg.get_id().clone(), arg.is_positional()))
+        .collect();
+    for (id, positional) in arguments {
+        let heading = if positional { c.arguments } else { c.options };
+        command = command.mut_arg(id, |arg| arg.help_heading(heading));
+    }
+    let subcommands: Vec<String> = command
+        .get_subcommands()
+        .map(|sub| sub.get_name().to_string())
+        .collect();
+    for name in subcommands {
+        command = command.mut_subcommand(name, |sub| localize_headings(sub, text));
+    }
+    command
+        .help_template(help_template(c.usage))
+        .subcommand_help_heading(c.commands)
+}
+
+/// The command definition with every help text taken from `text`.
+///
+/// Clap generates its help and version flags and its `help` subcommand with
+/// fixed English descriptions, so they are replaced by equivalents that the
+/// catalog describes. Clap's own parse errors remain in English.
+fn localized(text: &'static Text) -> Command {
+    let c = &text.cli;
+    let command = Cli::command()
+        .about(c.about)
+        .disable_help_flag(true)
+        .disable_version_flag(true)
+        .disable_help_subcommand(true)
+        .mut_arg("config", |arg| arg.help(c.config))
+        .mut_arg("state_dir", |arg| arg.help(c.state_dir))
+        .mut_arg("lang", |arg| arg.help(c.lang))
+        .mut_subcommand("upload", |sub| sub.about(c.upload))
+        .mut_subcommand("download", |sub| sub.about(c.download))
+        .mut_subcommand("agent", |sub| sub.about(c.agent))
+        .mut_subcommand("deploy", |sub| sub.about(c.deploy))
+        .mut_subcommand("connect", |sub| sub.about(c.connect))
+        .mut_subcommand("file", |sub| sub.about(c.file))
+        .mut_subcommand("dashboard", |sub| {
+            sub.about(c.dashboard)
+                .mut_arg("no_restore", |arg| arg.help(c.no_restore))
+        })
+        .mut_subcommand("hosts", |sub| sub.about(c.hosts))
+        .mut_subcommand("check", |sub| sub.about(c.check))
+        .mut_subcommand("init", |sub| sub.about(c.init))
+        .mut_subcommand("supervise", |sub| sub.about(c.supervise))
+        .subcommand(help_subcommand().about(c.help_command))
+        .arg(
+            Arg::new("help")
+                .short('h')
+                .long("help")
+                .global(true)
+                .action(ArgAction::Help)
+                .help(c.help_flag),
+        )
+        .arg(
+            Arg::new("version")
+                .short('V')
+                .long("version")
+                .action(ArgAction::Version)
+                .help(c.version_flag),
+        );
+    localize_headings(command, text)
+}
+
+/// `assh help [COMMAND]...`, in place of the one Clap would generate.
+fn help_subcommand() -> Command {
+    Command::new("help").arg(
+        Arg::new("command")
+            .value_name("COMMAND")
+            .action(ArgAction::Append),
+    )
+}
+
+/// Prints the help of the subcommand named by `path`, as `assh help` does.
+fn print_help(text: &'static Text, path: &[String]) -> Result<()> {
+    let mut command = localized(text);
+    command.build();
+    let mut target = &mut command;
+    for name in path {
+        target = target
+            .find_subcommand_mut(name)
+            .with_context(|| (text.cli.unknown_command)(name))?;
+    }
+    target.print_help()?;
+    Ok(())
+}
+
+/// What the arguments say before anything is read from disk.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Probe {
+    lang: Option<Lang>,
+    state_dir: Option<PathBuf>,
+    /// The `agent` and `file` modes run on the server and print the version
+    /// probe: neither may depend on the client's saved preferences.
+    reads_preferences: bool,
+}
+
+/// A first pass over the arguments, with the same grammar as the real parse
+/// but tolerant of errors and free of side effects: help, version and
+/// mistakes are left for the real parse to report in the right language.
+fn probe(args: &[OsString]) -> Probe {
+    let tolerant = Cli::command()
+        .ignore_errors(true)
+        .disable_help_flag(true)
+        .disable_version_flag(true)
+        .disable_help_subcommand(true)
+        .subcommand(help_subcommand())
+        .arg(
+            Arg::new("help")
+                .short('h')
+                .long("help")
+                .global(true)
+                .action(ArgAction::SetTrue),
+        )
+        .arg(
+            Arg::new("version")
+                .short('V')
+                .long("version")
+                .action(ArgAction::SetTrue),
+        );
+    let Ok(matches) = tolerant.try_get_matches_from(args) else {
+        return Probe {
+            reads_preferences: true,
+            ..Probe::default()
+        };
+    };
+    // A value given after a subcommand is stored at that level.
+    let mut level = &matches;
+    let mut lang = None;
+    let mut state_dir = None;
+    loop {
+        // `try_get_one`: with errors ignored, a rejected value is not a `Lang`.
+        if let Ok(Some(value)) = level.try_get_one::<Lang>("lang") {
+            lang = Some(*value);
+        }
+        if let Ok(Some(value)) = level.try_get_one::<PathBuf>("state_dir") {
+            state_dir = Some(value.clone());
+        }
+        match level.subcommand() {
+            Some((_, sub)) => level = sub,
+            None => break,
+        }
+    }
+    let remote = matches!(matches.subcommand_name(), Some("agent" | "file"));
+    // After an ignored error Clap may not have filled in the flag's default.
+    let version = matches!(matches.try_get_one::<bool>("version"), Ok(Some(true)));
+    Probe {
+        lang,
+        state_dir,
+        reads_preferences: !remote && !version,
+    }
+}
+
+/// The language for this run, in order of precedence: `--lang`, `ASSH_LANG`,
+/// the choice saved from the dashboard, the POSIX locale, English.
+fn startup_language(
+    probe: &Probe,
+    env: impl Fn(&str) -> Option<String>,
+    saved: impl FnOnce() -> Option<Lang>,
+) -> Lang {
+    probe
+        .lang
+        .or_else(|| i18n::explicit_env(&env))
+        .or_else(|| probe.reads_preferences.then(saved).flatten())
+        .or_else(|| i18n::locale(&env))
+        .unwrap_or(Lang::En)
+}
+
+fn default_state_dir(home: &Path) -> PathBuf {
+    home.join(".local/state/assh")
+}
+
 /// Parses the process arguments and runs the selected mode to completion.
 pub async fn run() -> Result<()> {
-    if let Some(lang) = i18n::from_env(|name| std::env::var(name).ok()) {
-        i18n::set(lang);
+    let args: Vec<OsString> = std::env::args_os().collect();
+    let probe = probe(&args);
+    i18n::set(startup_language(
+        &probe,
+        |name| std::env::var(name).ok(),
+        || {
+            let dir = probe
+                .state_dir
+                .clone()
+                .or_else(|| dirs::home_dir().map(|home| default_state_dir(&home)))?;
+            state::saved_language(&dir)
+        },
+    ));
+    let text = i18n::t();
+    let matches = localized(text).get_matches_from(&args);
+    if let Some(("help", sub)) = matches.subcommand() {
+        let path: Vec<String> = sub
+            .get_many::<String>("command")
+            .map(|names| names.cloned().collect())
+            .unwrap_or_default();
+        return print_help(text, &path);
     }
-    let cli = Cli::parse();
+    let cli = Cli::from_arg_matches(&matches)?;
     // Remote modes do not load user SSH config or start the local dashboard.
     let command = match cli.command {
         Some(Action::Agent { runtime, action }) => return run_agent(runtime, action),
@@ -112,7 +331,7 @@ pub async fn run() -> Result<()> {
         }
         command => command,
     };
-    let home = dirs::home_dir().context("Diretório home indisponível")?;
+    let home = dirs::home_dir().context(text.msg.home_unavailable)?;
     let explicit_config = cli.config.is_some();
     let path = cli
         .config
@@ -121,7 +340,7 @@ pub async fn run() -> Result<()> {
         return init(&path);
     }
     if explicit_config && !path.is_file() {
-        bail!("Arquivo de configuração não encontrado: {}", path.display());
+        bail!((text.cli.config_not_found)(&path.display().to_string()));
     }
     let config = Config::load(&path)?;
     let hosts = config::discover_hosts(&config.ssh_config)?;
@@ -143,9 +362,7 @@ pub async fn run() -> Result<()> {
         }
         Some(Action::Check) => check(&config, &hosts)?,
         command => {
-            let state_dir = cli
-                .state_dir
-                .unwrap_or_else(|| home.join(".local/state/assh"));
+            let state_dir = cli.state_dir.unwrap_or_else(|| default_state_dir(&home));
             workspace(config, hosts, &state_dir, command).await?;
         }
     }
@@ -172,16 +389,11 @@ fn init(path: &Path) -> Result<()> {
         .write(true)
         .create_new(true)
         .open(path)
-        .with_context(|| {
-            format!(
-                "Não foi possível criar {} (arquivos existentes são preservados)",
-                path.display()
-            )
-        })?;
+        .with_context(|| (i18n::t().cli.config_create_failed)(&path.display().to_string()))?;
     file.write_all(include_bytes!("../config.example.toml"))?;
     println!(
-        "Configuração criada em {}. Edite os aliases antes de ativar túneis.",
-        path.display()
+        "{}",
+        (i18n::t().cli.config_created)(&path.display().to_string())
     );
     Ok(())
 }
@@ -191,18 +403,17 @@ fn check(config: &Config, hosts: &[String]) -> Result<()> {
     let output = std::process::Command::new("ssh")
         .arg("-V")
         .output()
-        .context("OpenSSH não encontrado no PATH")?;
+        .context(i18n::t().cli.openssh_missing)?;
     if !output.status.success() {
-        bail!("ssh -V falhou");
+        bail!(i18n::t().cli.ssh_version_failed);
     }
     println!("{}", String::from_utf8_lossy(&output.stderr).trim());
     println!(
-        "Configuração válida · {} aliases · {} túneis",
-        hosts.len(),
-        config.tunnels.len()
+        "{}",
+        (i18n::t().cli.check_summary)(hosts.len(), config.tunnels.len())
     );
     println!("SSH config: {}", config.ssh_config.display());
-    println!("Sem conexões de rede. O binário assh precisa estar disponível no servidor.");
+    println!("{}", i18n::t().cli.check_no_network);
     Ok(())
 }
 
@@ -306,10 +517,185 @@ fn initial_session(command: Option<Action>) -> Result<Option<state::SavedSession
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::CommandFactory;
+
+    fn args(list: &[&str]) -> Vec<OsString> {
+        list.iter().map(OsString::from).collect()
+    }
+    fn help(mut command: Command, path: &[&str]) -> String {
+        command.build();
+        let mut target = &mut command;
+        for name in path {
+            target = target.find_subcommand_mut(name).unwrap();
+        }
+        target.render_help().to_string()
+    }
 
     #[test]
     fn command_definition_is_consistent() {
         Cli::command().debug_assert();
+        for lang in Lang::ALL {
+            localized(lang.text()).debug_assert();
+        }
+    }
+
+    #[test]
+    fn english_catalog_matches_the_documented_help() {
+        // The doc comments on `Cli` and `Action` are what Clap would show on
+        // its own; the catalog must say the same, in the same layout. Only
+        // commands without subcommands compare equal below the root: Clap
+        // would add a `help` subcommand to the others, and assh offers
+        // `assh help <command>...` at the root instead.
+        for path in [&[][..], &["dashboard"], &["connect"], &["upload"]] {
+            assert_eq!(
+                help(localized(Lang::En.text()), path),
+                help(Cli::command(), path),
+                "{path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn help_is_fully_translated() {
+        let root = help(localized(Lang::PtBr.text()), &[]);
+        for expected in [
+            "SSH workspace em Rust",
+            "Uso:",
+            "Comandos:",
+            "Opções:",
+            "Mostra a ajuda",
+            "Mostra a versão",
+            "Mostra esta mensagem",
+            "Idioma da interface",
+        ] {
+            assert!(root.contains(expected), "{expected:?} in\n{root}");
+        }
+        let nested = help(localized(Lang::PtBr.text()), &["dashboard"]);
+        assert!(
+            nested.contains("Abre o histórico sem reconectar"),
+            "{nested}"
+        );
+        let connect = help(localized(Lang::PtBr.text()), &["connect"]);
+        assert!(connect.contains("Argumentos:"), "{connect}");
+        for text in [&root, &nested, &connect] {
+            for english in ["Usage:", "Commands:", "Options:", "Arguments:", "Print "] {
+                assert!(!text.contains(english), "{english:?} in\n{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn help_of_an_unknown_subcommand_is_an_error() {
+        let error = print_help(Lang::En.text(), &["nope".into()]).unwrap_err();
+        assert_eq!(error.to_string(), "Unknown command: nope");
+    }
+
+    #[test]
+    fn probe_reads_the_language_wherever_it_is_given() {
+        for list in [
+            &["assh", "--lang", "pt-BR"][..],
+            &["assh", "--lang=pt-BR", "hosts"],
+            &["assh", "hosts", "--lang", "pt-BR"],
+            &["assh", "agent", "--lang=pt_BR.UTF-8", "list"],
+            &["assh", "--lang", "pt-BR", "--help"],
+            &["assh", "connect", "--lang", "pt-BR"],
+            &["assh", "help", "connect", "--lang", "pt-BR"],
+        ] {
+            assert_eq!(probe(&args(list)).lang, Some(Lang::PtBr), "{list:?}");
+        }
+        for list in [
+            &["assh"][..],
+            &["assh", "--lang", "xx"],
+            &["assh", "--", "--lang", "pt-BR"],
+            &["assh", "upload", "--lang"],
+        ] {
+            assert_eq!(probe(&args(list)).lang, None, "{list:?}");
+        }
+        assert_eq!(
+            probe(&args(&["assh", "hosts", "--state-dir", "/tmp/s"])).state_dir,
+            Some(PathBuf::from("/tmp/s"))
+        );
+        assert_eq!(
+            probe(&args(&["assh", "--state-dir=/tmp/s"])).state_dir,
+            Some(PathBuf::from("/tmp/s"))
+        );
+    }
+
+    #[test]
+    fn probe_tells_remote_modes_and_the_version_probe_from_local_use() {
+        for list in [
+            &["assh"][..],
+            &["assh", "--help"],
+            &["assh", "dashboard"],
+            // `file` and `agent` are option or argument values here.
+            &["assh", "--config", "file", "--help"],
+            &["assh", "connect", "agent", "--help"],
+            &["assh", "upload", "agent", "file"],
+            &["assh", "--bogus"],
+        ] {
+            assert!(probe(&args(list)).reads_preferences, "{list:?}");
+        }
+        for list in [
+            &["assh", "agent", "list"][..],
+            &["assh", "agent", "--runtime", "/tmp/r", "serve"],
+            &["assh", "file", "put", "name"],
+            &["assh", "--config", "x", "file", "get", "path"],
+            &["assh", "--version"],
+            &["assh", "-V"],
+        ] {
+            assert!(!probe(&args(list)).reads_preferences, "{list:?}");
+        }
+    }
+
+    #[test]
+    fn language_precedence_is_flag_env_saved_locale_english() {
+        let env = |vars: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                vars.iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| (*value).to_string())
+            }
+        };
+        let local = |lang| Probe {
+            lang,
+            state_dir: None,
+            reads_preferences: true,
+        };
+        let pt = || Some(Lang::PtBr);
+        let en = || Some(Lang::En);
+        // The flag beats everything.
+        assert_eq!(
+            startup_language(&local(Some(Lang::En)), env(&[("ASSH_LANG", "pt-BR")]), pt),
+            Lang::En
+        );
+        // The explicit variable beats the saved choice and the locale.
+        assert_eq!(
+            startup_language(
+                &local(None),
+                env(&[("ASSH_LANG", "pt-BR"), ("LANG", "en_US.UTF-8")]),
+                en
+            ),
+            Lang::PtBr
+        );
+        // The saved choice beats the locale.
+        assert_eq!(
+            startup_language(&local(None), env(&[("LANG", "en_US.UTF-8")]), pt),
+            Lang::PtBr
+        );
+        // Then the locale, then English.
+        assert_eq!(
+            startup_language(&local(None), env(&[("LANG", "pt_BR.UTF-8")]), || None),
+            Lang::PtBr
+        );
+        assert_eq!(startup_language(&local(None), env(&[]), || None), Lang::En);
+        // Remote modes and the version probe never look at saved preferences.
+        let remote = Probe {
+            lang: None,
+            state_dir: None,
+            reads_preferences: false,
+        };
+        assert_eq!(
+            startup_language(&remote, env(&[]), || panic!("must not be read")),
+            Lang::En
+        );
     }
 }

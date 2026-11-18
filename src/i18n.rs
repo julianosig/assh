@@ -24,6 +24,14 @@ pub enum Lang {
 impl Lang {
     pub const ALL: [Lang; 2] = [Lang::En, Lang::PtBr];
 
+    /// The code accepted by `--lang` and `ASSH_LANG`, and stored on disk.
+    pub fn code(self) -> &'static str {
+        match self {
+            Lang::En => "en",
+            Lang::PtBr => "pt-BR",
+        }
+    }
+
     /// The catalog of this language.
     pub fn text(self) -> &'static Text {
         match self {
@@ -46,13 +54,6 @@ impl Lang {
             _ => None,
         }
     }
-}
-
-/// The language named by the environment: `ASSH_LANG` when it names a
-/// supported language, otherwise the first of `LC_ALL`, `LC_MESSAGES` and
-/// `LANG` that is set, as POSIX specifies.
-pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Option<Lang> {
-    explicit_env(&get).or_else(|| locale(&get))
 }
 
 /// `ASSH_LANG`, when it names a supported language.
@@ -151,17 +152,20 @@ mod tests {
     }
 
     #[test]
-    fn explicit_variable_wins_over_the_locale() {
+    fn explicit_variable_must_name_a_supported_language() {
         assert_eq!(
-            from_env(env(&[("ASSH_LANG", "pt-BR"), ("LANG", "en_US.UTF-8")])),
+            explicit_env(env(&[("ASSH_LANG", "pt-BR")])),
             Some(Lang::PtBr)
         );
-        // An unsupported explicit value falls back to the locale.
-        assert_eq!(
-            from_env(env(&[("ASSH_LANG", "xx"), ("LANG", "pt_BR.UTF-8")])),
-            Some(Lang::PtBr)
-        );
-        assert_eq!(from_env(env(&[])), None);
+        assert_eq!(explicit_env(env(&[("ASSH_LANG", "xx")])), None);
+        assert_eq!(explicit_env(env(&[("LANG", "pt_BR.UTF-8")])), None);
+    }
+
+    #[test]
+    fn every_language_parses_its_own_code() {
+        for lang in Lang::ALL {
+            assert_eq!(Lang::parse(lang.code()), Some(lang));
+        }
     }
 
     #[test]

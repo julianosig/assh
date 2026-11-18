@@ -7,6 +7,7 @@ pub struct Text {
     pub term: Term,
     pub msg: Messages,
     pub os: OsMessages,
+    pub cli: Cli,
 }
 
 /// Labels of key hints, shared by the dashboard and terminal footers.
@@ -221,4 +222,40 @@ pub struct OsMessages {
     pub clipboard_macos_only: &'static str,
     pub not_ssh_owner: fn(&str) -> String,
     pub image_error: fn(&str) -> String,
+}
+
+/// The command line: help texts and what the commands print.
+pub struct Cli {
+    pub about: &'static str,
+    pub config: &'static str,
+    pub state_dir: &'static str,
+    pub lang: &'static str,
+    pub upload: &'static str,
+    pub download: &'static str,
+    pub agent: &'static str,
+    pub deploy: &'static str,
+    pub connect: &'static str,
+    pub file: &'static str,
+    pub dashboard: &'static str,
+    pub no_restore: &'static str,
+    pub hosts: &'static str,
+    pub check: &'static str,
+    pub init: &'static str,
+    pub supervise: &'static str,
+    pub help_command: &'static str,
+    pub help_flag: &'static str,
+    pub version_flag: &'static str,
+    pub usage: &'static str,
+    pub commands: &'static str,
+    pub arguments: &'static str,
+    pub options: &'static str,
+    pub unknown_command: fn(&str) -> String,
+    pub lang_unsupported: fn(&str, &str) -> String,
+    pub config_not_found: fn(&str) -> String,
+    pub config_create_failed: fn(&str) -> String,
+    pub config_created: fn(&str) -> String,
+    pub openssh_missing: &'static str,
+    pub ssh_version_failed: &'static str,
+    pub check_summary: fn(usize, usize) -> String,
+    pub check_no_network: &'static str,
 }

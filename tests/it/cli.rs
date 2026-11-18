@@ -1,0 +1,184 @@
+//! The command line as a person and as a remote client see it: help,
+//! version, and the language they are printed in.
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output, Stdio},
+};
+
+/// Runs `assh` with an empty home and only the given language variables.
+fn assh(home: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_assh"));
+    command.args(args).env("HOME", home).stdin(Stdio::null());
+    for name in ["ASSH_LANG", "LC_ALL", "LC_MESSAGES", "LANG"] {
+        command.env_remove(name);
+    }
+    command.envs(env.iter().copied()).output().unwrap()
+}
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+fn save_language(state: &Path, contents: &str) {
+    fs::create_dir_all(state).unwrap();
+    fs::write(state.join("settings.json"), contents).unwrap();
+}
+
+/// A client compares this line byte for byte to decide whether the agent
+/// installed on a server matches its own version.
+#[test]
+fn version_line_never_depends_on_language_or_preferences() {
+    let home = tempfile::tempdir().unwrap();
+    let expected = concat!("assh ", env!("CARGO_PKG_VERSION"), "\n");
+    let state = home.path().join("state");
+    for settings in [None, Some(r#"{"language":"pt-BR"}"#), Some("not json")] {
+        if let Some(contents) = settings {
+            save_language(&state, contents);
+        }
+        for flag in ["--version", "-V"] {
+            for env in [
+                &[][..],
+                &[("ASSH_LANG", "pt-BR")],
+                &[("LANG", "pt_BR.UTF-8")],
+            ] {
+                let output = assh(
+                    home.path(),
+                    &["--state-dir", state.to_str().unwrap(), flag],
+                    env,
+                );
+                assert_eq!(output.status.code(), Some(0), "{settings:?} {flag} {env:?}");
+                assert_eq!(stdout(&output), expected, "{settings:?} {flag} {env:?}");
+                assert!(output.stderr.is_empty(), "{}", stderr(&output));
+            }
+        }
+    }
+}
+
+#[test]
+fn help_language_follows_flag_then_variable_then_saved_choice_then_locale() {
+    let home = tempfile::tempdir().unwrap();
+    let state = home.path().join("state");
+    let state_dir = state.to_str().unwrap();
+    let language = |args: &[&str], env: &[(&str, &str)]| {
+        let output = assh(home.path(), args, env);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        let text = stdout(&output);
+        match (text.contains("Usage:"), text.contains("Uso:")) {
+            (true, false) => "en",
+            (false, true) => "pt-BR",
+            _ => panic!("unexpected help:\n{text}"),
+        }
+    };
+    // Nothing set: English. Otherwise the locale decides.
+    assert_eq!(language(&["--help"], &[]), "en");
+    assert_eq!(language(&["--help"], &[("LANG", "pt_BR.UTF-8")]), "pt-BR");
+    assert_eq!(language(&["--help"], &[("LANG", "C")]), "en");
+    // A malformed preference file is ignored.
+    save_language(&state, "{ broken");
+    assert_eq!(
+        language(
+            &["--state-dir", state_dir, "--help"],
+            &[("LANG", "pt_BR.UTF-8")]
+        ),
+        "pt-BR"
+    );
+    // The saved choice beats the locale, also for subcommand help.
+    save_language(&state, r#"{"language":"pt-BR"}"#);
+    let english_locale = [("LANG", "en_US.UTF-8")];
+    assert_eq!(
+        language(&["--state-dir", state_dir, "--help"], &english_locale),
+        "pt-BR"
+    );
+    assert_eq!(
+        language(
+            &["--state-dir", state_dir, "connect", "--help"],
+            &english_locale
+        ),
+        "pt-BR"
+    );
+    assert_eq!(
+        language(
+            &["help", "connect", "--state-dir", state_dir],
+            &english_locale
+        ),
+        "pt-BR"
+    );
+    // ASSH_LANG beats the saved choice, and --lang beats ASSH_LANG.
+    assert_eq!(
+        language(
+            &["--state-dir", state_dir, "--help"],
+            &[("ASSH_LANG", "en")]
+        ),
+        "en"
+    );
+    assert_eq!(
+        language(&["--lang", "pt-BR", "--help"], &[("ASSH_LANG", "en")]),
+        "pt-BR"
+    );
+    assert_eq!(
+        language(&["hosts", "--lang=en", "--help"], &[("ASSH_LANG", "pt-BR")]),
+        "en"
+    );
+}
+
+#[test]
+fn help_works_without_a_usable_configuration() {
+    let home = tempfile::tempdir().unwrap();
+    let broken = home.path().join("broken.toml");
+    fs::write(&broken, "this is = not [valid").unwrap();
+    for args in [
+        &["--config", "/nonexistent/config.toml", "--help"][..],
+        &["--config", broken.to_str().unwrap(), "--help"],
+        &["--config", broken.to_str().unwrap(), "dashboard", "--help"],
+        &["agent", "--help"],
+        &["-h"],
+    ] {
+        let output = assh(home.path(), args, &[]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+        assert!(stdout(&output).contains("Usage:"), "{args:?}");
+    }
+    // `assh help` reaches nested commands.
+    let output = assh(home.path(), &["help", "agent", "list"], &[]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(stdout(&output).contains("Usage: assh agent list"));
+    let output = assh(home.path(), &["help", "nope"], &[("ASSH_LANG", "pt-BR")]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("Comando desconhecido: nope"));
+}
+
+#[test]
+fn errors_use_the_selected_language() {
+    let home = tempfile::tempdir().unwrap();
+    let missing = ["--config", "/nonexistent/config.toml", "hosts"];
+    let output = assh(home.path(), &missing, &[("ASSH_LANG", "pt-BR")]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("Arquivo de configuração não encontrado: /nonexistent"),
+        "{}",
+        stderr(&output)
+    );
+    let output = assh(home.path(), &missing, &[]);
+    assert!(
+        stderr(&output).contains("Configuration file not found: /nonexistent"),
+        "{}",
+        stderr(&output)
+    );
+    // Mistakes in the arguments are reported by the parser, with its exit code.
+    let output = assh(home.path(), &["--bogus"], &[("ASSH_LANG", "pt-BR")]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(!output.stderr.is_empty());
+    let output = assh(home.path(), &["--lang", "xx", "hosts"], &[]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("unsupported language 'xx' (available: en, pt-BR)"),
+        "{}",
+        stderr(&output)
+    );
+}

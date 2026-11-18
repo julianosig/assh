@@ -1,5 +1,5 @@
 use crate::config::valid_host;
-use crate::i18n;
+use crate::i18n::{self, Lang};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -133,6 +133,26 @@ impl Store {
         write_json(&self.path.with_file_name("tunnels.json"), tunnels)
     }
 }
+/// Preferences chosen in the interface, kept beside the session history.
+#[derive(Default, Serialize, Deserialize)]
+struct Settings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    language: Option<String>,
+}
+
+fn settings_path(dir: &Path) -> PathBuf {
+    dir.join("settings.json")
+}
+
+/// The language saved from the dashboard, if any. Reading it must never get
+/// in the way of starting: it creates nothing, takes no lock, and treats a
+/// missing, unreadable or malformed file as no preference.
+pub fn saved_language(dir: &Path) -> Option<Lang> {
+    let bytes = fs::read(settings_path(dir)).ok()?;
+    let settings: Settings = serde_json::from_slice(&bytes).ok()?;
+    Lang::parse(&settings.language?)
+}
+
 fn write_json(path: &Path, value: &(impl Serialize + ?Sized)) -> Result<()> {
     let temp = path.with_extension("json.tmp");
     let mut options = OpenOptions::new();
