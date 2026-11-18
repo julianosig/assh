@@ -219,7 +219,8 @@ fn write_json(path: &Path, value: &(impl Serialize + ?Sized)) -> Result<()> {
 }
 
 /// Writes `bytes` to a temporary file named by `temp_name` and renames it
-/// over `path`.
+/// over `path`, syncing the file and then its directory, so the change
+/// survives a crash once this returns.
 ///
 /// The temporary file is created exclusively with private permissions, so a
 /// file or symbolic link that someone else placed in the directory is never
@@ -254,8 +255,20 @@ fn write_atomic(
         .and_then(|()| fs::rename(&temp, path));
     if written.is_err() {
         let _ = fs::remove_file(&temp);
+        return written;
     }
-    written
+    // The rename itself lives in the directory: without this, a power loss
+    // right after a successful return could still bring the old file back.
+    sync_dir(path.parent().unwrap_or(Path::new(".")))
+}
+
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    File::open(dir)?.sync_all()
 }
 
 #[cfg(test)]
@@ -407,6 +420,14 @@ mod tests {
         assert_eq!(saved_language(dir.path()), None);
         fs::write(&settings, r#"{"language":"pt-BR"}"#).unwrap();
         assert_eq!(saved_language(dir.path()), Some(Lang::PtBr));
+    }
+    #[test]
+    fn the_directory_of_a_bare_file_name_is_the_current_one() {
+        // `Path::parent` of a bare name is empty, which cannot be opened.
+        sync_dir(Path::new("")).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        sync_dir(dir.path()).unwrap();
+        assert!(sync_dir(&dir.path().join("missing")).is_err());
     }
     #[test]
     fn a_colliding_temporary_name_is_skipped_and_never_removed() {
