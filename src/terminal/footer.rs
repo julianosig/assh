@@ -1,4 +1,5 @@
 //! Reserve help rows while forwarding the original terminal protocols.
+use crate::hints::{self, Row};
 use crate::terminal::status::{Notice, Tone};
 use std::io::{self, Write};
 use unicode_width::UnicodeWidthChar;
@@ -503,7 +504,7 @@ impl Footer {
                 "\x1b[{};1H\x1b[0;48;5;235;38;5;252m\x1b[2K",
                 self.header_rows() + self.content_rows() + offset + 1
             )?;
-            self.draw_help_row(offset, host, status, prefix, out)?;
+            self.draw_help_row(offset, height, host, status, prefix, out)?;
         }
         self.restore(screen, out)?;
         out.flush()?;
@@ -585,6 +586,7 @@ impl Footer {
     fn draw_help_row(
         &self,
         row: u16,
+        height: u16,
         host: &str,
         status: &Notice,
         prefix: bool,
@@ -615,56 +617,35 @@ impl Footer {
             )?;
             return Ok(());
         }
-        let compact = self.cols < 85;
-        let nav: &[(&str, &str, u8, u8)] = if compact {
-            &[
-                ("d", "painel", 24, 159),
-                ("[", "ant", 24, 159),
-                ("]", "prox", 24, 159),
-                ("/", "prox", 24, 159),
-                (",", "nome", 54, 219),
-                ("m", "seleção", 54, 219),
-            ]
+        let rows = if height >= 3 {
+            help_rows()
         } else {
-            &[
-                ("d", "painel", 24, 159),
-                ("[", "anterior", 24, 159),
-                ("]", "proxima", 24, 159),
-                ("/", "proxima", 24, 159),
-                ("1-9", "aba", 24, 159),
-                (",", "renomear", 54, 219),
-                ("m", "selecionar", 54, 219),
-            ]
+            vec![essential_rows()]
         };
-        let actions: &[(&str, &str, u8, u8)] = if compact {
-            &[
-                ("t", "tunel", 24, 159),
-                ("p", "colar", 22, 121),
-                ("g", "baixar", 22, 121),
-                ("r", "recon.", 58, 229),
-                ("q", "sair", 52, 217),
-            ]
-        } else {
-            &[
-                ("t", "espelhar", 24, 159),
-                ("p", "colar", 22, 121),
-                ("g", "baixar/copiar", 22, 121),
-                ("r", "reconectar", 58, 229),
-                ("q", "sair", 52, 217),
-            ]
+        let lines = hints::flow(&rows, usize::from(width));
+        let Some(line) = lines.into_iter().nth(usize::from(row) - 1) else {
+            return Ok(());
         };
-        let mut used = 0usize;
-        for &(key, label, bg, fg) in if row == 1 { nav } else { actions } {
-            let key = format!(" {key} ");
-            let length = text_width(&key) + text_width(label) + 2;
-            if used + length > usize::from(width) {
-                break;
+        // Tabs in the colour the dashboard gives sessions, actions in cyan.
+        let color = if row == 1 { 141 } else { 81 };
+        out.write_all(b" ")?;
+        if !line.title.is_empty() {
+            write!(
+                out,
+                "\x1b[1;38;5;{color}m{}\x1b[22;38;5;252m{}",
+                line.title,
+                hints::GAP
+            )?;
+        }
+        for (index, cell) in line.cells.iter().enumerate() {
+            if index > 0 {
+                out.write_all(hints::GAP.as_bytes())?;
             }
             write!(
                 out,
-                "\x1b[1;48;5;{bg};38;5;{fg}m{key}\x1b[0;48;5;235;38;5;252m{label}  "
+                "\x1b[1;38;5;{color}m{}\x1b[22;38;5;252m {}",
+                cell.key, cell.label
             )?;
-            used += length;
         }
         Ok(())
     }
@@ -728,6 +709,74 @@ impl Footer {
         Some(bytes.to_vec())
     }
 }
+/// The two help rows of a full footer, from the most to the least
+/// descriptive labels. The first hints of each row are the ones kept when
+/// the terminal is too narrow for all of them.
+fn help_rows() -> Vec<Vec<Row<'static>>> {
+    let long = vec![
+        Row {
+            title: "ABAS",
+            hints: vec![
+                ("d", "painel"),
+                ("[ ]", "trocar"),
+                ("1-9", "abrir"),
+                (",", "renomear"),
+            ],
+        },
+        Row {
+            title: "SESSÃO",
+            hints: vec![
+                ("p", "colar"),
+                ("g", "baixar"),
+                ("t", "espelhar porta"),
+                ("m", "selecionar"),
+                ("r", "reconectar"),
+                ("q", "sair"),
+            ],
+        },
+    ];
+    let short = |tabs, session| {
+        vec![
+            Row {
+                title: tabs,
+                hints: vec![
+                    ("d", "painel"),
+                    ("[ ]", "trocar"),
+                    ("1-9", "abrir"),
+                    (",", "nome"),
+                ],
+            },
+            Row {
+                title: session,
+                hints: vec![
+                    ("p", "colar"),
+                    ("g", "baixar"),
+                    ("t", "túnel"),
+                    ("m", "seleção"),
+                    ("r", "recon."),
+                    ("q", "sair"),
+                ],
+            },
+        ]
+    };
+    vec![long, short("ABAS", "SESSÃO"), short("", "")]
+}
+
+/// The single help row of a terminal too short for both.
+fn essential_rows() -> Vec<Row<'static>> {
+    vec![Row {
+        title: "",
+        hints: vec![
+            ("d", "painel"),
+            ("p", "colar"),
+            ("[ ]", "abas"),
+            ("t", "túnel"),
+            ("r", "recon."),
+            ("q", "sair"),
+        ],
+    }]
+}
+
 fn header_rows(rows: u16) -> u16 {
     3.min(rows.saturating_sub(5))
 }
@@ -866,6 +915,87 @@ mod tests {
         f.reserve(logical.screen(), &mut output).unwrap();
         physical.process(&output);
         (f, logical, physical)
+    }
+    /// The physical screen of a `cols`x`rows` terminal after one draw.
+    fn drawn(cols: u16, rows: u16, host: &str) -> Vec<String> {
+        let mut footer = Footer::new(cols, rows);
+        let logical = crate::terminal::parser::new_parser(footer.content_rows(), cols);
+        let mut physical = crate::terminal::parser::new_parser(rows, cols);
+        let mut output = vec![];
+        footer.reserve(logical.screen(), &mut output).unwrap();
+        footer
+            .draw(
+                logical.screen(),
+                host,
+                &Notice::ok("ok"),
+                false,
+                &mut output,
+            )
+            .unwrap();
+        physical.process(&output);
+        physical.screen().rows(0, cols).collect()
+    }
+    #[test]
+    fn help_rows_keep_the_most_useful_keys_as_the_terminal_shrinks() {
+        // Wide enough: both groups with every key.
+        for cols in [80, 90, 120, 200] {
+            let rows = drawn(cols, 24, "dev");
+            let (tabs, session) = (&rows[22], &rows[23]);
+            for key in [" d ", "[ ]", "1-9", " , "] {
+                assert!(tabs.contains(key), "{cols}: {key:?} in {tabs:?}");
+            }
+            for key in [" p ", " g ", " t ", " m ", " r ", " q "] {
+                assert!(session.contains(key), "{cols}: {key:?} in {session:?}");
+            }
+        }
+        // Narrow: the dashboard key and the transfer keys survive; quitting
+        // stays reachable through the dashboard.
+        for cols in [40, 50, 60] {
+            let rows = drawn(cols, 24, "dev");
+            assert!(rows[22].contains("d "), "{cols}: {:?}", rows[22]);
+            for key in ["p ", " g ", " t "] {
+                assert!(rows[23].contains(key), "{cols}: {key:?} in {:?}", rows[23]);
+            }
+        }
+        // Two footer rows: the status line plus one row of essentials.
+        let rows = drawn(80, 4, "dev");
+        assert!(rows[2].contains("dev"), "{:?}", rows[2]);
+        for key in ["d ", " p ", "[ ]", " t ", " r ", " q "] {
+            assert!(rows[3].contains(key), "{key:?} in {:?}", rows[3]);
+        }
+        // One footer row: only the status line, never a clipped help row.
+        let rows = drawn(80, 3, "dev");
+        assert!(rows[2].contains("dev") && rows[2].contains("Ctrl+B"));
+    }
+    #[test]
+    fn footer_never_writes_past_the_last_column() {
+        for cols in [20, 40, 60, 80, 120] {
+            for rows in [3, 4, 8, 24] {
+                // Wide characters in the host must not push text off screen.
+                let screen = drawn(cols, rows, "servidor-東京-生産環境");
+                assert_eq!(screen.len(), usize::from(rows));
+                let mut footer = Footer::new(cols, rows);
+                let logical = crate::terminal::parser::new_parser(footer.content_rows(), cols);
+                let mut output = vec![];
+                footer.reserve(logical.screen(), &mut output).unwrap();
+                footer
+                    .draw(
+                        logical.screen(),
+                        "servidor-東京-生産環境",
+                        &Notice::ok("ok"),
+                        false,
+                        &mut output,
+                    )
+                    .unwrap();
+                // A terminal one column wider must show an untouched last column.
+                let mut wider = crate::terminal::parser::new_parser(rows, cols + 1);
+                wider.process(&output);
+                for row in 0..rows {
+                    let cell = wider.screen().cell(row, cols).unwrap();
+                    assert_eq!(cell.contents(), "", "{cols}x{rows} row {row}");
+                }
+            }
+        }
     }
     #[test]
     fn footer_survives_scrolling_alternate_screen_and_clear() {

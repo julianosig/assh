@@ -1,5 +1,6 @@
 //! Dashboard layout. The direct SSH stream keeps its own protocol-aware chrome.
 use super::{App, PortPrompt, render_terminal};
+use crate::hints::{self, Row};
 use crate::remote::ssh::safe_text;
 use crate::terminal::status::{SessionStatus, Tone};
 use crate::tunnel::TunnelState;
@@ -81,7 +82,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
         Constraint::Length(3),
         Constraint::Length(3),
         Constraint::Min(4),
-        Constraint::Length(4),
+        Constraint::Length(5),
     ])
     .split(area);
     header(app, frame, areas[0]);
@@ -103,7 +104,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     } else {
         dashboard(app, frame, areas[2]);
     }
-    footer(app, frame, areas[3]);
+    footer(app, frame, areas[3], false);
     if let Some(prompt) = &app.port_prompt {
         modal(prompt, frame);
     }
@@ -206,8 +207,7 @@ fn hosts(app: &App, frame: &mut Frame, area: Rect) {
     } else {
         "SERVIDORES"
     };
-    let block = panel(format!("01 {label} · {}", app.hosts.len()), CYAN)
-        .title_bottom(Line::from(span(" ↑↓ selecionar ", MUTED)));
+    let block = panel(format!("01 {label} · {}", app.hosts.len()), CYAN);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if app.hosts.is_empty() {
@@ -220,7 +220,7 @@ fn hosts(app: &App, frame: &mut Frame, area: Rect) {
     }
     let rows = Layout::vertical([
         Constraint::Min(1),
-        Constraint::Length(if inner.height >= 14 { 4 } else { 0 }),
+        Constraint::Length(if inner.height >= 14 { 2 } else { 0 }),
     ])
     .split(inner);
     let items = app
@@ -254,8 +254,6 @@ fn hosts(app: &App, frame: &mut Frame, area: Rect) {
                     format!(" {}", fit(host, inner.width.saturating_sub(2) as usize)),
                     CYAN,
                 )),
-                Line::from(span(" Enter  abrir SSH", TEXT)),
-                Line::from(span(" t      espelhar porta", TEXT)),
             ]),
             rows[1],
         );
@@ -274,15 +272,7 @@ fn tunnels(app: &App, frame: &mut Frame, area: Rect) {
             app.tunnels.len()
         ),
         GREEN,
-    )
-    .title_bottom(Line::from(span(
-        if area.width >= 64 {
-            " ←→ selecionar · Espaço pausar · x remover "
-        } else {
-            " ←→ selecionar · Espaço ligar/pausar "
-        },
-        MUTED,
-    )));
+    );
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if app.tunnels.is_empty() {
@@ -368,8 +358,7 @@ fn tunnels(app: &App, frame: &mut Frame, area: Rect) {
 }
 
 fn sessions(app: &App, frame: &mut Frame, area: Rect) {
-    let block = panel(format!("03 SESSÕES · {}", app.sessions.len()), PURPLE)
-        .title_bottom(Line::from(span(" 1–9 abrir · Tab alternar ", MUTED)));
+    let block = panel(format!("03 SESSÕES · {}", app.sessions.len()), PURPLE);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if app.sessions.is_empty() {
@@ -420,92 +409,169 @@ fn sessions(app: &App, frame: &mut Frame, area: Rect) {
     frame.render_widget(List::new(items), inner);
 }
 
-fn footer(app: &App, frame: &mut Frame, area: Rect) {
+/// Styles laid-out hints: one colour per row for its title and keys.
+fn hint_lines(lines: Vec<hints::Line>, colors: &[Color]) -> Vec<Line<'static>> {
+    lines
+        .into_iter()
+        .zip(colors)
+        .map(|(line, &color)| {
+            let mut spans = vec![span(" ", TEXT)];
+            if !line.title.is_empty() {
+                spans.push(bold(line.title, color));
+                spans.push(span(hints::GAP, TEXT));
+            }
+            for (index, cell) in line.cells.into_iter().enumerate() {
+                if index > 0 {
+                    spans.push(span(hints::GAP, TEXT));
+                }
+                spans.push(bold(cell.key, color));
+                spans.push(span(format!(" {}", cell.label), TEXT));
+            }
+            Line::from(spans)
+        })
+        .collect()
+}
+
+/// The keys that work right now, grouped by the panel they act on, above a
+/// notice line. `compact` trades the group titles for one row of essentials.
+fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
     let block = Block::new()
         .borders(Borders::TOP)
         .border_style(Style::default().fg(BORDER));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    if app.prefix {
-        frame.render_widget(
-            Paragraph::new(vec![
-                Line::from(
-                    [
-                        vec![bold(" PREFIXO ", AMBER)],
-                        hint("d", "painel", CYAN),
-                        hint("n", "nova", CYAN),
-                        hint("t", "túnel", GREEN),
-                    ]
-                    .concat(),
-                ),
-                Line::from(
-                    [
-                        hint("[/]", "abas", PURPLE),
-                        hint("1–9", "abrir", PURPLE),
-                        hint("r", "reconectar", AMBER),
-                        hint("q", "sair", MUTED),
-                    ]
-                    .concat(),
-                ),
-                Line::from(span(" Esc cancela · Ctrl+B envia o prefixo ao SSH", MUTED)),
-            ]),
-            inner,
-        );
-        return;
-    }
-    let compact = area.width < 95;
-    if area.width < 60 {
-        frame.render_widget(
-            Paragraph::new(vec![
-                Line::from(
-                    [
-                        hint("↑↓", "host", CYAN),
-                        hint("Enter", "SSH", CYAN),
-                        hint("t", "túnel", GREEN),
-                    ]
-                    .concat(),
-                ),
-                Line::from([hint("Tab", "abas", PURPLE), hint("q", "sair", MUTED)].concat()),
-                Line::from(span(fit(&app.message, inner.width as usize), MUTED)),
-            ]),
-            inner,
-        );
-        return;
-    }
-    let mut first = hint("↑↓", "host", CYAN);
-    first.extend(hint("Enter", "SSH", CYAN));
-    first.extend(hint("t", "espelhar porta", GREEN));
-    if !compact {
-        first.extend(hint("←→", "túnel", GREEN));
-    }
-    let mut second = if compact {
-        hint("←→", "túnel", GREEN)
+    let width = inner.width as usize;
+    let opening = app.direct_requested && app.active.is_some();
+    let idle = !app.prefix && !opening;
+    let (variants, colors): (Vec<Vec<Row>>, Vec<Color>) = if app.prefix {
+        (
+            vec![vec![
+                Row {
+                    title: "PREFIXO",
+                    hints: vec![
+                        ("d", "painel"),
+                        ("n", "nova sessão"),
+                        ("t", "espelhar porta"),
+                        ("r", "reconectar"),
+                    ],
+                },
+                Row {
+                    title: "",
+                    hints: vec![("[ ]", "trocar aba"), ("1–9", "abrir aba"), ("q", "sair")],
+                },
+            ]],
+            vec![AMBER, AMBER],
+        )
+    } else if opening {
+        (
+            vec![vec![Row {
+                title: "ABRINDO",
+                hints: vec![("Esc", "cancelar"), ("q", "sair")],
+            }]],
+            vec![PURPLE],
+        )
+    } else if compact {
+        (
+            vec![vec![
+                Row {
+                    title: "",
+                    hints: vec![
+                        ("↑↓", "host"),
+                        ("Enter", "SSH"),
+                        ("q", "sair"),
+                        ("t", "túnel"),
+                        ("Tab", "abas"),
+                    ],
+                },
+                Row {
+                    title: "",
+                    hints: vec![("←→", "túnel"), ("Espaço", "liga/pausa"), ("x", "remove")],
+                },
+            ]],
+            vec![CYAN, GREEN],
+        )
     } else {
-        vec![]
+        let short = |hosts, tunnels, sessions| {
+            vec![
+                Row {
+                    title: hosts,
+                    hints: vec![
+                        ("↑↓", "host"),
+                        ("Enter", "SSH"),
+                        ("t", "túnel"),
+                        ("h", "hosts"),
+                    ],
+                },
+                Row {
+                    title: tunnels,
+                    hints: vec![("←→", "túnel"), ("Espaço", "liga"), ("x", "remove")],
+                },
+                Row {
+                    title: sessions,
+                    hints: vec![("1–9", "abrir"), ("Tab", "próxima"), ("r", "recon.")],
+                },
+            ]
+        };
+        (
+            vec![
+                vec![
+                    Row {
+                        title: "HOSTS",
+                        hints: vec![
+                            ("↑↓", "selecionar"),
+                            ("Enter", "abrir SSH"),
+                            ("t", "espelhar porta"),
+                            ("h", "recarregar"),
+                        ],
+                    },
+                    Row {
+                        title: "TÚNEIS",
+                        hints: vec![
+                            ("←→", "selecionar"),
+                            ("Espaço", "ligar/pausar"),
+                            ("x", "remover"),
+                        ],
+                    },
+                    Row {
+                        title: "SESSÕES",
+                        hints: vec![("1–9", "abrir"), ("Tab", "próxima"), ("r", "reconectar")],
+                    },
+                ],
+                short("HOSTS", "TÚNEIS", "SESSÕES"),
+                short("", "", ""),
+            ],
+            vec![CYAN, GREEN, PURPLE],
+        )
     };
-    second.extend(hint("Espaço", "liga/pausa", GREEN));
-    second.extend(hint("x", "remove", RED));
-    second.extend(hint("Tab", "abas", PURPLE));
-    second.extend(hint("q", "sair", MUTED));
-    if !compact {
-        first.extend(hint("1–9", "abrir aba", PURPLE));
-    }
-    let message = if app.message.is_empty() {
+    // The compact rows are unrelated lists, so they are not aligned as a table.
+    let laid_out = if compact && idle {
+        hints::flow(&variants, width)
+    } else {
+        hints::grid(&variants, width)
+    };
+    let mut lines = hint_lines(laid_out, &colors);
+    // The notice always sits on the last row, below the keys.
+    lines.resize((inner.height as usize).saturating_sub(1), Line::from(""));
+    let notice = if app.prefix {
+        "Esc cancela · Ctrl+B envia o prefixo ao SSH"
+    } else if app.message.is_empty() {
         "Estado salvo automaticamente · Ctrl+B dentro do SSH abre os comandos locais"
     } else {
         &app.message
     };
-    frame.render_widget(
-        Paragraph::new(vec![
-            Line::from(first),
-            Line::from(second),
-            Line::from(span(
-                format!(" {}", fit(message, inner.width.saturating_sub(1) as usize)),
-                MUTED,
-            )),
-        ]),
-        inner,
-    );
+    // Keys that belong to no panel stay at the right edge of the notice row.
+    let global = if idle && !compact {
+        vec![bold("q", MUTED), span(" sair ", TEXT)]
+    } else {
+        vec![]
+    };
+    let reserved: usize = global.iter().map(|s| s.content.width()).sum();
+    let notice = fit(notice, width.saturating_sub(reserved + 3));
+    let padding = width.saturating_sub(1 + notice.width() + reserved);
+    let mut last = vec![span(format!(" {notice}{}", " ".repeat(padding)), MUTED)];
+    last.extend(global);
+    lines.push(Line::from(last));
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 fn compact_workspace(app: &App, frame: &mut Frame, area: Rect) {
@@ -553,7 +619,7 @@ fn compact_workspace(app: &App, frame: &mut Frame, area: Rect) {
         MUTED,
     )));
     frame.render_widget(Paragraph::new(lines), inner);
-    footer(app, frame, rows[2]);
+    footer(app, frame, rows[2], true);
 }
 
 fn modal(prompt: &PortPrompt, frame: &mut Frame) {
@@ -630,6 +696,91 @@ mod tests {
         tunnel::ManagedTunnel,
     };
     use ratatui::{Terminal, backend::TestBackend};
+
+    fn screen(app: &mut App, width: u16, height: u16) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| draw(app, frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn footer_shows_the_keys_that_work_at_every_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App {
+            config: Config::default(),
+            hosts: vec!["dev".into(), "prod".into()],
+            tunnels: vec![ManagedTunnel::mirror(SavedTunnel {
+                host: "dev".into(),
+                remote_port: 5432,
+                local_port: Some(5432),
+                enabled: true,
+            })],
+            sessions: vec![Session::new(SavedSession {
+                host: "dev".into(),
+                name: "assh-1".into(),
+                title: None,
+            })],
+            store: Store::open(dir.path()).unwrap(),
+            selected_host: 0,
+            selected_tunnel: 0,
+            active: None,
+            prefix: false,
+            direct_requested: false,
+            message: "NOTICE".into(),
+            port_prompt: None,
+        };
+        // Full layout: every key, grouped, above the notice.
+        for (width, height) in [(60, 20), (80, 24), (120, 40), (200, 50)] {
+            let rows = screen(&mut app, width, height);
+            let footer = rows[usize::from(height) - 4..].join("\n");
+            for key in [
+                "↑↓", "Enter", " t ", " h ", "←→", " x ", "1–9", "Tab", " r ", " q ",
+            ] {
+                assert!(
+                    footer.contains(key),
+                    "{width}x{height}: {key:?} in\n{footer}"
+                );
+            }
+            assert!(rows[usize::from(height) - 1].contains("NOTICE"));
+        }
+        // Compact layout, entered when the screen is narrow or short.
+        for (width, height, keys) in [
+            (
+                59,
+                30,
+                &["↑↓", "Enter", " q ", " t ", "Tab", "←→", " x "][..],
+            ),
+            (
+                80,
+                19,
+                &["↑↓", "Enter", " q ", " t ", "Tab", "←→", " x "][..],
+            ),
+            (40, 14, &["↑↓", "Enter", " q ", " t "][..]),
+        ] {
+            let rows = screen(&mut app, width, height);
+            let footer = rows[usize::from(height) - 3..].join("\n");
+            for key in keys {
+                assert!(
+                    footer.contains(key),
+                    "{width}x{height}: {key:?} in\n{footer}"
+                );
+            }
+            assert!(rows[usize::from(height) - 1].contains("NOTICE"));
+        }
+        // While a session is opening only cancelling and quitting work.
+        app.active = Some(0);
+        app.direct_requested = true;
+        let rows = screen(&mut app, 80, 24);
+        let footer = rows[20..].join("\n");
+        assert!(footer.contains("Esc") && footer.contains(" q "), "{footer}");
+        assert!(
+            !footer.contains("↑↓") && !footer.contains("Enter"),
+            "{footer}"
+        );
+    }
 
     #[test]
     fn dashboard_sizes_and_visual_previews() {
