@@ -2,18 +2,43 @@
 //! version, and the language they are printed in.
 use std::{
     fs,
+    os::unix::fs::PermissionsExt,
     path::Path,
     process::{Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
-/// Runs `assh` with an empty home and only the given language variables.
+/// Runs `assh` with an empty home, only the given language variables, and a
+/// `PATH` whose `ssh` is a fixture in that home, so no real program is run.
+/// A run that does not finish in time is killed and fails the test.
 fn assh(home: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+    let ssh = home.join("ssh");
+    if !ssh.exists() {
+        fs::write(&ssh, "#!/bin/sh\necho 'OpenSSH_fixture' >&2\n").unwrap();
+        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let mut command = Command::new(env!("CARGO_BIN_EXE_assh"));
-    command.args(args).env("HOME", home).stdin(Stdio::null());
+    command
+        .args(args)
+        .env("HOME", home)
+        .env("PATH", home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     for name in ["ASSH_LANG", "LC_ALL", "LC_MESSAGES", "LANG"] {
         command.env_remove(name);
     }
-    command.envs(env.iter().copied()).output().unwrap()
+    let mut child = command.envs(env.iter().copied()).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            panic!("assh {args:?} did not finish in time");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    child.wait_with_output().unwrap()
 }
 fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
@@ -213,6 +238,7 @@ fn check_reports_in_the_selected_language() {
     let output = assh(home.path(), &args, &[("ASSH_LANG", "pt-BR")]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let text = stdout(&output);
+    assert!(text.contains("OpenSSH_fixture"), "{text}");
     for expected in [
         "Configuração válida · 2 aliases · 0 túneis",
         "Configuração SSH: ",
