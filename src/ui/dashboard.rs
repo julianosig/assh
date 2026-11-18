@@ -1,6 +1,7 @@
 //! Dashboard layout. The direct SSH stream keeps its own protocol-aware chrome.
 use super::{App, PortPrompt, render_terminal};
 use crate::remote::ssh::safe_text;
+use crate::terminal::status::{SessionStatus, Tone};
 use crate::tunnel::TunnelState;
 use ratatui::{
     Frame,
@@ -91,7 +92,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
             format!(
                 "{} · {}",
                 safe_text(session.saved.display_title()),
-                safe_text(&session.status)
+                safe_text(&session.status.text())
             ),
             CYAN,
         );
@@ -387,11 +388,8 @@ fn sessions(app: &App, frame: &mut Frame, area: Rect) {
         .iter()
         .enumerate()
         .map(|(i, s)| {
-            let checking = s.check_remote || s.status.starts_with("verificando");
-            let (badge, color) = if s.status.contains("falha")
-                || s.status.starts_with("Falha:")
-                || s.status.starts_with("ssh:")
-            {
+            let checking = s.check_remote || s.status == SessionStatus::Checking;
+            let (badge, color) = if s.status.tone() == Tone::Error {
                 ("falha", RED)
             } else if checking {
                 ("verificando", AMBER)
@@ -408,7 +406,11 @@ fn sessions(app: &App, frame: &mut Frame, area: Rect) {
             ])];
             if inner.height >= 5 {
                 lines.push(Line::from(span(
-                    format!("   {} · {}", safe_text(&s.saved.host), safe_text(&s.status)),
+                    format!(
+                        "   {} · {}",
+                        safe_text(&s.saved.host),
+                        safe_text(&s.status.text())
+                    ),
                     MUTED,
                 )));
             }
@@ -686,7 +688,7 @@ mod tests {
                 name: format!("preview-{i}"),
                 title: Some((*title).into()),
             });
-            s.status = "aba salva · 1–9 para retomar".into();
+            s.status = SessionStatus::Saved;
             s.stopped = true;
             app.sessions.push(s);
         }
@@ -787,7 +789,7 @@ mod tests {
             });
             session.pause();
             if failed {
-                session.fail("Falha ao verificar: autenticação recusada".into());
+                session.fail(SessionStatus::CheckFailed("autenticação recusada".into()));
             }
             app.sessions.push(session);
         }
@@ -886,7 +888,7 @@ mod tests {
             .draw(
                 logical.screen(),
                 "eveo",
-                "sessão persistente",
+                &crate::terminal::status::Notice::ok("sessão persistente"),
                 false,
                 &mut output,
             )

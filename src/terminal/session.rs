@@ -1,5 +1,6 @@
 use crate::terminal::async_io::{Task, TerminalFd, changed};
 use crate::terminal::parser::new_parser;
+use crate::terminal::status::SessionStatus;
 use crate::{
     config::Config,
     remote::ssh::{Backoff, common_args},
@@ -36,7 +37,7 @@ impl Drop for Process {
 pub struct Session {
     pub saved: SavedSession,
     pub parser: vt100::Parser,
-    pub status: String,
+    pub status: SessionStatus,
     pub(crate) process: Option<Process>,
     retry_at: Instant,
     started: Instant,
@@ -83,7 +84,7 @@ impl Session {
         Self {
             saved,
             parser: new_parser(24, 80),
-            status: "aguardando".into(),
+            status: SessionStatus::Waiting,
             process: None,
             retry_at: Instant::now(),
             started: Instant::now(),
@@ -125,7 +126,7 @@ impl Session {
                 result,
                 _task: Task(task),
             });
-            self.status = "verificando sessão no servidor… · Esc cancela".into();
+            self.status = SessionStatus::Checking;
         }
         match self.preparation.as_mut().unwrap().result.try_recv() {
             Ok(result) => {
@@ -134,7 +135,7 @@ impl Session {
                 self.check_remote = false;
                 if self.ended {
                     self.stopped = true;
-                    self.status = "encerrada no servidor".into();
+                    self.status = SessionStatus::EndedOnServer;
                 }
                 Ok(!self.ended)
             }
@@ -189,7 +190,7 @@ impl Session {
             _writer: Task(write_task),
         });
         self.started = Instant::now();
-        self.status = "SSH em execução".into();
+        self.status = SessionStatus::Running;
         Ok(())
     }
     pub async fn tick(&mut self, config: &Config) {
@@ -215,7 +216,7 @@ impl Session {
                         };
                         self.parser.process(&output);
                     }
-                    self.status = format!("ssh: {status}");
+                    self.status = SessionStatus::Exited(status.to_string());
                     // 255 is OpenSSH's transport error; normal detach/exit must not reconnect.
                     self.stopped = status.code().unwrap_or(1) != 255;
                     self.ended = status.code().unwrap_or(1) == 0;
@@ -226,7 +227,7 @@ impl Session {
                     }
                 }
                 Err(error) => {
-                    self.status = error.to_string();
+                    self.status = SessionStatus::Io(error.to_string());
                     self.stopped = true;
                     self.failed = true;
                 }
@@ -238,12 +239,11 @@ impl Session {
             return;
         }
         if Instant::now() < self.retry_at {
-            self.status = format!(
-                "reconecta em {}s · Ctrl+B, r para tentar agora",
+            self.status = SessionStatus::RetryIn(
                 self.retry_at
                     .saturating_duration_since(Instant::now())
                     .as_secs()
-                    + 1
+                    + 1,
             );
         } else {
             let result = match self.prepare(config) {
@@ -252,20 +252,20 @@ impl Session {
                 Err(error) => Err(error),
             };
             if let Err(error) = result {
-                self.fail(format!("Falha ao verificar: {error}"));
+                self.fail(SessionStatus::CheckFailed(error.to_string()));
             }
         }
     }
-    pub fn fail(&mut self, message: String) {
+    pub fn fail(&mut self, status: SessionStatus) {
         self.pause();
         self.failed = true;
-        self.status = message;
+        self.status = status;
     }
     pub fn pause(&mut self) {
         self.preparation = None;
         self.process = None;
         self.stopped = true;
-        self.status = "aba salva · 1–9 para retomar".into();
+        self.status = SessionStatus::Saved;
     }
     pub fn reconnect(&mut self) {
         self.preparation = None;

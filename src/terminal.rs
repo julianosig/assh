@@ -6,3 +6,4 @@ pub mod footer;
 pub mod parser;
 pub mod scroll;
 pub mod session;
+pub mod status;

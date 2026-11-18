@@ -1,3 +1,4 @@
+use crate::terminal::status::SessionStatus;
 use crate::{
     config::Config,
     state::{SavedSession, Store},
@@ -52,7 +53,7 @@ impl App {
             .sessions
             .iter()
             .find(|s| s.failed)
-            .map(|s| format!("{}: {}", s.saved.display_title(), s.status));
+            .map(|s| format!("{}: {}", s.saved.display_title(), s.status.text()));
         let count = self.sessions.iter().filter(|s| s.ended || s.failed).count();
         if count == 0 {
             return Ok(());
@@ -475,7 +476,7 @@ pub async fn run(
             session.check_remote = true;
             session.stopped = !restore;
             if !restore {
-                session.status = "restauração pausada · r para conectar".into();
+                session.status = SessionStatus::RestorePaused;
             }
             session
         })
@@ -526,7 +527,7 @@ pub async fn run(
                         ready
                     }
                     Err(error) => {
-                        app.sessions[i].fail(format!("Falha ao verificar: {error}"));
+                        app.sessions[i].fail(SessionStatus::CheckFailed(error.to_string()));
                         app.active = None;
                         app.direct_requested = false;
                         app.message = error.to_string();
@@ -617,10 +618,10 @@ pub async fn run(
                             &app.config,
                             &app.sessions[i].saved.host,
                         );
-                        app.sessions[i].fail(format!(
-                            "Falha ao retomar (código {code}): {}",
-                            diagnostic.trim()
-                        ));
+                        app.sessions[i].fail(SessionStatus::ResumeFailed {
+                            code: Some(code),
+                            detail: diagnostic.trim().to_string(),
+                        });
                         app.active = None;
                         app.message = format!(
                             "Falha ao retomar a aba {} (código {code}): {}",
@@ -649,7 +650,10 @@ pub async fn run(
                     }
                     Ok(_) => app.active = None,
                     Err(error) => {
-                        app.sessions[i].fail(format!("Falha ao retomar: {error}"));
+                        app.sessions[i].fail(SessionStatus::ResumeFailed {
+                            code: None,
+                            detail: error.to_string(),
+                        });
                         app.active = None;
                         app.message = error.to_string();
                     }

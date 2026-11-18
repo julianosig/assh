@@ -2,7 +2,10 @@
 use crate::{
     config::Config,
     remote::{ssh::Backoff, transfer},
-    terminal::session::Session,
+    terminal::{
+        session::Session,
+        status::{Notice, SessionStatus},
+    },
 };
 use anyhow::Result;
 use std::{io::Write, time::Instant};
@@ -64,7 +67,7 @@ pub async fn run(
         result,
         Ok(Exit::Dashboard | Exit::Tunnel | Exit::Next | Exit::Previous | Exit::Select(_))
     ) {
-        session.status = "aba salva · conexão SSH preservada".into();
+        session.status = SessionStatus::SavedConnected;
     }
     result
 }
@@ -115,11 +118,11 @@ async fn run_inner(
         footer.output(snapshot.as_bytes(), &mut parser, &mut output)?;
         // Preserve the real parser and its scrollback across tab switches.
     }
-    let mut status = String::from(if restoring {
-        "SSH ativo · sessão retomada"
+    let mut status = if restoring {
+        Notice::ok("SSH ativo · sessão retomada")
     } else {
-        "conectando"
-    });
+        Notice::busy("conectando")
+    };
     let mut awaiting_output = !restoring;
     let mut prefix = false;
     let mut prefix_byte = 0u8;
@@ -141,10 +144,12 @@ async fn run_inner(
             match result {
                 Ok(OperationResult::Paste(text)) => {
                     paste_text(session, &text)?;
-                    status = "clipboard enviado".into();
+                    status = Notice::ok("clipboard enviado");
                 }
-                Ok(OperationResult::Download) => status = "arquivo copiado ao clipboard".into(),
-                Err(error) => status = format!("erro transferência: {error}"),
+                Ok(OperationResult::Download) => {
+                    status = Notice::ok("arquivo copiado ao clipboard");
+                }
+                Err(error) => status = Notice::error(format!("erro transferência: {error}")),
             }
             if let Some(bytes) = deferred {
                 write_input(session, &bytes)?;
@@ -164,7 +169,7 @@ async fn run_inner(
                     break;
                 };
                 if awaiting_output {
-                    status = "SSH ativo".into();
+                    status = Notice::ok("SSH ativo");
                     awaiting_output = false;
                 }
                 let start = output.len();
@@ -198,7 +203,7 @@ async fn run_inner(
                 session.process = None;
                 retry_at = Instant::now() + backoff.next(config.reconnect_max_seconds);
                 footer.reset_stream(&mut output)?;
-                status = "reconectando... r tenta agora".into();
+                status = Notice::busy("reconectando... r tenta agora");
             }
         } else if Instant::now() >= retry_at {
             match if session.prepare(config)? {
@@ -212,7 +217,7 @@ async fn run_inner(
                     footer.reserve(session.parser.screen(), &mut output)?;
                 }
                 Err(error) => {
-                    status = format!("falha: {error}");
+                    status = Notice::error(format!("falha: {error}"));
                     footer.invalidate();
                     retry_at = Instant::now() + backoff.next(config.reconnect_max_seconds);
                 }
@@ -233,7 +238,7 @@ async fn run_inner(
                 footer.paint_view(viewport.screen(session.parser.screen()), &mut output)?;
                 footer.invalidate();
                 let message = if viewport.active() {
-                    viewport.status()
+                    Notice::ok(viewport.status())
                 } else {
                     status.clone()
                 };
@@ -332,9 +337,11 @@ async fn run_inner(
                                     current_title = title.clone();
                                     session.saved.set_title(&title)?;
                                     footer.rename_current(title);
-                                    status = "nome salvo".into();
+                                    status = Notice::ok("nome salvo");
                                 }
-                                Err(error) => status = format!("erro ao renomear: {error}"),
+                                Err(error) => {
+                                    status = Notice::error(format!("erro ao renomear: {error}"));
+                                }
                             }
                         }
                     }
@@ -343,7 +350,7 @@ async fn run_inner(
                         retry_at = Instant::now();
                         backoff.reset();
                         footer.reset_stream(&mut output)?;
-                        status = "reconectando...".into();
+                        status = Notice::busy("reconectando...");
                     }
                     b'p' => {
                         if pending.is_none() {
@@ -355,7 +362,7 @@ async fn run_inner(
                                     .await
                                     .map(OperationResult::Paste)
                             }));
-                            status = "transferindo clipboard… · atalhos disponíveis".into();
+                            status = Notice::ok("transferindo clipboard… · atalhos disponíveis");
                         }
                     }
                     b'g' => {
@@ -376,11 +383,11 @@ async fn run_inner(
                                     .await??;
                                 Ok(OperationResult::Download)
                             }));
-                            status = "baixando arquivo… · atalhos disponíveis".into();
+                            status = Notice::ok("baixando arquivo… · atalhos disponíveis");
                         }
                     }
                     _ => {
-                        status = "Atalho desconhecido. Veja as teclas abaixo.".into();
+                        status = Notice::error("Atalho desconhecido. Veja as teclas abaixo.");
                     }
                 }
                 continue;
@@ -445,7 +452,7 @@ async fn run_inner(
                                 }
                                 Ok(OperationResult::Paste(paths.join(" ")))
                             }));
-                            status = "enviando arquivos… · atalhos disponíveis".into();
+                            status = Notice::ok("enviando arquivos… · atalhos disponíveis");
                             footer.invalidate();
                         } else {
                             write_input(session, b"\x1b[200~")?;

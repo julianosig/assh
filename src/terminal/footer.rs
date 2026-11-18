@@ -1,4 +1,5 @@
 //! Reserve help rows while forwarding the original terminal protocols.
+use crate::terminal::status::{Notice, Tone};
 use std::io::{self, Write};
 use unicode_width::UnicodeWidthChar;
 
@@ -478,7 +479,7 @@ impl Footer {
         &mut self,
         screen: &vt100::Screen,
         host: &str,
-        status: &str,
+        status: &Notice,
         prefix: bool,
         out: &mut impl Write,
     ) -> io::Result<()> {
@@ -517,7 +518,7 @@ impl Footer {
         out: &mut impl Write,
     ) -> io::Result<()> {
         self.invalidate();
-        self.draw(screen, "", "", false, out)?;
+        self.draw(screen, "", &Notice::ok(""), false, out)?;
         let line = fit(&format!("{label}{text}"), self.cols.saturating_sub(1));
         write!(
             out,
@@ -585,7 +586,7 @@ impl Footer {
         &self,
         row: u16,
         host: &str,
-        status: &str,
+        status: &Notice,
         prefix: bool,
         out: &mut impl Write,
     ) -> io::Result<()> {
@@ -597,16 +598,11 @@ impl Footer {
                 " Ctrl+B → tecla "
             };
             let remaining = usize::from(width).saturating_sub(text_width(guide) + 1);
-            let left = fit(&format!(" ● {host}  ·  {status}"), remaining as u16);
-            let color = if status.contains("falha")
-                || status.contains("desconhecido")
-                || status.contains("erro")
-            {
-                210
-            } else if status.contains("reconect") || status.contains("conectando") {
-                221
-            } else {
-                114
+            let left = fit(&format!(" ● {host}  ·  {}", status.text), remaining as u16);
+            let color = match status.tone {
+                Tone::Error => 210,
+                Tone::Busy => 221,
+                Tone::Ok => 114,
             };
             write!(
                 out,
@@ -852,7 +848,13 @@ mod tests {
         let mut output = vec![];
         footer.output(bytes, logical, &mut output).unwrap();
         footer
-            .draw(logical.screen(), "eveo", "SSH ativo", false, &mut output)
+            .draw(
+                logical.screen(),
+                "eveo",
+                &Notice::ok("SSH ativo"),
+                false,
+                &mut output,
+            )
             .unwrap();
         physical.process(&output);
     }
@@ -909,7 +911,7 @@ mod tests {
         let mut raw = vec![];
         f.output(b"\x1b_Ga=T;AAAA", &mut l, &mut raw).unwrap();
         let length = raw.len();
-        f.draw(l.screen(), "eveo", "ativo", false, &mut raw)
+        f.draw(l.screen(), "eveo", &Notice::ok("ativo"), false, &mut raw)
             .unwrap();
         assert_eq!(raw.len(), length);
         f.output(b"BBBB\x1b\\", &mut l, &mut raw).unwrap();
