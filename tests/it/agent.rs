@@ -15,6 +15,21 @@ impl Drop for Agent {
         let _ = self.0.wait();
     }
 }
+/// Connects to the agent, waiting until it accepts connections. The socket
+/// file appears when the agent binds it, slightly before it starts listening,
+/// so the file existing is not enough.
+fn connect(dir: &Path) -> UnixStream {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match UnixStream::connect(dir.join("agent.sock")) {
+            Ok(socket) => return socket,
+            Err(error) => {
+                assert!(Instant::now() < deadline, "agent never accepted: {error}");
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
 fn frame(socket: &mut UnixStream, tag: u8, bytes: &[u8]) {
     socket.write_all(&[tag]).unwrap();
     socket
@@ -23,14 +38,14 @@ fn frame(socket: &mut UnixStream, tag: u8, bytes: &[u8]) {
     socket.write_all(bytes).unwrap();
 }
 fn query(dir: &Path) -> serde_json::Value {
-    let mut socket = UnixStream::connect(dir.join("agent.sock")).unwrap();
+    let mut socket = connect(dir);
     frame(&mut socket, b'l', b"");
     let mut bytes = vec![];
     socket.read_to_end(&mut bytes).unwrap();
     serde_json::from_slice(&bytes).unwrap()
 }
 fn attach(dir: &Path) -> UnixStream {
-    let mut socket = UnixStream::connect(dir.join("agent.sock")).unwrap();
+    let mut socket = connect(dir);
     frame(
         &mut socket,
         b'a',
@@ -69,11 +84,6 @@ fn detach_preserves_shell_and_original_protocol_bytes() {
         .spawn()
         .unwrap();
     let _agent = Agent(child);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !runtime.join("agent.sock").exists() {
-        assert!(Instant::now() < deadline);
-        thread::sleep(Duration::from_millis(20));
-    }
     let mut first = attach(&runtime);
     frame(
         &mut first,
@@ -99,7 +109,7 @@ fn detach_preserves_shell_and_original_protocol_bytes() {
             .any(|w| w == b"TOKEN=preserved")
     );
     assert_eq!(query(&runtime)[0]["pid"], before);
-    let mut kill = UnixStream::connect(runtime.join("agent.sock")).unwrap();
+    let mut kill = connect(&runtime);
     kill.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     frame(&mut kill, b'k', b"test-session");
     let mut response = vec![];
