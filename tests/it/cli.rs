@@ -123,6 +123,30 @@ fn help_language_follows_flag_then_variable_then_saved_choice_then_locale() {
     );
 }
 
+/// Help must print even when the preferences path holds something that
+/// would block or mislead a naive read.
+#[test]
+fn help_is_not_held_up_by_an_unusual_preferences_file() {
+    let home = tempfile::tempdir().unwrap();
+    let state = home.path().join("state");
+    fs::create_dir_all(&state).unwrap();
+    let settings = state.join("settings.json");
+    let args = ["--state-dir", state.to_str().unwrap(), "--help"];
+    let made = Command::new("mkfifo").arg(&settings).status().unwrap();
+    assert!(made.success());
+    let output = assh(home.path(), &args, &[("LANG", "pt_BR.UTF-8")]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(stdout(&output).contains("Uso:"));
+    fs::remove_file(&settings).unwrap();
+    // A link to a valid file is not a preference: the locale still decides.
+    let elsewhere = home.path().join("elsewhere.json");
+    fs::write(&elsewhere, r#"{"language":"pt-BR"}"#).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &settings).unwrap();
+    let output = assh(home.path(), &args, &[("LANG", "en_US.UTF-8")]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(stdout(&output).contains("Usage:"));
+}
+
 #[test]
 fn help_works_without_a_usable_configuration() {
     let home = tempfile::tempdir().unwrap();

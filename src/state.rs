@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -162,11 +162,29 @@ fn settings_path(dir: &Path) -> PathBuf {
     dir.join("settings.json")
 }
 
+/// The largest preferences file that is read; a real one is a few dozen bytes.
+const SETTINGS_LIMIT: u64 = 64 * 1024;
+
 /// The language saved from the dashboard, if any. Reading it must never get
-/// in the way of starting: it creates nothing, takes no lock, and treats a
-/// missing, unreadable or malformed file as no preference.
+/// in the way of starting, not even of printing help: it creates nothing,
+/// takes no lock, and treats as no preference a file that is missing,
+/// malformed, larger than [`SETTINGS_LIMIT`], or anything but a regular file
+/// at that exact path. It still reads from disk, so call it off the runtime.
 pub fn saved_language(dir: &Path) -> Option<Lang> {
-    let bytes = fs::read(settings_path(dir)).ok()?;
+    use std::os::unix::fs::OpenOptionsExt;
+    // O_NOFOLLOW refuses a symbolic link, and O_NONBLOCK keeps a FIFO from
+    // blocking the open until someone writes to it.
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(settings_path(dir))
+        .ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > SETTINGS_LIMIT {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(SETTINGS_LIMIT).read_to_end(&mut bytes).ok()?;
     let settings: Settings = serde_json::from_slice(&bytes).ok()?;
     Lang::parse(&settings.language?)
 }
@@ -311,6 +329,35 @@ mod tests {
         assert_eq!(saved_language(dir.path()), Some(Lang::PtBr));
         // A directory that cannot be written reports the error to the caller.
         assert!(save_language(&missing, Lang::En).is_err());
+    }
+    #[test]
+    fn only_a_small_regular_file_is_read_as_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("settings.json");
+        let valid = dir.path().join("valid.json");
+        fs::write(&valid, r#"{"language":"pt-BR"}"#).unwrap();
+        // A link, even to a valid file, is not followed.
+        std::os::unix::fs::symlink(&valid, &settings).unwrap();
+        assert_eq!(saved_language(dir.path()), None);
+        fs::remove_file(&settings).unwrap();
+        // A FIFO with no writer must not block; reaching the assertion is
+        // the point of the test.
+        let made = std::process::Command::new("mkfifo")
+            .arg(&settings)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert_eq!(saved_language(dir.path()), None);
+        fs::remove_file(&settings).unwrap();
+        fs::create_dir(&settings).unwrap();
+        assert_eq!(saved_language(dir.path()), None);
+        fs::remove_dir(&settings).unwrap();
+        // Valid JSON that is implausibly large is not read into memory.
+        let padding = " ".repeat(SETTINGS_LIMIT as usize);
+        fs::write(&settings, format!(r#"{{"language":"pt-BR"{padding}}}"#)).unwrap();
+        assert_eq!(saved_language(dir.path()), None);
+        fs::write(&settings, r#"{"language":"pt-BR"}"#).unwrap();
+        assert_eq!(saved_language(dir.path()), Some(Lang::PtBr));
     }
     #[test]
     fn a_colliding_temporary_name_is_skipped_and_never_removed() {

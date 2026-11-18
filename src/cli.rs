@@ -299,17 +299,22 @@ fn default_state_dir(home: &Path) -> PathBuf {
 pub async fn run() -> Result<()> {
     let args: Vec<OsString> = std::env::args_os().collect();
     let probe = probe(&args);
-    i18n::set(startup_language(
-        &probe,
-        |name| std::env::var(name).ok(),
-        || {
-            let dir = probe
-                .state_dir
-                .clone()
-                .or_else(|| dirs::home_dir().map(|home| default_state_dir(&home)))?;
-            state::saved_language(&dir)
-        },
-    ));
+    // The saved choice is read from disk, so the decision runs off the runtime.
+    let lang = tokio::task::spawn_blocking(move || {
+        startup_language(
+            &probe,
+            |name| std::env::var(name).ok(),
+            || {
+                let dir = probe
+                    .state_dir
+                    .clone()
+                    .or_else(|| dirs::home_dir().map(|home| default_state_dir(&home)))?;
+                state::saved_language(&dir)
+            },
+        )
+    })
+    .await?;
+    i18n::set(lang);
     let text = i18n::t();
     let matches = localized(text).get_matches_from(&args);
     if let Some(("help", sub)) = matches.subcommand() {
