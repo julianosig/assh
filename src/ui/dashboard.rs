@@ -176,10 +176,13 @@ fn summary(app: &App, frame: &mut Frame, area: Rect) {
         let block = panel(title.into(), color);
         let inner = block.inner(*rect);
         frame.render_widget(block, *rect);
-        let text = if inner.width < 22 {
-            format!(" {value} {brief}")
+        // The full description when it fits, whatever its length is in the
+        // selected language; otherwise one word.
+        let full = format!(" {value}  {detail}");
+        let text = if full.width() <= inner.width as usize {
+            full
         } else {
-            format!(" {value}  {detail}")
+            format!(" {value} {brief}")
         };
         frame.render_widget(Paragraph::new(Line::from(bold(text, color))), inner);
     }
@@ -1008,10 +1011,13 @@ mod tests {
                         "{name}: missing panel"
                     );
                 }
-                // Previews are exported once, in the source language.
-                if lang == Lang::En {
-                    export(name, buffer);
-                }
+                // English previews keep the plain name; others add their code.
+                let file = if lang == Lang::En {
+                    name.to_string()
+                } else {
+                    format!("{name}-{}", lang.code())
+                };
+                export(&file, buffer);
             }
         }
         app.text = Lang::En.text();
