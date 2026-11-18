@@ -41,7 +41,7 @@ fn agent_stopped(code: Option<i32>, stderr: &str) -> bool {
     // own. Requiring the whole line keeps other errors that merely mention
     // the text, such as one quoting a path, from being read as a stop.
     let report = format!("Error: {}", crate::agent::UNAVAILABLE);
-    code == Some(1) && stderr.lines().any(|line| line.trim_end() == report)
+    code == Some(1) && stderr.lines().any(|line| line == report)
 }
 
 /// Shared, cancellable preparation. Each host is probed once per client run.
@@ -279,6 +279,8 @@ mod tests {
             // The marker inside another message, here as part of a path.
             "Error: The runtime must be a private directory of the user: /tmp/Agente indisponível",
             "Error: Agente indisponível: unexpected suffix",
+            "Error: Agente indisponível ",
+            " Error: Agente indisponível",
             "Agente indisponível",
             "Error: Runtime precisa ser um diretório privado do usuário: /tmp/x",
             "Error: The runtime must be a private directory of the user: /tmp/x",

@@ -143,3 +143,32 @@ fn stopped_daemon_is_reported_identically_in_every_language() {
         );
     }
 }
+
+/// A failure whose message quotes a path must not be readable as the
+/// stopped-daemon report, even if the path was chosen to look like it.
+#[test]
+fn a_runtime_path_cannot_forge_the_stopped_daemon_report() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("x\nError: Agente indisponível");
+    fs::create_dir(&runtime).unwrap();
+    // Not private, so the agent refuses it and reports the path.
+    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_assh"))
+        .args(["agent", "--runtime"])
+        .arg(&runtime)
+        .arg("list")
+        .env("ASSH_LANG", "en")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("must be a private directory"), "{stderr}");
+    assert!(
+        !stderr
+            .lines()
+            .any(|line| line == "Error: Agente indisponível"),
+        "{stderr}"
+    );
+}

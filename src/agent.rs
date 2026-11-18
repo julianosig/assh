@@ -1,5 +1,6 @@
 //! Per-user, detached PTY owner. SSH bridges attach to its private Unix socket.
 use crate::i18n;
+use crate::remote::ssh::safe_text;
 use anyhow::{Context, Result, bail};
 use portable_pty::{CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
@@ -60,9 +61,11 @@ pub fn runtime(path: Option<PathBuf>) -> Result<PathBuf> {
         || metadata.uid() != crate::platform::effective_uid()
         || metadata.mode() & 0o077 != 0
     {
-        bail!((i18n::t().msg.runtime_not_private)(
+        // Control characters are dropped so that a path cannot put a line of
+        // its own choosing, such as `UNAVAILABLE`, on stderr.
+        bail!((i18n::t().msg.runtime_not_private)(&safe_text(
             &path.display().to_string()
-        ));
+        )));
     }
     Ok(path)
 }
@@ -371,9 +374,9 @@ fn connect(dir: &Path) -> Result<UnixStream> {
         }
         thread::sleep(Duration::from_millis(30));
     }
-    bail!((i18n::t().msg.agent_not_started)(
+    bail!((i18n::t().msg.agent_not_started)(&safe_text(
         &dir.join("agent.log").display().to_string()
-    ))
+    )))
 }
 
 pub fn query(dir: &Path, tag: u8, name: &str) -> Result<()> {
