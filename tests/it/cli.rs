@@ -121,6 +121,11 @@ fn help_language_follows_flag_then_variable_then_saved_choice_then_locale() {
         language(&["hosts", "--lang=en", "--help"], &[("ASSH_LANG", "pt-BR")]),
         "en"
     );
+    // A repeated help flag is still help, in the requested language.
+    assert_eq!(
+        language(&["-hh", "--lang", "pt-BR"], &[("ASSH_LANG", "en")]),
+        "pt-BR"
+    );
 }
 
 /// Help must print even when the preferences path holds something that

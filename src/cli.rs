@@ -230,18 +230,19 @@ fn probe(args: &[OsString]) -> Probe {
         .disable_version_flag(true)
         .disable_help_subcommand(true)
         .subcommand(help_subcommand())
+        // Counted, because the real parse accepts these flags repeated.
         .arg(
             Arg::new("help")
                 .short('h')
                 .long("help")
                 .global(true)
-                .action(ArgAction::SetTrue),
+                .action(ArgAction::Count),
         )
         .arg(
             Arg::new("version")
                 .short('V')
                 .long("version")
-                .action(ArgAction::SetTrue),
+                .action(ArgAction::Count),
         );
     let Ok(matches) = tolerant.try_get_matches_from(args) else {
         return Probe {
@@ -268,7 +269,7 @@ fn probe(args: &[OsString]) -> Probe {
     }
     let remote = matches!(matches.subcommand_name(), Some("agent" | "file"));
     // After an ignored error Clap may not have filled in the flag's default.
-    let version = matches!(matches.try_get_one::<bool>("version"), Ok(Some(true)));
+    let version = matches!(matches.try_get_one::<u8>("version"), Ok(Some(1..)));
     Probe {
         lang,
         state_dir,
@@ -604,6 +605,8 @@ mod tests {
             &["assh", "--lang", "pt-BR", "--help"],
             &["assh", "connect", "--lang", "pt-BR"],
             &["assh", "help", "connect", "--lang", "pt-BR"],
+            &["assh", "-hh", "--lang", "pt-BR"],
+            &["assh", "--help", "-h", "--lang=pt-BR"],
         ] {
             assert_eq!(probe(&args(list)).lang, Some(Lang::PtBr), "{list:?}");
         }
@@ -646,6 +649,7 @@ mod tests {
             &["assh", "--config", "x", "file", "get", "path"],
             &["assh", "--version"],
             &["assh", "-V"],
+            &["assh", "-VV"],
         ] {
             assert!(!probe(&args(list)).reads_preferences, "{list:?}");
         }
