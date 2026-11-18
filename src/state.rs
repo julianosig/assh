@@ -376,11 +376,12 @@ mod tests {
         fs::remove_file(&settings).unwrap();
         // A FIFO with no writer must not block. The read runs on another
         // thread so that a regression fails here instead of hanging the run.
-        let made = std::process::Command::new("mkfifo")
-            .arg(&settings)
-            .status()
-            .unwrap();
-        assert!(made.success());
+        // Made with the system call, not the `mkfifo` program: a process
+        // spawned here would briefly hold copies of the sockets and locks
+        // that other tests of this binary expect to see released.
+        let path = std::ffi::CString::new(settings.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: `path` is a NUL-terminated string that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
         let (done, result) = std::sync::mpsc::channel();
         let state_dir = dir.path().to_path_buf();
         std::thread::spawn(move || done.send(saved_language(&state_dir)));
