@@ -125,6 +125,11 @@ fn stopped_daemon_is_reported_identically_in_every_language() {
         assert_eq!(output.status.code(), Some(1), "{lang}");
         assert!(output.stdout.is_empty(), "{lang}");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("Agente indisponível"), "{lang}: {stderr}");
+        assert!(
+            stderr
+                .lines()
+                .any(|line| line == "Error: Agente indisponível"),
+            "{lang}: {stderr}"
+        );
     }
 }

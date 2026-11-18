@@ -37,7 +37,11 @@ pub fn invalidate(config: &Config, host: &str) {
 /// A stopped daemon has no inventory, which says nothing about saved shells;
 /// any other failure must not be mistaken for it.
 fn agent_stopped(code: Option<i32>, stderr: &str) -> bool {
-    code == Some(1) && stderr.contains(crate::agent::UNAVAILABLE)
+    // The agent exits through `main`, which prints the error on a line of its
+    // own. Requiring the whole line keeps other errors that merely mention
+    // the text, such as one quoting a path, from being read as a stop.
+    let report = format!("Error: {}", crate::agent::UNAVAILABLE);
+    code == Some(1) && stderr.lines().any(|line| line.trim_end() == report)
 }
 
 /// Shared, cancellable preparation. Each host is probed once per client run.
@@ -263,10 +267,19 @@ mod tests {
         // What `assh agent list` prints when no daemon is running.
         let stopped = "Error: Agente indisponível\n\nCaused by:\n    No such file or directory";
         assert!(agent_stopped(Some(1), stopped));
+        // ssh may add its own lines around the agent's report.
+        assert!(agent_stopped(
+            Some(1),
+            "Warning: Permanently added 'host' to known hosts.\r\nError: Agente indisponível\r\n"
+        ));
         // The same exit code with any other diagnostic is a real failure,
         // whatever language the remote side speaks.
         for other in [
             "Error: The agent is already running",
+            // The marker inside another message, here as part of a path.
+            "Error: The runtime must be a private directory of the user: /tmp/Agente indisponível",
+            "Error: Agente indisponível: unexpected suffix",
+            "Agente indisponível",
             "Error: Runtime precisa ser um diretório privado do usuário: /tmp/x",
             "Error: The runtime must be a private directory of the user: /tmp/x",
             "",
