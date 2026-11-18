@@ -36,6 +36,7 @@ pub static TEXT: Text = Text {
         language: "idioma",
     },
     ui: Ui {
+        title: "assh / WORKSPACE SSH",
         hosts_title: "HOSTS",
         servers_title: "SERVIDORES",
         tunnels_title: "TÚNEIS",
@@ -272,6 +273,7 @@ pub static TEXT: Text = Text {
         check_summary: |aliases, tunnels| {
             format!("Configuração válida · {aliases} aliases · {tunnels} túneis")
         },
+        check_ssh_config: |path: &str| format!("Configuração SSH: {path}"),
         check_no_network: "Sem conexões de rede. O binário assh precisa estar disponível no servidor.",
     },
 };

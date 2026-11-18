@@ -53,6 +53,7 @@ pub struct Keys {
 
 /// The dashboard.
 pub struct Ui {
+    pub title: &'static str,
     pub hosts_title: &'static str,
     pub servers_title: &'static str,
     pub tunnels_title: &'static str,
@@ -265,5 +266,6 @@ pub struct Cli {
     pub openssh_missing: &'static str,
     pub ssh_version_failed: &'static str,
     pub check_summary: fn(usize, usize) -> String,
+    pub check_ssh_config: fn(&str) -> String,
     pub check_no_network: &'static str,
 }

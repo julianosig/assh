@@ -112,7 +112,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
 }
 
 fn header(app: &App, frame: &mut Frame, area: Rect) {
-    let block = panel("assh / SSH WORKSPACE".into(), CYAN).border_style(Style::default().fg(CYAN));
+    let block = panel(app.text.ui.title.into(), CYAN).border_style(Style::default().fg(CYAN));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let mut tabs = vec![Span::styled(
@@ -876,6 +876,7 @@ mod tests {
             "Idioma: Português (Brasil)",
             "idioma: pt-BR",
             "SESSÕES",
+            "assh / WORKSPACE SSH",
         ] {
             assert!(
                 portuguese.contains(expected),
@@ -985,7 +986,7 @@ mod tests {
                     .iter()
                     .map(|c| c.symbol())
                     .collect::<String>();
-                assert!(text.contains("SSH WORKSPACE"), "{name}: missing header");
+                assert!(text.contains(t.title), "{name}: missing header");
                 if name == "selected" {
                     assert!(text.contains("eveo:8080"));
                     assert!(text.contains("3/3"));

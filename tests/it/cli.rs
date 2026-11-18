@@ -183,6 +183,38 @@ fn help_works_without_a_usable_configuration() {
 }
 
 #[test]
+fn check_reports_in_the_selected_language() {
+    let home = tempfile::tempdir().unwrap();
+    let ssh_config = home.path().join("ssh_config");
+    fs::write(&ssh_config, "Host one two\n").unwrap();
+    let config = home.path().join("config.toml");
+    fs::write(
+        &config,
+        format!("ssh_config = {:?}\n", ssh_config.to_str().unwrap()),
+    )
+    .unwrap();
+    let args = ["--config", config.to_str().unwrap(), "check"];
+    let output = assh(home.path(), &args, &[("ASSH_LANG", "pt-BR")]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let text = stdout(&output);
+    for expected in [
+        "Configuração válida · 2 aliases · 0 túneis",
+        "Configuração SSH: ",
+        "Sem conexões de rede.",
+    ] {
+        assert!(text.contains(expected), "{expected:?} in\n{text}");
+    }
+    let text = stdout(&assh(home.path(), &args, &[]));
+    for expected in [
+        "Configuration is valid · 2 aliases · 0 tunnels",
+        "SSH config: ",
+        "No network connection was made.",
+    ] {
+        assert!(text.contains(expected), "{expected:?} in\n{text}");
+    }
+}
+
+#[test]
 fn errors_use_the_selected_language() {
     let home = tempfile::tempdir().unwrap();
     let missing = ["--config", "/nonexistent/config.toml", "hosts"];

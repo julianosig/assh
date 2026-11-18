@@ -418,7 +418,10 @@ fn check(config: &Config, hosts: &[String]) -> Result<()> {
         "{}",
         (i18n::t().cli.check_summary)(hosts.len(), config.tunnels.len())
     );
-    println!("SSH config: {}", config.ssh_config.display());
+    println!(
+        "{}",
+        (i18n::t().cli.check_ssh_config)(&config.ssh_config.display().to_string())
+    );
     println!("{}", i18n::t().cli.check_no_network);
     Ok(())
 }
