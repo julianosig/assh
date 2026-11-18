@@ -449,10 +449,20 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let width = inner.width as usize;
+    // The same order in which `App::key` decides who gets a key.
+    let dialog = app.port_prompt.is_some();
     let opening = app.direct_requested && app.active.is_some();
-    let idle = !app.prefix && !opening;
+    let idle = !dialog && !app.prefix && !opening;
     let (t, k) = (&app.text.ui, &app.text.keys);
-    let (variants, colors): (Vec<Vec<Row>>, Vec<Color>) = if app.prefix {
+    let (variants, colors): (Vec<Vec<Row>>, Vec<Color>) = if dialog {
+        (
+            vec![vec![Row {
+                title: t.mirror_port_title,
+                hints: vec![("Enter", t.open_and_save), ("Esc", k.cancel)],
+            }]],
+            vec![GREEN],
+        )
+    } else if app.prefix {
         (
             vec![vec![
                 Row {
@@ -562,7 +572,7 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
     let mut lines = hint_lines(laid_out, &colors);
     // The notice always sits on the last row, below the keys.
     lines.resize((inner.height as usize).saturating_sub(1), Line::from(""));
-    let notice = if app.prefix {
+    let notice = if app.prefix && !dialog {
         t.prefix_notice
     } else if app.message.is_empty() {
         t.idle_notice
@@ -811,6 +821,46 @@ mod tests {
             !footer.contains("↑↓") && !footer.contains("Enter"),
             "{footer}"
         );
+    }
+
+    #[test]
+    fn port_dialog_footer_lists_only_the_keys_the_dialog_takes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App {
+            config: Config::default(),
+            hosts: vec!["dev".into()],
+            tunnels: vec![],
+            sessions: vec![],
+            store: Store::open(dir.path()).unwrap(),
+            selected_host: 0,
+            selected_tunnel: 0,
+            active: None,
+            prefix: false,
+            direct_requested: false,
+            message: String::new(),
+            text: Lang::En.text(),
+            unsaved_language: None,
+            port_prompt: Some(PortPrompt {
+                host: "dev".into(),
+                input: String::new(),
+                error: String::new(),
+            }),
+        };
+        for lang in Lang::ALL {
+            app.text = lang.text();
+            for (width, height) in [(80, 24), (120, 40), (50, 16)] {
+                let rows = screen(&mut app, width, height);
+                let footer = rows[usize::from(height) - 4..].join("\n");
+                // On a small screen the dialog covers the footer and shows
+                // its keys itself.
+                let all = rows.join("\n");
+                assert!(all.contains("Enter") && all.contains("Esc"), "{all}");
+                // Keys the dialog swallows are not offered.
+                for key in ["↑↓", "←→", " l ", " q ", "Tab", " h "] {
+                    assert!(!footer.contains(key), "{key:?} in\n{footer}");
+                }
+            }
+        }
     }
 
     #[test]
