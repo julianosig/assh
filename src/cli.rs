@@ -470,27 +470,24 @@ async fn supervise(
     running: &AtomicBool,
 ) -> Result<()> {
     let text = i18n::t();
-    let mut last = String::new();
+    // Changes are detected on the states themselves, never on their text.
+    let mut last = vec![];
     while running.load(Ordering::Relaxed) {
         tunnel::tick_all(config, tunnels, store)?;
-        let status = tunnels
+        let snapshot: Vec<_> = tunnels
             .iter()
-            .map(|t| {
-                format!(
+            .map(|t| (t.state.clone(), t.last_error.clone()))
+            .collect();
+        if snapshot != last {
+            for (tunnel, (state, error)) in tunnels.iter().zip(&snapshot) {
+                println!(
                     "{}: {} · {}",
-                    ssh::safe_text(&t.spec.name),
-                    t.state.text(text),
-                    t.last_error
-                        .as_ref()
-                        .map(|e| e.text(text))
-                        .unwrap_or_default()
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        if status != last {
-            println!("{status}");
-            last = status;
+                    ssh::safe_text(&tunnel.spec.name),
+                    state.text(text),
+                    error.as_ref().map(|e| e.text(text)).unwrap_or_default()
+                );
+            }
+            last = snapshot;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
