@@ -183,10 +183,22 @@ pub fn saved_language(dir: &Path) -> Option<Lang> {
     if !metadata.is_file() || metadata.len() > SETTINGS_LIMIT {
         return None;
     }
-    let mut bytes = Vec::new();
-    file.take(SETTINGS_LIMIT).read_to_end(&mut bytes).ok()?;
+    // The file may grow after the check above, so the read is bounded too.
+    let bytes = read_bounded(file)?;
     let settings: Settings = serde_json::from_slice(&bytes).ok()?;
     Lang::parse(&settings.language?)
+}
+
+/// Everything `reader` yields, unless that is more than [`SETTINGS_LIMIT`].
+/// It reads one byte past the limit so that oversized content is noticed
+/// instead of being cut to fit.
+fn read_bounded(reader: impl Read) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader
+        .take(SETTINGS_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= SETTINGS_LIMIT).then_some(bytes)
 }
 
 /// Replaces `path` with `value` as JSON, atomically: readers see the old
@@ -331,6 +343,18 @@ mod tests {
         assert!(save_language(&missing, Lang::En).is_err());
     }
     #[test]
+    fn content_past_the_limit_is_rejected_even_if_the_size_check_passed() {
+        // A reader stands in for a file that grew after its size was checked.
+        let limit = SETTINGS_LIMIT as usize;
+        assert_eq!(
+            read_bounded(&vec![b' '; limit][..]).map(|b| b.len()),
+            Some(limit)
+        );
+        assert_eq!(read_bounded(&vec![b' '; limit + 1][..]), None);
+        assert_eq!(read_bounded(std::io::repeat(b' ')), None);
+        assert_eq!(read_bounded(&b"{}"[..]), Some(b"{}".to_vec()));
+    }
+    #[test]
     fn only_a_small_regular_file_is_read_as_preferences() {
         let dir = tempfile::tempdir().unwrap();
         let settings = dir.path().join("settings.json");
@@ -352,9 +376,16 @@ mod tests {
         fs::create_dir(&settings).unwrap();
         assert_eq!(saved_language(dir.path()), None);
         fs::remove_dir(&settings).unwrap();
-        // Valid JSON that is implausibly large is not read into memory.
+        // Valid JSON that is implausibly large is not read into memory, and
+        // one byte over the limit is already too large.
         let padding = " ".repeat(SETTINGS_LIMIT as usize);
         fs::write(&settings, format!(r#"{{"language":"pt-BR"{padding}}}"#)).unwrap();
+        assert_eq!(saved_language(dir.path()), None);
+        let exact = r#"{"language":"pt-BR"}"#;
+        let padding = " ".repeat(SETTINGS_LIMIT as usize - exact.len());
+        fs::write(&settings, format!("{exact}{padding}")).unwrap();
+        assert_eq!(saved_language(dir.path()), Some(Lang::PtBr));
+        fs::write(&settings, format!("{exact}{padding} ")).unwrap();
         assert_eq!(saved_language(dir.path()), None);
         fs::write(&settings, r#"{"language":"pt-BR"}"#).unwrap();
         assert_eq!(saved_language(dir.path()), Some(Lang::PtBr));
