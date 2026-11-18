@@ -61,7 +61,7 @@ pub static TEXT: Text = Text {
         badge_resume: "resume",
         prefix_title: "PREFIX",
         opening_title: "OPENING",
-        prefix_notice: "Esc cancels · Ctrl+B sends the prefix to SSH",
+        prefix_notice: "Esc cancels the prefix",
         idle_notice: "State is saved automatically · Ctrl+B inside SSH opens the local commands",
         compact_title: "COMPACT WORKSPACE",
         no_hosts: "no hosts",

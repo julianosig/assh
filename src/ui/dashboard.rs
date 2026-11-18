@@ -993,6 +993,10 @@ mod tests {
                 }
                 if app.prefix {
                     assert!(text.contains(t.prefix_title));
+                    // The dashboard drops a second prefix key, so the notice
+                    // must not say that it is sent on.
+                    assert!(text.contains(t.prefix_notice));
+                    assert!(!text.contains("Ctrl+B"), "{name}: {text}");
                 }
                 if width >= 60 {
                     assert!(
