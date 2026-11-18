@@ -173,20 +173,33 @@ pub fn saved_language(dir: &Path) -> Option<Lang> {
 
 /// Replaces `path` with `value` as JSON, atomically: readers see the old
 /// file or the new one, never a partial write.
-///
-/// The temporary file is created exclusively, with a name that is unique to
-/// this write and private permissions, so a file or symbolic link that
-/// someone else placed in the directory is never opened or followed.
 fn write_json(path: &Path, value: &(impl Serialize + ?Sized)) -> Result<()> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let bytes = serde_json::to_vec_pretty(value)?;
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(
-        ".{}.{}.tmp",
-        std::process::id(),
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    ));
-    let temp = path.with_file_name(name);
+    write_atomic(path, &bytes, || {
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(
+            ".{}.{}.tmp",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        path.with_file_name(name)
+    })?;
+    Ok(())
+}
+
+/// Writes `bytes` to a temporary file named by `temp_name` and renames it
+/// over `path`.
+///
+/// The temporary file is created exclusively with private permissions, so a
+/// file or symbolic link that someone else placed in the directory is never
+/// opened, followed or removed: on a name collision the next name is tried,
+/// and only a file this call created is cleaned up after a failure.
+fn write_atomic(
+    path: &Path,
+    bytes: &[u8],
+    mut temp_name: impl FnMut() -> PathBuf,
+) -> std::io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -194,15 +207,25 @@ fn write_json(path: &Path, value: &(impl Serialize + ?Sized)) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let written = options.open(&temp).and_then(|mut file| {
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        fs::rename(&temp, path)
-    });
+    let mut attempts = 0;
+    let (temp, mut file) = loop {
+        let temp = temp_name();
+        match options.open(&temp) {
+            Ok(file) => break (temp, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && attempts < 16 => {
+                attempts += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(&temp, path));
     if written.is_err() {
         let _ = fs::remove_file(&temp);
     }
-    Ok(written?)
+    written
 }
 
 #[cfg(test)]
@@ -288,6 +311,23 @@ mod tests {
         assert_eq!(saved_language(dir.path()), Some(Lang::PtBr));
         // A directory that cannot be written reports the error to the caller.
         assert!(save_language(&missing, Lang::En).is_err());
+    }
+    #[test]
+    fn a_colliding_temporary_name_is_skipped_and_never_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("data.json");
+        let taken = dir.path().join("taken.tmp");
+        fs::write(&taken, "someone else's").unwrap();
+        let mut names = vec![dir.path().join("fresh.tmp"), taken.clone()];
+        write_atomic(&target, b"new", || names.pop().unwrap()).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+        assert_eq!(fs::read_to_string(&taken).unwrap(), "someone else's");
+        assert!(!dir.path().join("fresh.tmp").exists());
+        // When every name is taken the write fails and still removes nothing.
+        let error = write_atomic(&target, b"newer", || taken.clone()).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&taken).unwrap(), "someone else's");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
     }
     #[test]
     fn no_remote_shell_injection() {
