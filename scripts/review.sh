@@ -11,7 +11,7 @@
 # Prints the review and exits 0. Exits 1 when no review was produced: treat
 # that as "not reviewed", never as approval.
 #
-# Environment: ASSH_REVIEW_MODEL (default gpt-6.1-sol),
+# Environment: ASSH_REVIEW_MODEL (default gpt-6.2-sol),
 #              ASSH_REVIEW_EFFORT (default high).
 set -eu
 
@@ -100,7 +100,7 @@ trap 'rm -f "$out" "$log"' EXIT
 status=0
 printf '%s\n\n%s\n' "$rules" "$task" |
     ASSH_REVIEW=1 codex exec \
-        -m "${ASSH_REVIEW_MODEL:-gpt-6.1-sol}" \
+        -m "${ASSH_REVIEW_MODEL:-gpt-6.2-sol}" \
         -c "model_reasoning_effort=${ASSH_REVIEW_EFFORT:-high}" \
         -s read-only --ephemeral --color never \
         -o "$out" - >"$log" 2>&1 || status=$?

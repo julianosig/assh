@@ -38,7 +38,7 @@ and rely on the macOS jobs in CI.
 6. **Report** what changed, the verification output, both verdicts and anything
    left unresolved.
 
-The reviewer is the Codex CLI running `gpt-6.1-sol` read-only; allow it ten
+The reviewer is the Codex CLI running `gpt-6.2-sol` read-only; allow it ten
 minutes. Fix every `blocker` and `major` finding, or tell the user why you
 disagree. Re-review after fixes, at most twice; then hand the remaining
 disagreement to the user instead of looping. If the script exits non-zero, no
