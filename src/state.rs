@@ -275,7 +275,17 @@ mod tests {
             .unwrap();
         assert_eq!(store.load().unwrap()[0].name, "assh-1");
         drop(store);
-        assert!(Store::open(dir.path()).is_ok());
+        // The lock goes away with the last descriptor. A process another
+        // test is spawning holds a copy from fork until exec, so the release
+        // can lag by a moment when tests share one process.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while Store::open(dir.path()).is_err() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the lock was not released"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
     #[test]
     fn saving_never_follows_a_planted_link_and_leaves_no_temporary_file() {
