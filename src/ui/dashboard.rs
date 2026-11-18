@@ -864,6 +864,65 @@ mod tests {
     }
 
     #[test]
+    fn summary_shows_a_whole_description_or_a_single_word() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut listening = ManagedTunnel::mirror(SavedTunnel {
+            host: "dev".into(),
+            remote_port: 5432,
+            local_port: Some(5432),
+            enabled: true,
+        });
+        listening.state = TunnelState::Listening(5432);
+        let mut app = App {
+            config: Config::default(),
+            hosts: vec!["dev".into()],
+            tunnels: vec![listening],
+            sessions: vec![],
+            store: Store::open(dir.path()).unwrap(),
+            selected_host: 0,
+            selected_tunnel: 0,
+            active: None,
+            prefix: false,
+            direct_requested: false,
+            message: String::new(),
+            text: Lang::En.text(),
+            unsaved_language: None,
+            port_prompt: None,
+        };
+        for lang in Lang::ALL {
+            app.text = lang.text();
+            let t = &app.text.ui;
+            let tunnels = (t.listening_of_enabled)(1);
+            // What each box shows in its full and in its one-word form.
+            let boxes = [
+                (
+                    format!("1  {}", t.in_ssh_config),
+                    format!("1 {}", app.text.keys.hosts),
+                ),
+                (format!("1  {tunnels}"), format!("1 {}", t.listening)),
+                (format!("0  {}", t.saved), format!("0 {}", t.saved)),
+            ];
+            let mut saw_full = false;
+            let mut saw_brief = false;
+            for width in 60..=160 {
+                // The summary is the second row of the second box.
+                let row = &screen(&mut app, width, 24)[4];
+                // English at 80 columns used to end in "/ 1 enable": neither
+                // the whole description nor the one-word form.
+                for (full, brief) in &boxes {
+                    assert!(
+                        row.contains(full) || row.contains(brief),
+                        "{lang:?} at {width}: neither {full:?} nor {brief:?} in {row:?}"
+                    );
+                }
+                saw_full |= row.contains(&boxes[1].0);
+                saw_brief |= !row.contains(&boxes[1].0);
+            }
+            assert!(saw_full && saw_brief, "{lang:?}: both forms must occur");
+        }
+    }
+
+    #[test]
     fn switching_language_redraws_states_and_replaces_the_notice() {
         let dir = tempfile::tempdir().unwrap();
         let mut paused = ManagedTunnel::mirror(SavedTunnel {
