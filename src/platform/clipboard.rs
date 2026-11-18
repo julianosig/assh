@@ -1,4 +1,5 @@
 //! Native macOS clipboard; tests use a private NSPasteboard, never the user's clipboard.
+use crate::i18n;
 use anyhow::{Context, Result, bail};
 use clipboard_rs::common::{RustImage, RustImageData};
 use objc2::{
@@ -52,7 +53,7 @@ impl Clipboard {
             // SAFETY: `classes` contains only class objects, as the method
             // requires, and no reading options are passed.
             let objects = unsafe { self.board.readObjectsForClasses_options(&classes, None) };
-            let objects = objects.context("Clipboard sem arquivos")?;
+            let objects = objects.context(i18n::t().os.clipboard_no_files)?;
             let files = objects
                 .iter()
                 .filter_map(|item| item.downcast::<NSURL>().ok())
@@ -61,7 +62,7 @@ impl Clipboard {
                 .map(|path| path.to_string().nfc().collect::<String>())
                 .collect::<Vec<_>>();
             if files.is_empty() {
-                bail!("Clipboard sem arquivos");
+                bail!(i18n::t().os.clipboard_no_files);
             }
             Ok(files)
         })
@@ -74,32 +75,33 @@ impl Clipboard {
             }
             use objc2::AllocAnyThread;
             let image = NSImage::initWithPasteboard(NSImage::alloc(), &self.board)
-                .context("Clipboard sem imagem")?;
+                .context(i18n::t().os.clipboard_no_image)?;
             let data = image
                 .TIFFRepresentation()
-                .context("Clipboard sem dados de imagem")?;
-            RustImageData::from_bytes(&data.to_vec()).map_err(|e| anyhow::anyhow!("Imagem: {e}"))
+                .context(i18n::t().os.clipboard_no_image_data)?;
+            RustImageData::from_bytes(&data.to_vec())
+                .map_err(|e| anyhow::anyhow!((i18n::t().os.image_error)(&e.to_string())))
         })
     }
     pub fn text(&self) -> Result<String> {
         self.board
             .stringForType(string_type())
             .map(|text| text.to_string())
-            .context("Clipboard sem texto")
+            .context(i18n::t().os.clipboard_no_text)
     }
     pub fn set_download(&self, path: &Path) -> Result<()> {
         autoreleasepool(|_| {
             let item = NSPasteboardItem::new();
             let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
-            let url = url.absoluteString().context("URL inválida")?;
+            let url = url.absoluteString().context(i18n::t().os.url_invalid)?;
             if !item.setString_forType(&url, file_url_type()) {
-                bail!("Clipboard rejeitou URL do arquivo");
+                bail!(i18n::t().os.clipboard_rejected_url);
             }
             if let Ok(image) = RustImageData::from_path(&path.to_string_lossy()) {
                 let png = image.to_png().map_err(|e| anyhow::anyhow!("PNG: {e}"))?;
                 let data = NSData::with_bytes(png.get_bytes());
                 if !item.setData_forType(&data, png_type()) {
-                    bail!("Clipboard rejeitou imagem");
+                    bail!(i18n::t().os.clipboard_rejected_image);
                 }
             }
             self.write_item(item)
@@ -110,7 +112,7 @@ impl Clipboard {
         if !self.board.writeObjects(&NSArray::from_retained_slice(&[
             ProtocolObject::from_retained(item),
         ])) {
-            bail!("Clipboard rejeitou conteúdo");
+            bail!(i18n::t().os.clipboard_rejected_content);
         }
         Ok(())
     }
@@ -118,7 +120,7 @@ impl Clipboard {
     pub fn set_image(&self, bytes: &[u8]) -> Result<()> {
         let item = NSPasteboardItem::new();
         if !item.setData_forType(&NSData::with_bytes(bytes), png_type()) {
-            bail!("Clipboard rejeitou PNG");
+            bail!(i18n::t().os.clipboard_rejected_png);
         }
         self.write_item(item)
     }

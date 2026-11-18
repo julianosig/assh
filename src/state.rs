@@ -1,4 +1,5 @@
 use crate::config::valid_host;
+use crate::i18n;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -23,7 +24,7 @@ impl SavedTunnel {
                 p != self.remote_port && Some(p) != self.remote_port.checked_add(1)
             })
         {
-            bail!("Espelhamento de porta inválido");
+            bail!(i18n::t().msg.mirror_invalid);
         }
         Ok(())
     }
@@ -44,11 +45,11 @@ impl SavedSession {
     }
     pub fn set_title(&mut self, title: &str) -> Result<()> {
         if title.chars().any(char::is_control) {
-            bail!("Nome não pode conter caracteres de controle");
+            bail!(i18n::t().msg.name_control_chars);
         }
         let title = title.trim();
         if title.is_empty() || title.chars().count() > 80 || title.chars().any(char::is_control) {
-            bail!("Nome deve ter 1 a 80 caracteres, sem controles");
+            bail!(i18n::t().msg.name_length);
         }
         self.title = Some(title.to_string());
         Ok(())
@@ -61,7 +62,7 @@ impl SavedSession {
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
         {
-            bail!("Sessão salva inválida");
+            bail!(i18n::t().msg.saved_session_invalid);
         }
         if let Some(title) = &self.title {
             let mut check = self.clone();
@@ -89,8 +90,7 @@ impl Store {
             .read(true)
             .write(true)
             .open(dir.join("instance.lock"))?;
-        lock.try_lock()
-            .context("Já existe um assh usando este diretório de estado")?;
+        lock.try_lock().context(i18n::t().msg.state_dir_in_use)?;
         Ok(Self {
             path: dir.join("sessions.json"),
             _lock: lock,
@@ -101,7 +101,7 @@ impl Store {
             return Ok(vec![]);
         }
         let sessions: Vec<SavedSession> = serde_json::from_slice(&fs::read(&self.path)?)
-            .context("Histórico inválido; o arquivo foi preservado")?;
+            .context(i18n::t().msg.history_invalid)?;
         for session in &sessions {
             session.validate()?;
         }
@@ -116,12 +116,12 @@ impl Store {
             return Ok(vec![]);
         }
         let tunnels: Vec<SavedTunnel> = serde_json::from_slice(&fs::read(path)?)
-            .context("Histórico de túneis inválido; arquivo preservado")?;
+            .context(i18n::t().msg.tunnel_history_invalid)?;
         let mut keys = std::collections::HashSet::new();
         for tunnel in &tunnels {
             tunnel.validate()?;
             if !keys.insert((&tunnel.host, tunnel.remote_port)) {
-                bail!("Túnel duplicado no histórico");
+                bail!(i18n::t().msg.tunnel_duplicate);
             }
         }
         Ok(tunnels)

@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::terminal::async_io::{Task, TerminalFd, changed};
 use crate::terminal::parser::new_parser;
 use crate::terminal::status::SessionStatus;
@@ -142,7 +143,7 @@ impl Session {
             Err(oneshot::error::TryRecvError::Empty) => Ok(false),
             Err(oneshot::error::TryRecvError::Closed) => {
                 self.preparation = None;
-                anyhow::bail!("Verificação remota interrompida");
+                anyhow::bail!(i18n::t().msg.remote_check_interrupted);
             }
         }
     }
@@ -285,7 +286,7 @@ impl Session {
             process
                 .input
                 .send(bytes.to_vec())
-                .map_err(|_| anyhow::anyhow!("Entrada SSH encerrada"))?;
+                .map_err(|_| anyhow::anyhow!(i18n::t().msg.ssh_input_closed))?;
         }
         Ok(())
     }

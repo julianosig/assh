@@ -1,3 +1,4 @@
+use crate::i18n;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -80,7 +81,7 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let mut config = if path.exists() {
             toml::from_str::<Self>(&fs::read_to_string(path)?)
-                .with_context(|| format!("Configuração inválida: {}", path.display()))?
+                .with_context(|| (i18n::t().msg.config_invalid)(&path.display().to_string()))?
         } else {
             Self::default()
         };
@@ -92,17 +93,16 @@ impl Config {
                 .join(&config.ssh_config);
         }
         if config.ssh_config != Self::default().ssh_config && !config.ssh_config.is_file() {
-            bail!(
-                "Arquivo SSH não encontrado: {}",
-                config.ssh_config.display()
-            );
+            bail!((i18n::t().msg.ssh_config_missing)(
+                &config.ssh_config.display().to_string()
+            ));
         }
         if config.keep_alive_seconds == 0
             || config.keep_alive_count == 0
             || config.connect_timeout_seconds == 0
             || config.reconnect_max_seconds == 0
         {
-            bail!("Keep-alive, timeout e limite de reconexão devem ser maiores que zero");
+            bail!(i18n::t().msg.timing_not_positive);
         }
         let mut names = HashSet::new();
         for tunnel in &config.tunnels {
@@ -112,7 +112,7 @@ impl Config {
                 || tunnel.forward.is_empty()
                 || tunnel.forward.chars().any(char::is_whitespace)
             {
-                bail!("Túnel inválido ou nome duplicado: {}", tunnel.name);
+                bail!((i18n::t().msg.tunnel_invalid)(&tunnel.name));
             }
         }
         Ok(config)
@@ -143,13 +143,13 @@ fn discover(
     visited: &mut HashSet<PathBuf>,
     hosts: &mut HashSet<String>,
 ) -> Result<()> {
-    let canonical =
-        fs::canonicalize(path).with_context(|| format!("Include SSH: {}", path.display()))?;
+    let canonical = fs::canonicalize(path)
+        .with_context(|| (i18n::t().msg.ssh_include)(&path.display().to_string()))?;
     if !visited.insert(canonical.clone()) {
         return Ok(());
     }
     if visited.len() > 256 {
-        bail!("Mais de 256 arquivos Include SSH");
+        bail!(i18n::t().msg.too_many_includes);
     }
     for line in fs::read_to_string(&canonical)?.lines() {
         // shell_words handles quotes and comments; '=' is legal between keyword and value.
@@ -165,7 +165,7 @@ fn discover(
             continue;
         }
         let words = shell_words::split(values)
-            .with_context(|| format!("Linha SSH inválida em {}", path.display()))?;
+            .with_context(|| (i18n::t().msg.ssh_line_invalid)(&path.display().to_string()))?;
         if key.eq_ignore_ascii_case("host") {
             for host in words {
                 if valid_host(&host) && !host.contains(['*', '?', '!', '[', ']']) {

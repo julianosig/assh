@@ -1,4 +1,5 @@
 //! First-connection installation from trusted binaries bundled with the client.
+use crate::i18n;
 use crate::{
     config::Config,
     remote::ssh::{remote_command, shell_path, ssh_command},
@@ -32,6 +33,13 @@ pub fn invalidate(config: &Config, host: &str) {
     }
 }
 
+/// Whether a failed `agent list` only means that no daemon is running yet.
+/// A stopped daemon has no inventory, which says nothing about saved shells;
+/// any other failure must not be mistaken for it.
+fn agent_stopped(code: Option<i32>, stderr: &str) -> bool {
+    code == Some(1) && stderr.contains(crate::agent::UNAVAILABLE)
+}
+
 /// Shared, cancellable preparation. Each host is probed once per client run.
 pub async fn prepare(
     config: &Config,
@@ -54,15 +62,11 @@ pub async fn prepare(
         if !output.status.success() {
             // A stopped daemon has no inventory yet. Attach can start it;
             // absence is not evidence that a particular saved shell ended.
-            if output.status.code() == Some(1)
-                && String::from_utf8_lossy(&output.stderr).contains("Agente indisponível")
-            {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if agent_stopped(output.status.code(), &stderr) {
                 return Ok(HashSet::new());
             }
-            bail!(
-                "Consulta das sessões remotas falhou: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
+            bail!((i18n::t().msg.sessions_query_failed)(stderr.trim()));
         }
         #[derive(serde::Deserialize)]
         struct Remote {
@@ -70,7 +74,7 @@ pub async fn prepare(
             ended: bool,
         }
         let sessions: Vec<Remote> =
-            serde_json::from_slice(&output.stdout).context("Resposta inválida do agente remoto")?;
+            serde_json::from_slice(&output.stdout).context(i18n::t().msg.agent_response_invalid)?;
         state.ended = Some(
             sessions
                 .into_iter()
@@ -106,8 +110,8 @@ async fn run_ssh(mut command: Command, payload: Option<Payload>) -> Result<Outpu
         .kill_on_drop(true)
         .spawn()?;
     let mut group = ProcessGroup(child.id());
-    let mut stdout = child.stdout.take().context("SSH sem stdout")?;
-    let mut stderr = child.stderr.take().context("SSH sem stderr")?;
+    let mut stdout = child.stdout.take().context(i18n::t().msg.ssh_no_stdout)?;
+    let mut stderr = child.stderr.take().context(i18n::t().msg.ssh_no_stderr)?;
     let input = child.stdin.take();
     let mut out = Vec::new();
     let mut err = Vec::new();
@@ -162,10 +166,9 @@ async fn ensure_remote(config: &Config, host: &str) -> Result<()> {
     );
     let output = run_ssh(ssh_command(config, host, &probe)?, None).await?;
     if !output.status.success() {
-        bail!(
-            "Verificação remota falhou: {}",
+        bail!((i18n::t().msg.remote_check_failed)(
             String::from_utf8_lossy(&output.stderr).trim()
-        );
+        ));
     }
     let reply = String::from_utf8(output.stdout)?;
     let lines: Vec<_> = reply.lines().collect();
@@ -173,14 +176,10 @@ async fn ensure_remote(config: &Config, host: &str) -> Result<()> {
         return Ok(());
     }
     if lines.first() != Some(&"ASSH_MISSING") {
-        bail!(
-            "Binário remoto existente não corresponde à versão deste cliente; use deploy explicitamente para atualizar"
-        );
+        bail!(i18n::t().msg.remote_version_mismatch);
     }
-    let os = *lines.get(1).context("Servidor não informou seu sistema")?;
-    let arch = *lines
-        .get(2)
-        .context("Servidor não informou sua arquitetura")?;
+    let os = *lines.get(1).context(i18n::t().msg.server_no_os)?;
+    let arch = *lines.get(2).context(i18n::t().msg.server_no_arch)?;
     let payload = payload(os, arch)?;
     install(config, host, payload).await?;
     Ok(())
@@ -215,12 +214,12 @@ fn payload(os: &str, arch: &str) -> Result<Payload> {
     let label = match (os, target_arch) {
         ("Linux", "x86_64") => "assh-linux-x86_64",
         _ => {
-            bail!("Sem agente incluído para {os}/{arch}; forneça um binário compatível via deploy")
+            bail!((i18n::t().msg.no_bundled_agent)(os, arch))
         }
     };
     let path = std::env::current_exe()?
         .parent()
-        .context("Diretório do executável indisponível")?
+        .context(i18n::t().msg.exe_dir_unavailable)?
         .join(label);
     if path.is_file() {
         return Ok(Payload::File(path));
@@ -233,9 +232,7 @@ fn payload(os: &str, arch: &str) -> Result<Payload> {
             return Ok(Payload::File(development));
         }
     }
-    bail!(
-        "Cliente sem agente incluído para {os}/{arch}. Use o binário distribuído ou coloque {label} ao lado do executável"
-    )
+    bail!((i18n::t().msg.client_without_agent)(os, arch, label))
 }
 
 async fn install(config: &Config, host: &str, payload: Payload) -> Result<()> {
@@ -246,14 +243,13 @@ async fn install(config: &Config, host: &str, payload: Payload) -> Result<()> {
     );
     let output = run_ssh(ssh_command(config, host, &remote)?, Some(payload)).await?;
     if !output.status.success() {
-        bail!(
-            "Instalação automática falhou: {}",
+        bail!((i18n::t().msg.auto_install_failed)(
             String::from_utf8_lossy(&output.stderr).trim()
-        );
+        ));
     }
     if String::from_utf8_lossy(&output.stdout).trim() != concat!("assh ", env!("CARGO_PKG_VERSION"))
     {
-        bail!("Versão remota inesperada após instalação");
+        bail!(i18n::t().msg.remote_version_unexpected);
     }
     Ok(())
 }
@@ -261,6 +257,25 @@ async fn install(config: &Config, host: &str, payload: Payload) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_protocol_marker_means_a_stopped_agent() {
+        // What `assh agent list` prints when no daemon is running.
+        let stopped = "Error: Agente indisponível\n\nCaused by:\n    No such file or directory";
+        assert!(agent_stopped(Some(1), stopped));
+        // The same exit code with any other diagnostic is a real failure,
+        // whatever language the remote side speaks.
+        for other in [
+            "Error: The agent is already running",
+            "Error: Runtime precisa ser um diretório privado do usuário: /tmp/x",
+            "Error: The runtime must be a private directory of the user: /tmp/x",
+            "",
+        ] {
+            assert!(!agent_stopped(Some(1), other), "{other:?}");
+        }
+        assert!(!agent_stopped(Some(255), stopped));
+        assert!(!agent_stopped(None, stopped));
+    }
     #[test]
     fn unsupported_architecture_is_explicit() {
         assert!(payload("UnknownOS", "x86_64").is_err());

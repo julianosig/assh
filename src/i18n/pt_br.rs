@@ -1,4 +1,4 @@
-use super::catalog::{Keys, Status, Term, Text, Ui};
+use super::catalog::{Keys, Messages, OsMessages, Status, Term, Text, Ui};
 
 pub static TEXT: Text = Text {
     keys: Keys {
@@ -147,5 +147,81 @@ pub static TEXT: Text = Text {
         history: |lines| {
             format!("HISTÓRICO · {lines} linhas acima · Esc ao vivo · Ctrl+B,m selecionar")
         },
+    },
+    msg: Messages {
+        frame_too_large: "Frame excede 1 MiB",
+        session_name_invalid: "Nome de sessão inválido",
+        protocol_invalid: "Protocolo inválido",
+        name_invalid: "Nome inválido",
+        input_frame_invalid: "Frame de entrada inválido",
+        agent_running: "Agente já está rodando",
+        timing_not_positive: "Keep-alive, timeout e limite de reconexão devem ser maiores que zero",
+        too_many_includes: "Mais de 256 arquivos Include SSH",
+        mirror_invalid: "Espelhamento de porta inválido",
+        name_control_chars: "Nome não pode conter caracteres de controle",
+        name_length: "Nome deve ter 1 a 80 caracteres, sem controles",
+        saved_session_invalid: "Sessão salva inválida",
+        state_dir_in_use: "Já existe um assh usando este diretório de estado",
+        history_invalid: "Histórico inválido; o arquivo foi preservado",
+        tunnel_history_invalid: "Histórico de túneis inválido; arquivo preservado",
+        tunnel_duplicate: "Túnel duplicado no histórico",
+        agent_response_invalid: "Resposta inválida do agente remoto",
+        ssh_no_stdout: "SSH sem stdout",
+        ssh_no_stderr: "SSH sem stderr",
+        remote_version_mismatch: "Binário remoto existente não corresponde à versão deste cliente; use deploy explicitamente para atualizar",
+        server_no_os: "Servidor não informou seu sistema",
+        server_no_arch: "Servidor não informou sua arquitetura",
+        exe_dir_unavailable: "Diretório do executável indisponível",
+        remote_version_unexpected: "Versão remota inesperada após instalação",
+        host_invalid: "Host inválido",
+        deploy_failed: "Deploy falhou: confirme o SO/arquitetura do binário e as permissões do usuário",
+        home_unavailable: "HOME indisponível",
+        file_name_invalid: "Nome de arquivo inválido",
+        regular_files_only: "Somente arquivos regulares",
+        upload_response_invalid: "Resposta de upload inválida",
+        download_failed: "Download falhou",
+        remote_check_interrupted: "Verificação remota interrompida",
+        ssh_input_closed: "Entrada SSH encerrada",
+        deploy_done: "Binário instalado no usuário remoto, sem sudo.",
+        runtime_not_private: |a: &str| {
+            format!("Runtime precisa ser um diretório privado do usuário: {a}")
+        },
+        agent_not_started: |a: &str| format!("Agente não iniciou; consulte {a}"),
+        config_invalid: |a: &str| format!("Configuração inválida: {a}"),
+        ssh_config_missing: |a: &str| format!("Arquivo SSH não encontrado: {a}"),
+        tunnel_invalid: |a: &str| format!("Túnel inválido ou nome duplicado: {a}"),
+        ssh_include: |a: &str| format!("Include SSH: {a}"),
+        ssh_line_invalid: |a: &str| format!("Linha SSH inválida em {a}"),
+        sessions_query_failed: |a: &str| format!("Consulta das sessões remotas falhou: {a}"),
+        remote_check_failed: |a: &str| format!("Verificação remota falhou: {a}"),
+        no_bundled_agent: |a: &str, b: &str| {
+            format!("Sem agente incluído para {a}/{b}; forneça um binário compatível via deploy")
+        },
+        client_without_agent: |a: &str, b: &str, c: &str| {
+            format!(
+                "Cliente sem agente incluído para {a}/{b}. Use o binário distribuído ou coloque {c} ao lado do executável"
+            )
+        },
+        auto_install_failed: |a: &str| format!("Instalação automática falhou: {a}"),
+        select_regular_file: |a: &str| format!("Selecione um arquivo regular: {a}"),
+        upload_failed: |a: &str| format!("Upload falhou: {a}"),
+    },
+    os: OsMessages {
+        clipboard_no_files: "Clipboard sem arquivos",
+        clipboard_no_image: "Clipboard sem imagem",
+        clipboard_no_image_data: "Clipboard sem dados de imagem",
+        clipboard_no_text: "Clipboard sem texto",
+        url_invalid: "URL inválida",
+        clipboard_rejected_url: "Clipboard rejeitou URL do arquivo",
+        clipboard_rejected_image: "Clipboard rejeitou imagem",
+        clipboard_rejected_content: "Clipboard rejeitou conteúdo",
+        clipboard_rejected_png: "Clipboard rejeitou PNG",
+        upload_chown: "chown do upload",
+        upload_acl: "ACL do upload",
+        share_linux_only: "Compartilhamento de upload disponível apenas no Linux",
+        path_invalid: "Caminho inválido",
+        clipboard_macos_only: "Clipboard nativo disponível no cliente macOS; use upload/download para arquivos",
+        not_ssh_owner: |a: &str| format!("{a} não pertence ao usuário do SSH"),
+        image_error: |a: &str| format!("Imagem: {a}"),
     },
 };

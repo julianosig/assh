@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::{
     config::Config,
     remote::ssh::{remote_command, shell_path, ssh_command},
@@ -19,14 +20,14 @@ pub fn deploy(config: &Config, host: &str, binary: &Path) -> Result<()> {
         .stdin(fs::File::open(binary)?)
         .status()?;
     if !status.success() {
-        bail!("Deploy falhou: confirme o SO/arquitetura do binário e as permissões do usuário");
+        bail!(i18n::t().msg.deploy_failed);
     }
-    println!("Binário instalado no usuário remoto, sem sudo.");
+    println!("{}", i18n::t().msg.deploy_done);
     Ok(())
 }
 fn uploads() -> Result<PathBuf> {
     let dir = dirs::home_dir()
-        .context("HOME indisponível")?
+        .context(i18n::t().msg.home_unavailable)?
         .join(".local/share/assh/uploads");
     fs::create_dir_all(&dir)?;
     Ok(dir)
@@ -34,11 +35,11 @@ fn uploads() -> Result<PathBuf> {
 pub fn receive(name: &str) -> Result<()> {
     let filename = Path::new(name)
         .file_name()
-        .context("Nome de arquivo inválido")?
+        .context(i18n::t().msg.file_name_invalid)?
         .to_string_lossy();
     if filename.is_empty() || filename == "." || filename == ".." || filename.contains(['\n', '\r'])
     {
-        bail!("Nome inválido");
+        bail!(i18n::t().msg.name_invalid);
     }
     let id = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let name = format!("{id}-{}", std::process::id());
@@ -89,34 +90,43 @@ pub fn send(path: &Path) -> Result<()> {
     let path = crate::config::expand_home(path);
     let mut file = fs::File::open(path)?;
     if !file.metadata()?.is_file() {
-        bail!("Somente arquivos regulares");
+        bail!(i18n::t().msg.regular_files_only);
     }
     std::io::copy(&mut file, &mut std::io::stdout().lock())?;
     Ok(())
 }
 pub async fn upload(config: &Config, host: &str, path: &Path) -> Result<String> {
     if !path.is_file() {
-        bail!("Selecione um arquivo regular: {}", path.display());
+        bail!((i18n::t().msg.select_regular_file)(
+            &path.display().to_string()
+        ));
     }
     crate::remote::bootstrap::ensure(config, host).await?;
-    let filename = path.file_name().context("Nome inválido")?.to_string_lossy();
+    let filename = path
+        .file_name()
+        .context(i18n::t().msg.name_invalid)?
+        .to_string_lossy();
     let command = remote_command(config, &["file", "put", &filename]);
     let output =
         crate::remote::bootstrap::output(config, host, &command, Some(path.to_owned())).await?;
     if !output.status.success() {
-        bail!("Upload falhou: {}", String::from_utf8_lossy(&output.stderr));
+        bail!((i18n::t().msg.upload_failed)(&String::from_utf8_lossy(
+            &output.stderr
+        )));
     }
     let remote = String::from_utf8(output.stdout)?.trim_end().to_string();
     if !remote.starts_with('/') || remote.contains(['\n', '\r']) {
-        bail!("Resposta de upload inválida");
+        bail!(i18n::t().msg.upload_response_invalid);
     }
     Ok(remote)
 }
 pub async fn download(config: &Config, host: &str, path: &str) -> Result<PathBuf> {
     crate::remote::bootstrap::ensure(config, host).await?;
-    let name = Path::new(path).file_name().context("Nome inválido")?;
+    let name = Path::new(path)
+        .file_name()
+        .context(i18n::t().msg.name_invalid)?;
     let dir = dirs::home_dir()
-        .context("HOME indisponível")?
+        .context(i18n::t().msg.home_unavailable)?
         .join("Downloads/assh")
         .join(
             SystemTime::now()
@@ -139,7 +149,7 @@ pub async fn download(config: &Config, host: &str, path: &str) -> Result<PathBuf
         .await?;
     if !status.success() {
         let _ = fs::remove_file(&destination);
-        bail!("Download falhou");
+        bail!(i18n::t().msg.download_failed);
     }
     Ok(destination)
 }
@@ -205,8 +215,8 @@ async fn paste_content(config: &Config, host: &str, content: ClipboardContent) -
                 fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
                 let temp = dir.join("clipboard.png");
                 image
-                    .save_to_path(temp.to_str().context("Caminho inválido")?)
-                    .map_err(|e| anyhow::anyhow!("Imagem: {e}"))?;
+                    .save_to_path(temp.to_str().context(i18n::t().os.path_invalid)?)
+                    .map_err(|e| anyhow::anyhow!((i18n::t().os.image_error)(&e.to_string())))?;
                 Ok((dir, temp))
             })
             .await??;
@@ -226,7 +236,7 @@ async fn paste_content(config: &Config, host: &str, content: ClipboardContent) -
 }
 #[cfg(not(target_os = "macos"))]
 pub async fn clipboard_paste(_config: &Config, _host: &str) -> Result<String> {
-    bail!("Clipboard nativo disponível no cliente macOS; use upload/download para arquivos")
+    bail!(i18n::t().os.clipboard_macos_only)
 }
 
 #[cfg(target_os = "macos")]

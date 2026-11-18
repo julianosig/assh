@@ -1,4 +1,5 @@
 use crate::config::{Config, valid_host};
+use crate::i18n;
 use anyhow::{Result, bail};
 use std::process::Command;
 
@@ -49,7 +50,7 @@ pub fn remote_command(config: &Config, args: &[&str]) -> String {
 }
 pub fn ssh_command(config: &Config, host: &str, remote: &str) -> Result<Command> {
     if !valid_host(host) {
-        bail!("Host inválido");
+        bail!(i18n::t().msg.host_invalid);
     }
     let mut command = Command::new("ssh");
     command.args(common_args(config)).args([

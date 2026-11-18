@@ -183,7 +183,9 @@ mod imp {
         }
         let meta = fs::symlink_metadata(&base)?;
         if !meta.file_type().is_dir() || meta.uid() != owner {
-            bail!("{} não pertence ao usuário do SSH", base.display());
+            bail!((crate::i18n::t().os.not_ssh_owner)(
+                &base.display().to_string()
+            ));
         }
         fs::set_permissions(&base, fs::Permissions::from_mode(0o711))?;
         Ok(base)
@@ -193,7 +195,7 @@ mod imp {
     pub fn grant(file: &fs::File, recipient: Recipient, dir: bool) -> Result<()> {
         if crate::platform::effective_uid() == 0 {
             return fchown(file, Some(recipient.uid), Some(recipient.gid))
-                .context("chown do upload");
+                .context(crate::i18n::t().os.upload_chown);
         }
         let (owner, granted) = if dir { (7, 5) } else { (6, 4) };
         let value = acl_xattr(recipient.uid, owner, granted);
@@ -209,7 +211,7 @@ mod imp {
             )
         };
         if result != 0 {
-            return Err(std::io::Error::last_os_error()).context("ACL do upload");
+            return Err(std::io::Error::last_os_error()).context(crate::i18n::t().os.upload_acl);
         }
         Ok(())
     }
@@ -225,10 +227,10 @@ mod imp {
         None
     }
     pub fn base() -> Result<PathBuf> {
-        bail!("Compartilhamento de upload disponível apenas no Linux")
+        bail!(crate::i18n::t().os.share_linux_only)
     }
     pub fn grant(_file: &std::fs::File, _recipient: Recipient, _dir: bool) -> Result<()> {
-        bail!("Compartilhamento de upload disponível apenas no Linux")
+        bail!(crate::i18n::t().os.share_linux_only)
     }
 }
 

@@ -1,4 +1,5 @@
 //! Per-user, detached PTY owner. SSH bridges attach to its private Unix socket.
+use crate::i18n;
 use anyhow::{Context, Result, bail};
 use portable_pty::{CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,12 @@ pub fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// What `agent list` and `agent kill` print on stderr, with exit code 1, when
+/// no daemon is running. Clients match this exact text to tell a stopped
+/// daemon from a failure, so it is part of the protocol with installed
+/// agents: never translate or reword it.
+pub const UNAVAILABLE: &str = "Agente indisponível";
+
 pub fn runtime(path: Option<PathBuf>) -> Result<PathBuf> {
     let path = path.unwrap_or_else(|| {
         std::env::temp_dir().join(format!("assh-{}", crate::platform::effective_uid()))
@@ -53,17 +60,16 @@ pub fn runtime(path: Option<PathBuf>) -> Result<PathBuf> {
         || metadata.uid() != crate::platform::effective_uid()
         || metadata.mode() & 0o077 != 0
     {
-        bail!(
-            "Runtime precisa ser um diretório privado do usuário: {}",
-            path.display()
-        );
+        bail!((i18n::t().msg.runtime_not_private)(
+            &path.display().to_string()
+        ));
     }
     Ok(path)
 }
 
 pub fn write_frame(writer: &mut impl Write, tag: u8, data: &[u8]) -> Result<()> {
     if data.len() > LIMIT {
-        bail!("Frame excede 1 MiB");
+        bail!(i18n::t().msg.frame_too_large);
     }
     writer.write_all(&[tag])?;
     writer.write_all(&(data.len() as u32).to_be_bytes())?;
@@ -76,7 +82,7 @@ pub fn read_frame(reader: &mut impl Read) -> Result<(u8, Vec<u8>)> {
     reader.read_exact(&mut header)?;
     let len = u32::from_be_bytes(header[1..].try_into()?) as usize;
     if len > LIMIT {
-        bail!("Frame excede 1 MiB");
+        bail!(i18n::t().msg.frame_too_large);
     }
     let mut bytes = vec![0; len];
     reader.read_exact(&mut bytes)?;
@@ -106,7 +112,7 @@ type Sessions = Arc<Mutex<HashMap<String, Arc<Mutex<RemoteSession>>>>>;
 
 fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
     if !valid_name(&spec.name) {
-        bail!("Nome de sessão inválido");
+        bail!(i18n::t().msg.session_name_invalid);
     }
     let rows = spec.rows.clamp(1, 500);
     let cols = spec.cols.clamp(1, 1000);
@@ -202,11 +208,11 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
         return Ok(());
     }
     if tag != b'a' {
-        bail!("Protocolo inválido");
+        bail!(i18n::t().msg.protocol_invalid);
     }
     let spec: Attach = serde_json::from_slice(&bytes)?;
     if !valid_name(&spec.name) {
-        bail!("Nome inválido");
+        bail!(i18n::t().msg.name_invalid);
     }
     let session = {
         let mut sessions = sessions.lock().unwrap();
@@ -291,7 +297,7 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
                     .screen_mut()
                     .set_size(rows.try_into()?, cols.try_into()?);
             }
-            _ => bail!("Frame de entrada inválido"),
+            _ => bail!(i18n::t().msg.input_frame_invalid),
         }
     }
     Ok(())
@@ -305,7 +311,7 @@ pub fn serve(dir: &Path) -> Result<()> {
         .write(true)
         .mode(0o600)
         .open(dir.join("agent.lock"))?;
-    lock.try_lock().context("Agente já está rodando")?;
+    lock.try_lock().context(i18n::t().msg.agent_running)?;
     fs::write(dir.join("agent.pid"), std::process::id().to_string())?;
     let path = dir.join("agent.sock");
     if path.exists() {
@@ -365,14 +371,13 @@ fn connect(dir: &Path) -> Result<UnixStream> {
         }
         thread::sleep(Duration::from_millis(30));
     }
-    bail!(
-        "Agente não iniciou; consulte {}",
-        dir.join("agent.log").display()
-    )
+    bail!((i18n::t().msg.agent_not_started)(
+        &dir.join("agent.log").display().to_string()
+    ))
 }
 
 pub fn query(dir: &Path, tag: u8, name: &str) -> Result<()> {
-    let mut socket = UnixStream::connect(dir.join("agent.sock")).context("Agente indisponível")?;
+    let mut socket = UnixStream::connect(dir.join("agent.sock")).context(UNAVAILABLE)?;
     write_frame(&mut socket, tag, name.as_bytes())?;
     std::io::copy(&mut socket, &mut std::io::stdout())?;
     Ok(())

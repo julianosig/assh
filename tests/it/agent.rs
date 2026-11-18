@@ -107,3 +107,24 @@ fn detach_preserves_shell_and_original_protocol_bytes() {
     assert_eq!(query(&runtime).as_array().unwrap().len(), 0);
     assert!(fs::metadata(runtime.join("agent.pid")).is_ok());
 }
+
+/// Clients tell a stopped daemon from a failure by this exact output, so it
+/// must not change with the language.
+#[test]
+fn stopped_daemon_is_reported_identically_in_every_language() {
+    for lang in ["en", "pt-BR"] {
+        let dir = tempfile::tempdir().unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_assh"))
+            .args(["agent", "--runtime"])
+            .arg(dir.path().join("runtime"))
+            .arg("list")
+            .env("ASSH_LANG", lang)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{lang}");
+        assert!(output.stdout.is_empty(), "{lang}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("Agente indisponível"), "{lang}: {stderr}");
+    }
+}

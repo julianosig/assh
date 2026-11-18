@@ -5,6 +5,8 @@ pub struct Text {
     pub ui: Ui,
     pub status: Status,
     pub term: Term,
+    pub msg: Messages,
+    pub os: OsMessages,
 }
 
 /// Labels of key hints, shared by the dashboard and terminal footers.
@@ -142,4 +144,81 @@ pub struct Term {
     pub download_prompt: &'static str,
     pub selection: &'static str,
     pub history: fn(usize) -> String,
+}
+
+/// Errors and one-line results printed by commands.
+pub struct Messages {
+    pub frame_too_large: &'static str,
+    pub session_name_invalid: &'static str,
+    pub protocol_invalid: &'static str,
+    pub name_invalid: &'static str,
+    pub input_frame_invalid: &'static str,
+    pub agent_running: &'static str,
+    pub timing_not_positive: &'static str,
+    pub too_many_includes: &'static str,
+    pub mirror_invalid: &'static str,
+    pub name_control_chars: &'static str,
+    pub name_length: &'static str,
+    pub saved_session_invalid: &'static str,
+    pub state_dir_in_use: &'static str,
+    pub history_invalid: &'static str,
+    pub tunnel_history_invalid: &'static str,
+    pub tunnel_duplicate: &'static str,
+    pub agent_response_invalid: &'static str,
+    pub ssh_no_stdout: &'static str,
+    pub ssh_no_stderr: &'static str,
+    pub remote_version_mismatch: &'static str,
+    pub server_no_os: &'static str,
+    pub server_no_arch: &'static str,
+    pub exe_dir_unavailable: &'static str,
+    pub remote_version_unexpected: &'static str,
+    pub host_invalid: &'static str,
+    pub deploy_failed: &'static str,
+    pub home_unavailable: &'static str,
+    pub file_name_invalid: &'static str,
+    pub regular_files_only: &'static str,
+    pub upload_response_invalid: &'static str,
+    pub download_failed: &'static str,
+    pub remote_check_interrupted: &'static str,
+    pub ssh_input_closed: &'static str,
+    pub deploy_done: &'static str,
+    pub runtime_not_private: fn(&str) -> String,
+    pub agent_not_started: fn(&str) -> String,
+    pub config_invalid: fn(&str) -> String,
+    pub ssh_config_missing: fn(&str) -> String,
+    pub tunnel_invalid: fn(&str) -> String,
+    pub ssh_include: fn(&str) -> String,
+    pub ssh_line_invalid: fn(&str) -> String,
+    pub sessions_query_failed: fn(&str) -> String,
+    pub remote_check_failed: fn(&str) -> String,
+    pub no_bundled_agent: fn(&str, &str) -> String,
+    pub client_without_agent: fn(&str, &str, &str) -> String,
+    pub auto_install_failed: fn(&str) -> String,
+    pub select_regular_file: fn(&str) -> String,
+    pub upload_failed: fn(&str) -> String,
+}
+
+/// Messages of code that only some targets compile: the macOS clipboard and
+/// the Linux upload sharing.
+#[allow(
+    dead_code,
+    reason = "every target reads a different subset of these messages"
+)]
+pub struct OsMessages {
+    pub clipboard_no_files: &'static str,
+    pub clipboard_no_image: &'static str,
+    pub clipboard_no_image_data: &'static str,
+    pub clipboard_no_text: &'static str,
+    pub url_invalid: &'static str,
+    pub clipboard_rejected_url: &'static str,
+    pub clipboard_rejected_image: &'static str,
+    pub clipboard_rejected_content: &'static str,
+    pub clipboard_rejected_png: &'static str,
+    pub upload_chown: &'static str,
+    pub upload_acl: &'static str,
+    pub share_linux_only: &'static str,
+    pub path_invalid: &'static str,
+    pub clipboard_macos_only: &'static str,
+    pub not_ssh_owner: fn(&str) -> String,
+    pub image_error: fn(&str) -> String,
 }
