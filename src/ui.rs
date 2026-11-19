@@ -1,10 +1,12 @@
 use crate::i18n::{self, Lang, Text};
 use crate::terminal::status::SessionStatus;
 use crate::{
+    backup::{Background, Job, command::Paths},
     config::Config,
     state::{SavedSession, Store},
     terminal::{idle::Idle, session::Session},
     tunnel::ManagedTunnel,
+    vault::Key,
 };
 use anyhow::Result;
 use crossterm::{
@@ -51,6 +53,9 @@ struct App {
     lock: Option<lock::Lock>,
     /// When the interface locks unless someone types.
     idle: Idle,
+    /// Where a backup reads from, and the one that may be running.
+    paths: Paths,
+    backup: Background,
 }
 struct PortPrompt {
     host: String,
@@ -414,6 +419,14 @@ impl App {
                     }
                 }
                 KeyCode::Char('l') => self.set_language(self.text.lang.next()),
+                KeyCode::Char('b') => {
+                    if self.store.has_backup() {
+                        // The backup key opens only with the password.
+                        self.lock = Some(lock::Lock::for_backup());
+                    } else {
+                        self.message = self.text.backup.not_configured.into();
+                    }
+                }
                 KeyCode::Char('h') => {
                     self.hosts = crate::config::discover_hosts(&self.config.ssh_config)?;
                     self.selected_host = self.selected_host.min(self.hosts.len().saturating_sub(1));
@@ -440,6 +453,22 @@ impl App {
         self.prefix = false;
         self.port_prompt = None;
     }
+    /// Starts a backup with the local key a password has just yielded, if
+    /// one is configured. This is the only moment a backup can be made:
+    /// the key that opens its settings is not kept.
+    fn back_up(&mut self, local: Key) {
+        if !self.store.has_backup() {
+            return;
+        }
+        match Job::new(&self.store, &self.paths, local, Default::default()) {
+            Ok(job) => {
+                if self.backup.start(move || crate::backup::run(job)) {
+                    self.message = self.text.backup.started.into();
+                }
+            }
+            Err(error) => self.message = (self.text.backup.failed)(&error.to_string()),
+        }
+    }
     /// Routes one terminal event. While locked, everything goes to the lock
     /// view and nothing else sees it. Returns `false` to leave assh.
     fn event(&mut self, event: Event) -> Result<bool> {
@@ -447,8 +476,10 @@ impl App {
             match event {
                 Event::Key(key) => {
                     let store = &self.store;
-                    if lock.key(key, || store.vault()) == lock::Pressed::Quit {
-                        return Ok(false);
+                    match lock.key(key, || store.vault()) {
+                        lock::Pressed::Quit => return Ok(false),
+                        lock::Pressed::Cancel => self.lock = None,
+                        lock::Pressed::Nothing => {}
                     }
                 }
                 Event::Paste(text) => lock.paste(&text),
@@ -604,16 +635,30 @@ fn discard_pending_input() -> Result<()> {
     Ok(())
 }
 
+/// What entering the password gave the interface: the unlocked store, the
+/// local key (kept only long enough to start the first backup) and where
+/// a backup reads from.
+pub struct Unlocked {
+    pub store: Store,
+    pub local: Key,
+    pub paths: Paths,
+}
+
 pub async fn run(
     config: Config,
     hosts: Vec<String>,
     tunnels: Vec<ManagedTunnel>,
-    store: Store,
+    unlocked: Unlocked,
     restore: bool,
     running: Arc<AtomicBool>,
     initial: Option<SavedSession>,
 ) -> Result<()> {
     let text = i18n::t();
+    let Unlocked {
+        store,
+        local,
+        paths,
+    } = unlocked;
     let mut sessions: Vec<Session> = store
         .load()?
         .into_iter()
@@ -669,8 +714,11 @@ pub async fn run(
         unsaved_language: None,
         lock: None,
         idle: Idle::new(Duration::from_secs(auto_lock_seconds)),
+        paths,
+        backup: Background::default(),
     };
     app.save()?;
+    app.back_up(local);
     let mut terminal = ratatui::init();
     let _guard = TerminalGuard;
     execute!(io::stdout(), event::EnableBracketedPaste)?;
@@ -689,18 +737,33 @@ pub async fn run(
         if let Some(error) = saver.poll().await {
             app.message = (app.text.ui.language_not_saved)(&error.to_string());
         }
-        if app.lock.is_none() && app.idle.expired() {
-            app.engage_lock();
-            discard_pending_input()?;
+        if app.idle.expired() {
+            match &mut app.lock {
+                None => {
+                    app.engage_lock();
+                    discard_pending_input()?;
+                }
+                // A password prompt left open is an abandoned terminal too,
+                // and from here on it cannot be dismissed.
+                Some(lock) => lock.cancellable = false,
+            }
         }
         if let Some(lock) = &mut app.lock
-            && let Some(_local) = lock.poll(app.text)
+            && let Some(local) = lock.poll(app.text)
         {
             app.lock = None;
             app.idle.touch();
             // Keys pressed while the password was being checked belong to
             // nobody: they must not act on the dashboard that reappears.
             discard_pending_input()?;
+            // Every time the password is entered, the backup is brought
+            // up to date.
+            app.back_up(local);
+        }
+        if let Some(result) = app.backup.poll()
+            && let Some(notice) = crate::backup::finish(&app.store, result)
+        {
+            app.message = notice;
         }
         // A locked interface attaches to nothing; the request waits.
         let direct_ready = if app.direct_requested && app.lock.is_none() {
@@ -906,6 +969,16 @@ pub async fn run(
     Ok(())
 }
 
+/// Paths for tests that never run a backup.
+#[cfg(test)]
+pub(crate) fn test_paths(dir: &Path) -> Paths {
+    Paths {
+        home: dir.to_path_buf(),
+        state_dir: dir.to_path_buf(),
+        config: dir.join("config.toml"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1007,9 +1080,40 @@ mod tests {
             }),
             lock: None,
             idle: Idle::new(Duration::from_secs(300)),
+            paths: test_paths(dir),
+            backup: Background::default(),
         };
         app.engage_lock();
         app
+    }
+
+    #[test]
+    fn the_backup_key_asks_for_the_password_only_when_a_backup_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = locked_app(dir.path());
+        app.lock = None;
+        app.active = None;
+        let b = KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE);
+        // Without a backup there is nothing to ask the password for.
+        app.event(Event::Key(b)).unwrap();
+        assert!(app.lock.is_none());
+        assert_eq!(app.message, app.text.backup.not_configured);
+
+        let (vault, local) = crate::state::test_vault();
+        let settings = crate::backup::tests::settings(1);
+        app.store
+            .set_remote(settings.sealed(&vault, &local).unwrap())
+            .unwrap();
+        app.event(Event::Key(b)).unwrap();
+        assert!(app.lock.as_ref().is_some_and(|lock| lock.cancellable));
+        // Declining brings the dashboard back untouched.
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(app.event(Event::Key(esc)).unwrap());
+        assert!(app.lock.is_none());
+        // An idle lock, by contrast, does not go away with Esc.
+        app.engage_lock();
+        assert!(app.event(Event::Key(esc)).unwrap());
+        assert!(app.lock.is_some());
     }
 
     #[test]
@@ -1102,6 +1206,8 @@ mod tests {
             port_prompt: None,
             lock: None,
             idle: Idle::new(Duration::from_secs(300)),
+            paths: test_paths(dir.path()),
+            backup: Background::default(),
         };
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         let l = key(KeyCode::Char('l'));
@@ -1158,6 +1264,8 @@ mod tests {
             port_prompt: None,
             lock: None,
             idle: Idle::new(Duration::from_secs(300)),
+            paths: test_paths(dir.path()),
+            backup: Background::default(),
         };
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         app.key(key(KeyCode::Char('t'))).unwrap();

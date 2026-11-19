@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn fixture(script: &str, tunnels: bool) -> tempfile::TempDir {
+pub(crate) fn fixture(script: &str, tunnels: bool) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let routing = "#!/bin/sh\ncase \"$*\" in *'agent list'*) if [ -f \"$ASSH_TEST_DIR/remote-sessions.json\" ]; then cat \"$ASSH_TEST_DIR/remote-sessions.json\"; else printf '[]\\n'; fi; exit 0;; esac\n";
     fs::write(
@@ -38,7 +38,7 @@ fn fixture(script: &str, tunnels: bool) -> tempfile::TempDir {
     dir
 }
 
-fn wait_until(mut predicate: impl FnMut() -> bool) {
+pub(crate) fn wait_until(mut predicate: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !predicate() {
         assert!(
@@ -50,7 +50,7 @@ fn wait_until(mut predicate: impl FnMut() -> bool) {
 }
 
 /// The access password every fixture uses.
-const PASSWORD: &str = "lifecycle test password";
+pub(crate) const PASSWORD: &str = "lifecycle test password";
 
 /// The saved tabs as JSON, or nothing before the first password exists.
 /// The history is sealed, so it is read the way assh reads it.
@@ -114,7 +114,7 @@ fn tunnel_reconnects_and_releases_child_on_shutdown() {
     );
 }
 
-struct Workspace {
+pub(crate) struct Workspace {
     child: Box<dyn portable_pty::Child + Send + Sync>,
     input: Box<dyn Write + Send>,
     _master: Box<dyn portable_pty::MasterPty + Send>,
@@ -125,7 +125,7 @@ struct Workspace {
     read: usize,
 }
 impl Workspace {
-    fn wait_text(&mut self, text: &str) {
+    pub(crate) fn wait_text(&mut self, text: &str) {
         self.wait_any(&[text]);
     }
     /// Waits for any of `texts` and returns the one that appeared first.
@@ -165,7 +165,7 @@ impl Workspace {
             self.send(format!("{PASSWORD}\r").as_bytes());
         }
     }
-    fn start(dir: &Path) -> Self {
+    pub(crate) fn start(dir: &Path) -> Self {
         Self::start_mode(dir, false)
     }
     /// Starts without answering the password prompts.
@@ -204,6 +204,9 @@ impl Workspace {
         }
         command.env("PATH", format!("{}:/usr/bin:/bin", dir.display()));
         command.env("ASSH_TEST_DIR", dir);
+        // The fixture directory is the whole world of the process: nothing
+        // is read from the home directory of whoever runs the tests.
+        command.env("HOME", dir);
         command.env("TERM", "xterm-256color");
         for name in ["ASSH_LANG", "LC_ALL", "LC_MESSAGES"] {
             command.env_remove(name);
@@ -235,11 +238,11 @@ impl Workspace {
             read: 0,
         }
     }
-    fn send(&mut self, bytes: &[u8]) {
+    pub(crate) fn send(&mut self, bytes: &[u8]) {
         self.input.write_all(bytes).unwrap();
         self.input.flush().unwrap();
     }
-    fn quit(&mut self) {
+    pub(crate) fn quit(&mut self) {
         self.send(b"\0q");
         wait_until(|| self.child.try_wait().unwrap().is_some());
     }

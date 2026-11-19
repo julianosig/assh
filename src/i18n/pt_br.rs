@@ -19,6 +19,7 @@ pub static TEXT: Text = Text {
         reconnect: "reconectar",
         quit: "sair",
         unlock: "desbloquear",
+        backup: "backup",
         cancel: "cancelar",
         dashboard: "painel",
         new_session: "nova sessão",
@@ -248,6 +249,8 @@ pub static TEXT: Text = Text {
     lock: Lock {
         title: "BLOQUEADO",
         still_running: "Túneis e sessões continuam rodando.",
+        backup_title: "BACKUP",
+        backup_reason: "O backup precisa da senha.",
         checking: "Verificando…",
     },
     backup: Backup {
@@ -330,6 +333,9 @@ pub static TEXT: Text = Text {
         restored_tabs: |tabs, mirrors| {
             format!("{tabs} abas e {mirrors} espelhos adicionados a esta instalação")
         },
+        failed: |a: &str| format!("O backup falhou: {a}"),
+        skipped_count: |n| format!("({n} arquivos não incluídos; `assh backup sync` os lista)"),
+        started: "Fazendo backup…",
     },
     os: OsMessages {
         clipboard_no_files: "Clipboard sem arquivos",
@@ -378,7 +384,7 @@ pub static TEXT: Text = Text {
         backup_restore: "Extrai um snapshot em um diretório novo, sem substituir nada",
         restore_from: "A instalação a restaurar, pelo nome (padrão: a que fez backup por último)",
         restore_snapshot: "Quão antigo: 1 é o snapshot mais recente",
-        restore_to: "O diretório a criar (padrão: ~/assh-restore-<hora>)",
+        restore_to: "O diretório a criar (padrão: ~/assh-restore-HORA)",
         restore_tabs: "Também adiciona as abas e os espelhos do snapshot a esta instalação",
         help_command: "Mostra esta mensagem ou a ajuda do subcomando informado",
         help_flag: "Mostra a ajuda",

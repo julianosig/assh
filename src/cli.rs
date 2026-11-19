@@ -435,17 +435,18 @@ pub async fn run() -> Result<()> {
     // The password belongs to the state directory, not to the configuration:
     // changing it must work even when config.toml no longer loads.
     if matches!(command, Some(Action::Password)) {
-        let state_dir = cli.state_dir.unwrap_or_else(|| default_state_dir(&home));
+        let state_dir = cli
+            .state_dir
+            .clone()
+            .unwrap_or_else(|| default_state_dir(&home));
         return access::change(&state::Store::open(&state_dir)?).await;
     }
     // The backup is what restores a machine whose configuration is gone,
     // so its commands do not depend on that configuration loading.
+    let state_dir = cli.state_dir.unwrap_or_else(|| default_state_dir(&home));
+    let paths = backup::command::context(&home, state_dir, Some(&path));
     let command = match command {
-        Some(Action::Backup { action }) => {
-            let state_dir = cli.state_dir.unwrap_or_else(|| default_state_dir(&home));
-            let paths = backup::command::context(&home, state_dir, Some(&path));
-            return backup::command::run(action, paths).await;
-        }
+        Some(Action::Backup { action }) => return backup::command::run(action, paths).await,
         command => command,
     };
     if explicit_config && !path.is_file() {
@@ -470,10 +471,7 @@ pub async fn run() -> Result<()> {
             }
         }
         Some(Action::Check) => check(&config, &hosts)?,
-        command => {
-            let state_dir = cli.state_dir.unwrap_or_else(|| default_state_dir(&home));
-            workspace(config, hosts, &state_dir, command).await?;
-        }
+        command => workspace(config, hosts, paths, command).await?,
     }
     Ok(())
 }
@@ -534,12 +532,12 @@ fn check(config: &Config, hosts: &[String]) -> Result<()> {
 async fn workspace(
     config: Config,
     hosts: Vec<String>,
-    state_dir: &Path,
+    paths: backup::command::Paths,
     command: Option<Action>,
 ) -> Result<()> {
-    let store = state::Store::open(state_dir)?;
+    let store = state::Store::open(&paths.state_dir)?;
     // Nothing saved can be read, and nothing starts, before the password.
-    access::unlock(&store).await?;
+    let local = access::unlock(&store).await?;
     let running = Arc::new(AtomicBool::new(true));
     let signal = running.clone();
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
@@ -562,12 +560,23 @@ async fn workspace(
             .map(tunnel::ManagedTunnel::mirror),
     );
     if matches!(command, Some(Action::Supervise)) {
-        return supervise(&config, &mut tunnels, &store, &running).await;
+        // Entering the password is what allows a backup, here as well.
+        let mut backup = backup::Background::default();
+        if store.has_backup() {
+            let job = backup::Job::new(&store, &paths, local, Default::default())?;
+            backup.start(move || backup::run(job));
+        }
+        return supervise(&config, &mut tunnels, &store, &running, backup).await;
     }
     let restore =
         config.restore_sessions && !matches!(command, Some(Action::Dashboard { no_restore: true }));
     let initial = initial_session(command)?;
-    ui::run(config, hosts, tunnels, store, restore, running, initial).await
+    let unlocked = ui::Unlocked {
+        store,
+        local,
+        paths,
+    };
+    ui::run(config, hosts, tunnels, unlocked, restore, running, initial).await
 }
 
 /// Keeps tunnels alive without a TUI, printing each status change once.
@@ -576,11 +585,17 @@ async fn supervise(
     tunnels: &mut [tunnel::ManagedTunnel],
     store: &state::Store,
     running: &AtomicBool,
+    mut backup: backup::Background,
 ) -> Result<()> {
     let text = i18n::t();
     // Changes are detected on the states themselves, never on their text.
     let mut last = vec![];
     while running.load(Ordering::Relaxed) {
+        if let Some(result) = backup.poll()
+            && let Some(notice) = backup::finish(store, result)
+        {
+            println!("{notice}");
+        }
         tunnel::tick_all(config, tunnels, store)?;
         let snapshot: Vec<_> = tunnels
             .iter()

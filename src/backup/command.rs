@@ -55,7 +55,7 @@ pub enum Action {
         /// How far back: 1 is the newest snapshot.
         #[arg(long, value_name = "N", default_value_t = 1)]
         snapshot: usize,
-        /// The directory to create (default: ~/assh-restore-<time>).
+        /// The directory to create (default: ~/assh-restore-TIME).
         #[arg(long, value_name = "DIR")]
         to: Option<PathBuf>,
         /// Also adds the snapshot's tabs and mirrors to this installation.
@@ -213,16 +213,7 @@ async fn backup(
     local: Key,
     options: sync::Options,
 ) -> Result<Done> {
-    let job = Job {
-        vault: vault(store)?,
-        local,
-        home: context.home.clone(),
-        config: context.config.clone(),
-        state_dir: context.state_dir.clone(),
-        sessions: serde_json::to_vec(&store.load()?)?,
-        tunnels: serde_json::to_vec(&store.load_tunnels()?)?,
-        options,
-    };
+    let job = Job::new(store, context, local, options)?;
     let done = tokio::task::spawn_blocking(move || super::run(job))
         .await??
         .context(i18n::t().backup.not_configured)?;

@@ -282,6 +282,91 @@ pub fn snapshot(job: &Job) -> Collected {
     collected
 }
 
+impl Job {
+    /// A job for the installation `store` belongs to, with its saved tabs
+    /// and tunnels as they are now. The store must be unlocked.
+    pub fn new(
+        store: &crate::state::Store,
+        paths: &command::Paths,
+        local: Key,
+        options: sync::Options,
+    ) -> Result<Job> {
+        Ok(Job {
+            vault: store.vault().context(i18n::t().msg.vault_locked)?,
+            local,
+            home: paths.home.clone(),
+            config: paths.config.clone(),
+            state_dir: paths.state_dir.clone(),
+            sessions: serde_json::to_vec(&store.load()?)?,
+            tunnels: serde_json::to_vec(&store.load_tunnels()?)?,
+            options,
+        })
+    }
+}
+
+/// A backup running on a thread of its own, one at a time, so that the
+/// interface never waits for the network. The thread is detached on
+/// purpose: leaving assh must not wait for a request to time out, and a
+/// backup cut short is simply found unfinished by the next one.
+#[derive(Default)]
+pub struct Background {
+    running: Option<std::sync::mpsc::Receiver<Result<Option<Done>>>>,
+}
+
+impl Background {
+    /// Starts `work` unless a backup is already running. Returns whether it
+    /// started.
+    pub fn start(&mut self, work: impl FnOnce() -> Result<Option<Done>> + Send + 'static) -> bool {
+        if self.running.is_some() {
+            return false;
+        }
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(work());
+            crate::terminal::async_io::changed();
+        });
+        self.running = Some(receive);
+        true
+    }
+
+    /// The result of the backup that was running, once it has ended.
+    pub fn poll(&mut self) -> Option<Result<Option<Done>>> {
+        use std::sync::mpsc::TryRecvError;
+        let result = match self.running.as_ref()?.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!(i18n::t().backup.interrupted)),
+        };
+        self.running = None;
+        Some(result)
+    }
+}
+
+/// Stores what a finished backup learned and describes it in one line, for
+/// a notice. `None` when no backup is configured.
+pub fn finish(store: &crate::state::Store, result: Result<Option<Done>>) -> Option<String> {
+    let text = &i18n::t().backup;
+    let done = match result {
+        Ok(Some(done)) => done,
+        Ok(None) => return None,
+        Err(error) => return Some((text.failed)(&format!("{error:#}"))),
+    };
+    if let Err(error) = store.set_remote(done.sealed) {
+        return Some((text.failed)(&format!("{error:#}")));
+    }
+    Some(match done.result {
+        Ok(report) if report.skipped.is_empty() => {
+            command::outcome_text(report.outcome, report.files)
+        }
+        Ok(report) => format!(
+            "{} {}",
+            command::outcome_text(report.outcome, report.files),
+            (text.skipped_count)(report.skipped.len())
+        ),
+        Err(reason) => (text.failed)(&reason),
+    })
+}
+
 /// Runs a backup against R2. `None` when no backup is configured.
 pub fn run(job: Job) -> Result<Option<Done>> {
     let Some(settings) = Settings::load(&job.vault, &job.local)? else {
@@ -607,6 +692,50 @@ pub mod tests {
         assert_eq!(reason, i18n::t().backup.damaged);
         assert!(!done.sealed.is_empty());
         assert_eq!(remote.0.lock().unwrap().puts, 0);
+    }
+
+    #[test]
+    fn a_background_backup_runs_once_at_a_time_and_its_settings_are_stored() {
+        let home = tempfile::tempdir().unwrap();
+        let state = home.path().join("state");
+        let store = crate::state::Store::open_unlocked(&state);
+        let remote = std::sync::Arc::new(Memory::default());
+        let mut background = Background::default();
+        assert!(background.poll().is_none());
+        let (job, shared) = (job(home.path(), "[]"), remote.clone());
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        assert!(background.start(move || {
+            wait.recv().ok();
+            run_with(job, settings(1), &*shared).map(Some)
+        }));
+        // A second one does not start while the first is running.
+        assert!(!background.start(|| panic!("two backups ran at once")));
+        assert!(background.poll().is_none());
+        release.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let result = loop {
+            if let Some(result) = background.poll() {
+                break result;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the backup never ended"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(!store.has_backup());
+        let notice = finish(&store, result).unwrap();
+        assert!(notice.contains("Backup created with 2 files"), "{notice}");
+        assert!(store.has_backup(), "the settings were not stored");
+        assert!(
+            background.start(|| Ok(None)),
+            "the next backup could not start"
+        );
+
+        // A failure is a notice too, and no configured backup is silence.
+        let failed = finish(&store, Err(anyhow::anyhow!("no route to host"))).unwrap();
+        assert!(failed.contains("no route to host"), "{failed}");
+        assert!(finish(&store, Ok(None)).is_none());
     }
 
     #[test]

@@ -19,6 +19,7 @@ pub static TEXT: Text = Text {
         reconnect: "reconnect",
         quit: "quit",
         unlock: "unlock",
+        backup: "backup",
         cancel: "cancel",
         dashboard: "dashboard",
         new_session: "new session",
@@ -242,6 +243,8 @@ pub static TEXT: Text = Text {
     lock: Lock {
         title: "LOCKED",
         still_running: "Tunnels and sessions keep running.",
+        backup_title: "BACKUP",
+        backup_reason: "A backup needs the password.",
         checking: "Checking…",
     },
     backup: Backup {
@@ -324,6 +327,9 @@ pub static TEXT: Text = Text {
         restored_tabs: |tabs, mirrors| {
             format!("Added {tabs} tabs and {mirrors} mirrors to this installation")
         },
+        failed: |a: &str| format!("Backup failed: {a}"),
+        skipped_count: |n| format!("({n} files not included; `assh backup sync` lists them)"),
+        started: "Backing up…",
     },
     os: OsMessages {
         clipboard_no_files: "No files on the clipboard",
@@ -372,7 +378,7 @@ pub static TEXT: Text = Text {
         backup_restore: "Extracts a snapshot into a new directory, without replacing anything",
         restore_from: "The installation to restore, by its name (default: the one that backed up last)",
         restore_snapshot: "How far back: 1 is the newest snapshot",
-        restore_to: "The directory to create (default: ~/assh-restore-<time>)",
+        restore_to: "The directory to create (default: ~/assh-restore-TIME)",
         restore_tabs: "Also adds the snapshot's tabs and mirrors to this installation",
         help_command: "Print this message or the help of the given subcommand(s)",
         help_flag: "Print help",

@@ -582,6 +582,8 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
     // Keys that belong to no panel stay at the right edge of the notice row.
     let global = if idle && !compact {
         vec![
+            bold("b", MUTED),
+            span(format!(" {}{}", k.backup, hints::GAP), TEXT),
             bold("l", MUTED),
             span(
                 format!(" {}: {}{}", k.language, app.text.lang.code(), hints::GAP),
@@ -763,6 +765,8 @@ mod tests {
             unsaved_language: None,
             lock: None,
             idle: crate::terminal::idle::Idle::new(std::time::Duration::from_secs(300)),
+            paths: crate::ui::test_paths(dir.path()),
+            backup: crate::backup::Background::default(),
             port_prompt: None,
         };
         // Full layout: every key, grouped, above the notice.
@@ -779,6 +783,7 @@ mod tests {
                 "1–9",
                 "Tab",
                 " r ",
+                " b backup",
                 " l language: en",
                 " q ",
             ] {
@@ -844,6 +849,8 @@ mod tests {
             unsaved_language: None,
             lock: None,
             idle: crate::terminal::idle::Idle::new(std::time::Duration::from_secs(300)),
+            paths: crate::ui::test_paths(dir.path()),
+            backup: crate::backup::Background::default(),
             port_prompt: Some(PortPrompt {
                 host: "dev".into(),
                 input: String::new(),
@@ -893,6 +900,8 @@ mod tests {
             unsaved_language: None,
             lock: None,
             idle: crate::terminal::idle::Idle::new(std::time::Duration::from_secs(300)),
+            paths: crate::ui::test_paths(dir.path()),
+            backup: crate::backup::Background::default(),
             port_prompt: None,
         };
         for lang in Lang::ALL {
@@ -970,6 +979,8 @@ mod tests {
             unsaved_language: None,
             lock: None,
             idle: crate::terminal::idle::Idle::new(std::time::Duration::from_secs(300)),
+            paths: crate::ui::test_paths(dir.path()),
+            backup: crate::backup::Background::default(),
             port_prompt: None,
         };
         let english = screen(&mut app, 120, 40).join("\n");
@@ -1041,6 +1052,8 @@ mod tests {
             unsaved_language: None,
             lock: None,
             idle: crate::terminal::idle::Idle::new(std::time::Duration::from_secs(300)),
+            paths: crate::ui::test_paths(dir.path()),
+            backup: crate::backup::Background::default(),
             port_prompt: None,
         };
         for (port, enabled, state) in [
@@ -1181,6 +1194,8 @@ mod tests {
             unsaved_language: None,
             lock: None,
             idle: crate::terminal::idle::Idle::new(std::time::Duration::from_secs(300)),
+            paths: crate::ui::test_paths(dir.path()),
+            backup: crate::backup::Background::default(),
             port_prompt: None,
         };
         for (name, failed) in [

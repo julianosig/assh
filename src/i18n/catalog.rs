@@ -33,6 +33,7 @@ pub struct Keys {
     pub reconnect: &'static str,
     pub quit: &'static str,
     pub unlock: &'static str,
+    pub backup: &'static str,
     pub cancel: &'static str,
     pub dashboard: &'static str,
     pub new_session: &'static str,
@@ -276,12 +277,17 @@ pub struct Backup {
     pub restored_file: fn(&str, &str) -> String,
     pub restore_note: &'static str,
     pub restored_tabs: fn(usize, usize) -> String,
+    pub failed: fn(&str) -> String,
+    pub skipped_count: fn(usize) -> String,
+    pub started: &'static str,
 }
 
 /// The view that replaces the interface while it is locked.
 pub struct Lock {
     pub title: &'static str,
     pub still_running: &'static str,
+    pub backup_title: &'static str,
+    pub backup_reason: &'static str,
     pub checking: &'static str,
 }
 

@@ -4,6 +4,7 @@
 //! The bucket is a listener on the loopback interface inside this test
 //! process, speaking just enough of the S3 protocol; nothing leaves the
 //! machine.
+use super::lifecycle::{PASSWORD, Workspace, fixture, wait_until};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
@@ -421,4 +422,74 @@ fn backup_commands_explain_what_is_missing() {
         &format!("{LAPTOP}\n"),
     ));
     assert!(recreated.contains("Backup created"), "{recreated}");
+}
+
+#[test]
+fn entering_the_password_in_the_dashboard_brings_the_backup_up_to_date() {
+    let bucket = bucket();
+    let dir = fixture("#!/bin/sh\nexec sleep 30\n", false);
+    let key = dir.path().join(".ssh/id_ed25519");
+    fs::create_dir_all(key.parent().unwrap()).unwrap();
+    fs::write(&key, "FIRST PRIVATE KEY").unwrap();
+    let config = dir.path().join("config.toml");
+    ok(assh(
+        dir.path(),
+        &["--config", config.to_str().unwrap(), "backup", "setup"],
+        &format!("{PASSWORD}\n{PASSWORD}\n{}", answers(&bucket, "laptop")),
+    ));
+    let stored = || bucket.object.lock().unwrap().clone().unwrap();
+    let after_setup = stored();
+
+    // Opening the dashboard asks for the password, and the password is
+    // what a backup needs: it runs without being asked for.
+    fs::write(&key, "SECOND PRIVATE KEY").unwrap();
+    let mut workspace = Workspace::start(dir.path());
+    wait_until(|| stored() != after_setup);
+    workspace.wait_text("updated:");
+    let after_start = stored();
+
+    // The backup key asks for the password again, and Esc declines.
+    fs::write(&key, "THIRD PRIVATE KEY").unwrap();
+    workspace.send(b"b");
+    workspace.wait_text("BACKUP");
+    workspace.send(b"\x1b");
+    workspace.wait_text("dashboard");
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(stored(), after_start, "a declined backup wrote");
+
+    // A wrong password backs nothing up; the right one does.
+    workspace.send(b"b");
+    workspace.wait_text("BACKUP");
+    workspace.send(b"not the password\r");
+    workspace.wait_text("Wrong");
+    assert_eq!(stored(), after_start);
+    workspace.send(format!("{PASSWORD}\r").as_bytes());
+    wait_until(|| stored() != after_start);
+    workspace.wait_text("updated:");
+    workspace.quit();
+
+    // The three versions of the key are three snapshots, newest first.
+    let target = dir.path().join("restored");
+    ok(assh(
+        dir.path(),
+        &[
+            "--config",
+            config.to_str().unwrap(),
+            "backup",
+            "restore",
+            "--to",
+            target.to_str().unwrap(),
+        ],
+        &format!("{PASSWORD}\n"),
+    ));
+    assert_eq!(
+        fs::read_to_string(target.join("home/.ssh/id_ed25519")).unwrap(),
+        "THIRD PRIVATE KEY"
+    );
+    let status = ok(assh(
+        dir.path(),
+        &["backup", "status"],
+        &format!("{PASSWORD}\n"),
+    ));
+    assert!(status.contains("laptop: 3 snapshots"), "{status}");
 }

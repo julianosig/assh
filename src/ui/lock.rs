@@ -24,6 +24,9 @@ use zeroize::Zeroizing;
 
 #[derive(Default)]
 pub(super) struct Lock {
+    /// The person asked for a backup, which needs the password; nobody was
+    /// away, so they may change their mind. An idle lock cannot be left.
+    pub cancellable: bool,
     input: Zeroizing<String>,
     /// What went wrong with the last attempt, already in the user's language.
     problem: Option<String>,
@@ -41,9 +44,19 @@ pub(super) enum Pressed {
     Nothing,
     /// The person asked to leave assh instead of unlocking it.
     Quit,
+    /// The person gave up on what the password was asked for.
+    Cancel,
 }
 
 impl Lock {
+    /// A password prompt for a backup the person asked for.
+    pub fn for_backup() -> Self {
+        Self {
+            cancellable: true,
+            ..Self::default()
+        }
+    }
+
     /// Handles one key. `vault` is asked for only when a password is
     /// submitted; checking it runs off the async runtime.
     pub fn key(&mut self, key: KeyEvent, vault: impl FnOnce() -> Option<VaultFile>) -> Pressed {
@@ -53,6 +66,7 @@ impl Lock {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
             KeyCode::Char('c') if control => return Pressed::Quit,
+            KeyCode::Esc if self.cancellable => return Pressed::Cancel,
             // One check at a time: a held Enter must not queue derivations.
             _ if self.checking.is_some() => {}
             KeyCode::Enter if !self.input.is_empty() => {
@@ -108,8 +122,25 @@ impl Lock {
             // The length is shown, never the characters.
             Span::raw("•".repeat(self.input.chars().count().min(48)))
         };
+        let (title, reason, enter, leave, leave_key) = if self.cancellable {
+            (
+                text.lock.backup_title,
+                text.lock.backup_reason,
+                text.keys.backup,
+                text.keys.cancel,
+                "Esc",
+            )
+        } else {
+            (
+                text.lock.title,
+                text.lock.still_running,
+                text.keys.unlock,
+                text.keys.quit,
+                "Ctrl+C",
+            )
+        };
         let mut lines = vec![
-            Line::from(Span::styled(text.lock.still_running, dim)),
+            Line::from(Span::styled(reason, dim)),
             Line::default(),
             Line::from(vec![Span::raw(text.access.password), field]),
             Line::from(Span::styled(
@@ -118,9 +149,9 @@ impl Lock {
             )),
             Line::from(vec![
                 Span::styled("Enter", Style::default().add_modifier(Modifier::BOLD)),
-                Span::styled(format!(" {}   ", text.keys.unlock), dim),
-                Span::styled("Ctrl+C", Style::default().add_modifier(Modifier::BOLD)),
-                Span::styled(format!(" {}", text.keys.quit), dim),
+                Span::styled(format!(" {enter}   "), dim),
+                Span::styled(leave_key, Style::default().add_modifier(Modifier::BOLD)),
+                Span::styled(format!(" {leave}"), dim),
             ]),
         ];
         // Narrow or short terminals keep the password line above all.
@@ -132,7 +163,7 @@ impl Lock {
             .map(|line| line.to_string().width())
             .max()
             .unwrap_or(0)
-            .max(text.lock.title.width() + 4) as u16
+            .max(title.width() + 4) as u16
             + 4;
         let height = lines.len() as u16 + 2;
         let [row] = Layout::vertical([Constraint::Length(height.min(area.height))])
@@ -145,7 +176,7 @@ impl Lock {
             .borders(Borders::ALL)
             .border_style(Style::default().fg(Color::Yellow))
             .title(Span::styled(
-                format!(" {} ", text.lock.title),
+                format!(" {title} "),
                 Style::default()
                     .fg(Color::Yellow)
                     .add_modifier(Modifier::BOLD),
@@ -294,6 +325,33 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_password_asked_for_a_backup_can_be_declined_and_says_what_it_is_for() {
+        let mut idle = Lock::default();
+        assert_eq!(idle.key(press(KeyCode::Esc), || None), Pressed::Nothing);
+        let mut backup = Lock::for_backup();
+        typed(&mut backup, "half a password");
+        assert_eq!(backup.key(press(KeyCode::Esc), || None), Pressed::Cancel);
+        for lang in Lang::ALL {
+            let text = lang.text();
+            let screen = screen(&backup, lang, 80, 24);
+            for expected in [
+                text.lock.backup_title,
+                text.lock.backup_reason,
+                text.keys.backup,
+                text.keys.cancel,
+                "Esc",
+            ] {
+                assert!(
+                    screen.contains(expected),
+                    "{lang:?}: {expected:?}\n{screen}"
+                );
+            }
+            assert!(!screen.contains(text.lock.title), "{screen}");
+            assert!(!screen.contains("half a password"));
         }
     }
 
