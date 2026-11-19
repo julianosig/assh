@@ -37,58 +37,162 @@ impl Idle {
 /// terminal would keep an abandoned session unlocked forever. When in doubt
 /// a sequence is treated as an answer: locking too early costs a password,
 /// never a secret.
+///
+/// Sequences that begin with ESC reach [`Activity::is_user`] whole. A
+/// program can also switch the terminal to 8-bit controls, whose answers
+/// then arrive one byte at a time, so those are followed here.
 #[derive(Default)]
 pub struct Activity {
-    /// Inside the body of a string answer (OSC, DCS, APC or PM).
-    string_since: Option<Instant>,
+    /// A sequence that is arriving byte by byte, and when it began.
+    pending: Option<(Pending, Instant)>,
+    /// Continuation bytes still expected of the current UTF-8 character,
+    /// and whether it began with 0xC2, the lead byte of the C1 controls.
+    utf8_remaining: u8,
+    utf8_c2: bool,
 }
+
+enum Pending {
+    /// The body of a string answer (OSC, DCS, SOS, PM or APC).
+    String,
+    /// The parameters of an 8-bit control sequence, up to its final byte.
+    Control(Vec<u8>),
+}
+
+/// What one byte amounts to once UTF-8 is taken into account.
+#[derive(PartialEq, Eq)]
+enum Unit {
+    /// The middle of a character; its last byte will be judged.
+    Partial,
+    /// One of the control characters U+0080 to U+009F, as a raw byte or
+    /// encoded in UTF-8.
+    C1(u8),
+    Other,
+}
+
+/// An answer arrives in one burst. Past this long, whoever is sending bytes
+/// is typing, whatever state an unfinished sequence left behind.
+const BURST: Duration = Duration::from_millis(200);
 
 impl Activity {
     /// Whether `bytes`, one unit of terminal input, came from a person.
     pub fn is_user(&mut self, bytes: &[u8]) -> bool {
-        if let Some(since) = self.string_since {
-            // An answer arrives in one burst. Someone who typed Alt+] by
-            // hand is typing, not answering, a moment later.
-            if since.elapsed() < Duration::from_millis(200) {
-                if matches!(bytes, [0x07] | [0x1b, b'\\']) {
-                    self.string_since = None;
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(_, since)| since.elapsed() >= BURST)
+        {
+            self.pending = None;
+        }
+        let [byte] = bytes else {
+            // A whole sequence: no character is half-way any more.
+            self.utf8_remaining = 0;
+            return self.sequence(bytes);
+        };
+        let unit = self.unit(*byte);
+        match self.pending.take() {
+            Some((Pending::String, since)) => {
+                if *byte != 0x07 && unit != Unit::C1(0x9c) {
+                    self.pending = Some((Pending::String, since));
                 }
                 return false;
             }
-            self.string_since = None;
+            Some((Pending::Control(mut parameters), since)) => match byte {
+                0x20..=0x3f => {
+                    parameters.push(*byte);
+                    self.pending = Some((Pending::Control(parameters), since));
+                    return false;
+                }
+                0x40..=0x7e => return is_key(&parameters, *byte),
+                // Not a control sequence after all; judge the byte itself.
+                _ => {}
+            },
+            None => {}
         }
-        match bytes {
-            [0x1b, b']' | b'P' | b'_' | b'^'] => {
-                self.string_since = Some(Instant::now());
-                false
+        match unit {
+            Unit::Partial => false,
+            Unit::C1(0x9b) => self.begin(Pending::Control(vec![])),
+            Unit::C1(0x90 | 0x98 | 0x9d | 0x9e | 0x9f) => self.begin(Pending::String),
+            // No key sends any other C1 control.
+            Unit::C1(_) => false,
+            Unit::Other => true,
+        }
+    }
+
+    fn begin(&mut self, pending: Pending) -> bool {
+        self.pending = Some((pending, Instant::now()));
+        false
+    }
+
+    /// Judges a sequence that begins with ESC and arrived whole.
+    fn sequence(&mut self, bytes: &[u8]) -> bool {
+        if let Some((Pending::String, _)) = &self.pending {
+            if bytes == [0x1b, b'\\'] {
+                self.pending = None;
             }
+            return false;
+        }
+        self.pending = None;
+        match bytes {
+            [0x1b, b']' | b'P' | b'X' | b'_' | b'^'] => self.begin(Pending::String),
             // The legacy mouse report: three coordinate bytes after `M`.
             [0x1b, b'[', b'M', _, _, _] => true,
             [0x1b, b'[', parameters @ .., last] => is_key(parameters, *last),
             _ => !bytes.is_empty(),
         }
     }
+
+    fn unit(&mut self, byte: u8) -> Unit {
+        if self.utf8_remaining > 0 && (0x80..=0xbf).contains(&byte) {
+            self.utf8_remaining -= 1;
+            if self.utf8_remaining > 0 {
+                return Unit::Partial;
+            }
+            return if std::mem::take(&mut self.utf8_c2) && byte <= 0x9f {
+                Unit::C1(byte)
+            } else {
+                Unit::Other
+            };
+        }
+        self.utf8_c2 = byte == 0xc2;
+        self.utf8_remaining = match byte {
+            0xc2..=0xdf => 1,
+            0xe0..=0xef => 2,
+            0xf0..=0xf4 => 3,
+            _ => 0,
+        };
+        if self.utf8_remaining > 0 {
+            Unit::Partial
+        } else if (0x80..=0x9f).contains(&byte) {
+            Unit::C1(byte)
+        } else {
+            Unit::Other
+        }
+    }
 }
 
-/// Whether a control sequence is one a keyboard or a mouse sends.
+/// Whether a control sequence, given its parameters and final byte, is one
+/// a keyboard or a mouse sends.
 ///
 /// This lists what people do, not what terminals answer: there are many
 /// kinds of report (cursor position, device attributes, status, focus,
-/// window size, modes, terminal parameters, graphics) and new ones appear,
-/// while keys are few. A sequence not listed here does not postpone the
-/// lock. Plain F3 is the one key given up: without modifiers some terminals
-/// send it as `CSI R`, which is also how a cursor position ends.
+/// window size, modes, terminal parameters, colours, title stack, graphics)
+/// and new ones appear, while keys are few. The whole sequence is checked,
+/// not only its last byte: keys carry nothing but numbers, so a report that
+/// happens to end like a key (`CSI 1 ; 2 # Q` ends like F2) is not one.
+/// Plain F3 is the one key given up: without modifiers some terminals send
+/// it as `CSI R`, which is also how a cursor position ends.
 fn is_key(parameters: &[u8], last: u8) -> bool {
-    // `?` and `>` mark private answers, such as `CSI ? 1 u` or `CSI ? … S`.
-    let private = matches!(parameters.first(), Some(b'?' | b'>'));
+    let numbers = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b';' | b':'))
+    };
     match last {
-        // Editing and function keys.
-        b'~' => true,
-        // Arrows, Home, End, keypad centre, F1, F2, F4, Shift+Tab, and the
-        // keys of the extended keyboard protocol.
-        b'A'..=b'F' | b'H' | b'P' | b'Q' | b'S' | b'Z' | b'u' => !private,
-        // Mouse reports end in `M` or `m`.
-        b'M' | b'm' => true,
+        // Editing and function keys; arrows, Home, End, keypad centre, F1,
+        // F2, F4, Shift+Tab; the keys of the extended keyboard protocol.
+        b'~' | b'A'..=b'F' | b'H' | b'P' | b'Q' | b'S' | b'Z' | b'u' => numbers(parameters),
+        // Mouse reports, with or without the `<` of the extended form.
+        b'M' | b'm' => numbers(parameters.strip_prefix(b"<").unwrap_or(parameters)),
         _ => false,
     }
 }
@@ -175,6 +279,14 @@ mod tests {
             b"\x1b[2;1;1;112;112;1;0x",
             // Graphics attributes.
             b"\x1b[?2;0;4096;4096S",
+            // Reports that end like a key but carry more than numbers:
+            // colours (ends like F2), the title stack (like F4).
+            b"\x1b[1;2#Q",
+            b"\x1b[1;3#S",
+            b"\x1b[?1;2S",
+            b"\x1b[>1u",
+            b"\x1b[1$u",
+            b"\x1b[ A",
             // Nothing this code has heard of counts as a key.
             b"\x1b[1;2;3w",
             b"\x1b[?1;2{",
@@ -201,6 +313,55 @@ mod tests {
         assert!(activity.is_user(b"x"));
     }
 
+    /// Feeds `bytes` one at a time, as input that does not begin with ESC
+    /// arrives, and tells whether any of it counted.
+    fn typed(activity: &mut Activity, bytes: &[u8]) -> bool {
+        bytes
+            .iter()
+            .fold(false, |any, byte| activity.is_user(&[*byte]) | any)
+    }
+
+    #[test]
+    fn answers_in_8_bit_controls_are_followed_byte_by_byte() {
+        for answer in [
+            // 8-bit CSI, raw and as UTF-8: cursor position, status, colours.
+            &b"\x9b24;80R"[..],
+            b"\xc2\x9b0n",
+            b"\x9b1;2#Q",
+            b"\xc2\x9b?62;22c",
+            // 8-bit string answers, ended by BEL or by the 8-bit terminator.
+            b"\x9d11;rgb:1e1e/1e1e/1e1e\x07",
+            b"\xc2\x9d10;rgb:ffff/ffff/ffff\xc2\x9c",
+            b"\x901$r0m\x9c",
+            // A string answer whose text holds a character ending in 0x9c
+            // ("М", D0 9C) is not cut short there.
+            b"\x9dl\xd0\x9c\xd0\x9c title\x9c",
+        ] {
+            let mut activity = Activity::default();
+            assert!(!typed(&mut activity, answer), "{answer:?}");
+            assert!(typed(&mut activity, b"x"), "typing after {answer:?}");
+        }
+    }
+
+    #[test]
+    fn keys_in_8_bit_controls_and_ordinary_characters_still_count() {
+        let mut activity = Activity::default();
+        // An arrow and a function key as an 8-bit terminal sends them.
+        assert!(typed(&mut activity, b"\x9bA"));
+        assert!(typed(&mut activity, b"\xc2\x9b15~"));
+        // Characters whose encoding contains bytes that are controls when
+        // they stand alone: "ћ" is D1 9B, "М" is D0 9C, "é" is C3 A9.
+        for text in ["ћ", "М", "é", "日本", "ação"] {
+            let mut activity = Activity::default();
+            assert!(typed(&mut activity, text.as_bytes()), "{text}");
+            assert!(typed(&mut activity, b"a"), "after {text}");
+        }
+        // Each character counts once, on its last byte.
+        let mut activity = Activity::default();
+        assert!(!activity.is_user(&[0xd1]));
+        assert!(activity.is_user(&[0x9b]));
+    }
+
     #[test]
     fn an_unfinished_string_does_not_swallow_later_typing() {
         let mut activity = Activity::default();
@@ -208,5 +369,10 @@ mod tests {
         std::thread::sleep(Duration::from_millis(220));
         assert!(activity.is_user(b"x"));
         assert!(activity.is_user(b"y"));
+        // The same for an 8-bit control sequence that never ends.
+        assert!(!activity.is_user(&[0x9b]));
+        assert!(!activity.is_user(b"1"));
+        std::thread::sleep(Duration::from_millis(220));
+        assert!(activity.is_user(b"2"));
     }
 }

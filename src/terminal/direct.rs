@@ -716,7 +716,12 @@ mod tests {
     fn a_server_that_keeps_querying_the_terminal_cannot_postpone_the_lock() {
         // Everything a program can make the terminal say without anyone
         // touching it, whole and split at awkward places.
-        let replies: [&[&[u8]]; 9] = [
+        let replies: [&[&[u8]]; 14] = [
+            &[b"\x1b[1;2#Q"],
+            &[b"\x1b[", b"1;3#", b"S"],
+            &[b"\x9b24;", b"80R"],
+            &[b"\xc2", b"\x9b0n"],
+            &[b"\x9d11;rgb:1e1e/", b"1e1e/1e1e\x9c"],
             &[b"\x1b[24;80R"],
             &[b"\x1b[", b"24;", b"80R"],
             &[b"\x1b", b"[?62;22c\x1b[>0;276;0c"],
@@ -737,7 +742,9 @@ mod tests {
 
     #[test]
     fn typing_pasting_and_the_mouse_do_postpone_it() {
-        let input: [&[&[u8]]; 8] = [
+        let input: [&[&[u8]]; 10] = [
+            &[b"\x9bA"],
+            &["ћ".as_bytes()],
             &[b"l"],
             &[b"\r"],
             &[b"\x1b[A"],
