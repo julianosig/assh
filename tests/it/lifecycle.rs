@@ -123,6 +123,9 @@ pub(crate) struct Workspace {
     /// two texts that arrive together are both still found, in order.
     seen: Vec<u8>,
     read: usize,
+    /// While set, nothing is read from the terminal: its output queue
+    /// fills and whoever writes to it stalls, as with a frozen window.
+    stalled: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 impl Workspace {
     pub(crate) fn wait_text(&mut self, text: &str) {
@@ -148,6 +151,11 @@ impl Workspace {
             }
             let unread = String::from_utf8_lossy(unread).into_owned();
             assert!(Instant::now() < deadline, "missing {texts:?} in {unread}");
+            // None of the texts starts in what was scanned, except possibly
+            // in its last bytes: skip the rest, so a long output is not
+            // scanned again for every piece that arrives.
+            let longest = texts.iter().map(|text| text.len()).max().unwrap_or(1);
+            self.read = self.read.max(self.seen.len().saturating_sub(longest - 1));
             match self._output.recv_timeout(Duration::from_millis(200)) {
                 Ok(bytes) => self.seen.extend(bytes),
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -220,9 +228,15 @@ impl Workspace {
         let child = pair.slave.spawn_command(command).unwrap();
         drop(pair.slave);
         let (tx, rx) = mpsc::sync_channel(256);
+        let stalled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let paused = stalled.clone();
         thread::spawn(move || {
             let mut buf = [0; 8192];
-            while let Ok(n) = reader.read(&mut buf) {
+            loop {
+                while paused.load(std::sync::atomic::Ordering::Relaxed) {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                let Ok(n) = reader.read(&mut buf) else { break };
                 if n == 0 {
                     break;
                 }
@@ -236,6 +250,7 @@ impl Workspace {
             _output: rx,
             seen: Vec::new(),
             read: 0,
+            stalled,
         }
     }
     pub(crate) fn send(&mut self, bytes: &[u8]) {
@@ -698,7 +713,7 @@ fn an_idle_dashboard_locks_and_only_the_password_brings_it_back() {
 #[test]
 fn an_idle_terminal_locks_and_nothing_typed_at_the_lock_reaches_the_server() {
     let dir = fixture(
-        "#!/bin/sh\nprintf 'x\\n' >> \"$ASSH_TEST_DIR/starts\"\nprintf 'READY\\r\\n'\n( while :; do printf '.'; sleep 0.2; done ) &\nwhile read line; do printf '%s\\n' \"$line\" >> \"$ASSH_TEST_DIR/input\"; done\n",
+        "#!/bin/sh\nprintf 'x\\n' >> \"$ASSH_TEST_DIR/starts\"\nprintf 'READY\\r\\n'\n( while printf '.'; do sleep 0.2; done ) &\nwhile read line; do printf '%s\\n' \"$line\" >> \"$ASSH_TEST_DIR/input\"; done\n",
         false,
     );
     lock_after(dir.path(), 2);
@@ -722,6 +737,47 @@ fn an_idle_terminal_locks_and_nothing_typed_at_the_lock_reaches_the_server() {
     assert!(!received.contains("typed at the lock"), "{received}");
     assert!(!received.contains(PASSWORD), "{received}");
     assert_eq!(received.lines().collect::<Vec<_>>(), ["before", "after"]);
+    workspace.wait_text("LOCKED");
+    workspace.send(b"\x03");
+    wait_until(|| workspace.child.try_wait().unwrap().is_some());
+}
+
+#[test]
+fn a_terminal_that_stopped_reading_still_locks_and_forwards_nothing_typed_meanwhile() {
+    // After its first line the fake server prints without pause, so that a
+    // terminal which stops reading makes assh's own output stall.
+    let dir = fixture(
+        "#!/bin/sh\nprintf 'READY\\r\\n'\nread first\nprintf '%s\\n' \"$first\" >> \"$ASSH_TEST_DIR/input\"\n( while printf '%01024d' 0; do sleep 0.005; done ) &\nwhile read line; do printf '%s\\n' \"$line\" >> \"$ASSH_TEST_DIR/input\"; done\n",
+        false,
+    );
+    lock_after(dir.path(), 2);
+    let input = dir.path().join("input");
+    let received = || fs::read_to_string(&input).unwrap_or_default();
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text("Tab 1 of 1");
+    workspace
+        .stalled
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    workspace.send(b"go\r");
+    wait_until(|| received().contains("go"));
+    // Nothing can be observed while the terminal is not being read, so the
+    // only way to get past the two-second deadline is to let time pass.
+    thread::sleep(Duration::from_secs(4));
+    workspace.send(b"typed at the lock\r");
+    thread::sleep(Duration::from_millis(500));
+    assert!(!received().contains("typed at the lock"));
+    // The terminal reads again: the first thing to appear is the lock.
+    workspace
+        .stalled
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    workspace.wait_text("LOCKED");
+    workspace.send(format!("{PASSWORD}\r").as_bytes());
+    workspace.wait_text("Tab 1 of 1");
+    workspace.send(b"after\r");
+    wait_until(|| received().contains("after"));
+    let received = received();
+    assert!(!received.contains("typed at the lock"), "{received}");
+    assert!(!received.contains(PASSWORD), "{received}");
     workspace.wait_text("LOCKED");
     workspace.send(b"\x03");
     wait_until(|| workspace.child.try_wait().unwrap().is_some());

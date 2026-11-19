@@ -453,6 +453,25 @@ impl App {
         self.prefix = false;
         self.port_prompt = None;
     }
+    /// Applies the idle deadline. Returns whether the interface was locked
+    /// just now, in which case whatever input is at hand must be dropped.
+    /// A password prompt left open is an abandoned terminal too: past the
+    /// deadline it becomes a lock that cannot be dismissed.
+    fn enforce_idle(&mut self) -> bool {
+        if !self.idle.expired() {
+            return false;
+        }
+        match &mut self.lock {
+            None => {
+                self.engage_lock();
+                true
+            }
+            Some(lock) => {
+                lock.cancellable = false;
+                false
+            }
+        }
+    }
     /// Starts a backup with the local key a password has just yielded, if
     /// one is configured. This is the only moment a backup can be made:
     /// the key that opens its settings is not kept.
@@ -737,16 +756,8 @@ pub async fn run(
         if let Some(error) = saver.poll().await {
             app.message = (app.text.ui.language_not_saved)(&error.to_string());
         }
-        if app.idle.expired() {
-            match &mut app.lock {
-                None => {
-                    app.engage_lock();
-                    discard_pending_input()?;
-                }
-                // A password prompt left open is an abandoned terminal too,
-                // and from here on it cannot be dismissed.
-                Some(lock) => lock.cancellable = false,
-            }
+        if app.enforce_idle() {
+            discard_pending_input()?;
         }
         if let Some(lock) = &mut app.lock
             && let Some(local) = lock.poll(app.text)
@@ -944,10 +955,15 @@ pub async fn run(
                 _ = refresh.tick() => None,
             }
         };
-        if let Some(event) = event
-            && !app.event(event)?
-        {
-            break;
+        if let Some(event) = event {
+            // The wait above may have outlasted the deadline. Input that
+            // arrives after it is not the owner's: it is dropped, and it
+            // neither postpones the lock nor dismisses a prompt.
+            if app.enforce_idle() {
+                discard_pending_input()?;
+            } else if !app.event(event)? {
+                break;
+            }
         }
     }
     Ok(())
@@ -1114,6 +1130,35 @@ mod tests {
         app.engage_lock();
         assert!(app.event(Event::Key(esc)).unwrap());
         assert!(app.lock.is_some());
+    }
+
+    #[test]
+    fn input_that_arrives_past_the_deadline_neither_acts_nor_postpones_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = locked_app(dir.path());
+        app.lock = None;
+        app.active = None;
+        app.idle = Idle::new(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(30));
+        // What the main loop does with an event it waited too long for.
+        assert!(app.enforce_idle(), "the deadline had passed");
+        assert!(app.lock.is_some());
+        assert!(app.idle.expired(), "locking must not restart the clock");
+        // Already locked: nothing more to engage, nothing to drop.
+        assert!(!app.enforce_idle());
+
+        // A backup prompt left open past the deadline can no longer be
+        // dismissed, so a late Esc does not bring the dashboard back.
+        app.lock = Some(lock::Lock::for_backup());
+        assert!(!app.enforce_idle());
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(app.event(Event::Key(esc)).unwrap());
+        assert!(app.lock.is_some());
+        // Before the deadline nothing is enforced.
+        app.lock = None;
+        app.idle = Idle::new(Duration::from_secs(300));
+        assert!(!app.enforce_idle());
+        assert!(app.lock.is_none());
     }
 
     #[test]

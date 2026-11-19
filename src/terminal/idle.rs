@@ -62,20 +62,33 @@ impl Activity {
                 self.string_since = Some(Instant::now());
                 false
             }
-            [0x1b, b'[', parameters @ .., last] => !is_report(parameters, *last),
+            // The legacy mouse report: three coordinate bytes after `M`.
+            [0x1b, b'[', b'M', _, _, _] => true,
+            [0x1b, b'[', parameters @ .., last] => is_key(parameters, *last),
             _ => !bytes.is_empty(),
         }
     }
 }
 
-/// Control sequences a terminal sends unprompted or in answer to a query:
-/// cursor position (`R`), device attributes (`c`), status (`n`), focus
-/// (`I`, `O`), window size (`t`), mode (`$y`) and keyboard flags (`?u`).
-/// Mouse reports end in `M` or `m` and are a person's doing.
-fn is_report(parameters: &[u8], last: u8) -> bool {
+/// Whether a control sequence is one a keyboard or a mouse sends.
+///
+/// This lists what people do, not what terminals answer: there are many
+/// kinds of report (cursor position, device attributes, status, focus,
+/// window size, modes, terminal parameters, graphics) and new ones appear,
+/// while keys are few. A sequence not listed here does not postpone the
+/// lock. Plain F3 is the one key given up: without modifiers some terminals
+/// send it as `CSI R`, which is also how a cursor position ends.
+fn is_key(parameters: &[u8], last: u8) -> bool {
+    // `?` and `>` mark private answers, such as `CSI ? 1 u` or `CSI ? … S`.
+    let private = matches!(parameters.first(), Some(b'?' | b'>'));
     match last {
-        b'R' | b'c' | b'n' | b'I' | b'O' | b't' | b'y' => true,
-        b'u' => parameters.first() == Some(&b'?'),
+        // Editing and function keys.
+        b'~' => true,
+        // Arrows, Home, End, keypad centre, F1, F2, F4, Shift+Tab, and the
+        // keys of the extended keyboard protocol.
+        b'A'..=b'F' | b'H' | b'P' | b'Q' | b'S' | b'Z' | b'u' => !private,
+        // Mouse reports end in `M` or `m`.
+        b'M' | b'm' => true,
         _ => false,
     }
 }
@@ -113,12 +126,21 @@ mod tests {
             b"\r",
             b"\x03",
             b"\x1b",
+            b"\x1bx",
+            b"\x1bO",
             b"\x1b[A",
             b"\x1b[1;5C",
+            b"\x1b[H",
+            b"\x1b[F",
+            b"\x1b[Z",
+            b"\x1b[1;2P",
+            b"\x1b[1;2S",
             b"\x1b[3~",
+            b"\x1b[15;5~",
             b"\x1b[<0;10;5M",
             b"\x1b[<0;10;5m",
             b"\x1b[M !!",
+            b"\x1b[M\x20\x52\x63",
             b"\x1b[13;2u",
             "é".as_bytes(),
         ] {
@@ -130,15 +152,32 @@ mod tests {
     fn what_the_terminal_answers_on_its_own_is_not() {
         let mut activity = Activity::default();
         for input in [
+            // Cursor position, plain and DEC.
             &b"\x1b[24;80R"[..],
+            b"\x1b[?24;80R",
+            // Device attributes, primary and secondary.
             b"\x1b[?62;22c",
             b"\x1b[>0;276;0c",
+            // Status and colour-scheme reports.
             b"\x1b[0n",
+            b"\x1b[?997;1n",
+            // Focus in and out.
             b"\x1b[I",
             b"\x1b[O",
+            // Window size and in-band resize.
             b"\x1b[8;24;80t",
+            b"\x1b[48;24;80;480;1600t",
+            // Mode report.
             b"\x1b[?2026;2$y",
+            // Keyboard protocol flags.
             b"\x1b[?1u",
+            // Terminal parameters, which xterm sends in VT100 mode.
+            b"\x1b[2;1;1;112;112;1;0x",
+            // Graphics attributes.
+            b"\x1b[?2;0;4096;4096S",
+            // Nothing this code has heard of counts as a key.
+            b"\x1b[1;2;3w",
+            b"\x1b[?1;2{",
             b"",
         ] {
             assert!(!activity.is_user(input), "{input:?}");

@@ -441,11 +441,8 @@ async fn run_inner(
                 continue;
             }
             if let Some(event) = paste.push(byte) {
-                // Only what a person did moves the deadline; what the
-                // terminal answers by itself does not.
-                match &event {
-                    PasteEvent::Bytes(bytes) if !activity.is_user(bytes) => {}
-                    _ => idle.touch(),
+                if is_input(&event, &mut activity) {
+                    idle.touch();
                 }
                 if session.process.is_none() {
                     continue;
@@ -598,6 +595,16 @@ fn local_files(text: &str) -> Option<Vec<String>> {
     }
 }
 
+/// Whether one unit of terminal input is something a person did. Only
+/// that moves the lock deadline; what the terminal answers by itself, to
+/// questions a program on the server may keep asking, does not.
+fn is_input(event: &PasteEvent, activity: &mut Activity) -> bool {
+    match event {
+        PasteEvent::Bytes(bytes) => activity.is_user(bytes),
+        PasteEvent::Paste(_) => true,
+    }
+}
+
 enum PasteEvent {
     Bytes(Vec<u8>),
     Paste(Vec<u8>),
@@ -689,6 +696,63 @@ mod tests {
         assert_eq!(raw, b"\x1b_Gi=1;OK\x1b\\");
         assert_eq!(pasted, b"hello");
     }
+    /// Whether anything in `chunks`, read from the terminal in that
+    /// fragmentation, would postpone the lock.
+    fn postpones_the_lock(chunks: &[&[u8]]) -> bool {
+        let mut router = PasteRouter::default();
+        let mut activity = Activity::default();
+        let mut touched = false;
+        for chunk in chunks {
+            for &byte in *chunk {
+                if let Some(event) = router.push(byte) {
+                    touched |= is_input(&event, &mut activity);
+                }
+            }
+        }
+        touched
+    }
+
+    #[test]
+    fn a_server_that_keeps_querying_the_terminal_cannot_postpone_the_lock() {
+        // Everything a program can make the terminal say without anyone
+        // touching it, whole and split at awkward places.
+        let replies: [&[&[u8]]; 9] = [
+            &[b"\x1b[24;80R"],
+            &[b"\x1b[", b"24;", b"80R"],
+            &[b"\x1b", b"[?62;22c\x1b[>0;276;0c"],
+            &[b"\x1b[0n\x1b[I\x1b[O"],
+            &[b"\x1b[2;1;1;112;112;1;0x"],
+            &[b"\x1b[?2;0;4096;", b"4096S\x1b[8;24;80t"],
+            &[b"\x1b]11;rgb:1e1e/1e1e/1e1e\x07"],
+            &[b"\x1b]", b"10;rgb:ffff/", b"ffff/ffff\x1b\\"],
+            &[b"\x1bP1$r0m\x1b\\", b"\x1b[?2026;2$y"],
+        ];
+        for reply in replies {
+            assert!(!postpones_the_lock(reply), "{reply:?}");
+        }
+        // The same answers, repeated as a polling program would cause.
+        let polling: Vec<&[u8]> = std::iter::repeat_n(&b"\x1b[24;80R\x1b[0n"[..], 200).collect();
+        assert!(!postpones_the_lock(&polling));
+    }
+
+    #[test]
+    fn typing_pasting_and_the_mouse_do_postpone_it() {
+        let input: [&[&[u8]]; 8] = [
+            &[b"l"],
+            &[b"\r"],
+            &[b"\x1b[A"],
+            &[b"\x1b", b"[", b"1;5", b"C"],
+            &[b"\x1b[<0;10;5M"],
+            &[b"\x1b[M", b" !!"],
+            &[b"\x1b[200~pasted\x1b[201~"],
+            // A key right after an answer still counts.
+            &[b"\x1b[24;80R", b"x"],
+        ];
+        for bytes in input {
+            assert!(postpones_the_lock(bytes), "{bytes:?}");
+        }
+    }
+
     #[test]
     fn fragmented_cursor_and_mouse_replies_are_grouped_for_translation() {
         let mut router = PasteRouter::default();
