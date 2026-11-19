@@ -19,8 +19,11 @@ or any `cfg` on macOS, also lint the Linux build (once:
 `rustup target add x86_64-unknown-linux-musl`):
 
 ```sh
-cargo clippy --locked --all-targets --target x86_64-unknown-linux-musl -- -D warnings
+cargo-zigbuild clippy --locked --all-targets --target x86_64-unknown-linux-musl -- -D warnings
 ```
+
+The TLS library compiles C, so the cross build needs a C compiler for Linux:
+`cargo install cargo-zigbuild --locked` and Zig on `PATH`.
 
 On Linux the macOS-only code cannot be checked locally: say so in your report
 and rely on the macOS jobs in CI.
@@ -71,7 +74,10 @@ src/main.rs        runtime entry point, nothing else
 src/cli.rs         arguments and dispatch; one function per mode
 src/agent.rs       remote side: persistent PTYs behind a private socket
 src/config.rs      TOML options, SSH alias discovery, host validation
-src/state.rs       saved sessions and tunnels, instance lock
+src/state.rs       saved sessions and tunnels inside the vault file, instance lock
+src/vault/         keys, password slots, sealing; the only home for cryptography
+src/access.rs      asking for the password on the terminal
+src/backup/        encrypted backup: object format, collector, R2 client, sync, restore
 src/tunnel.rs      supervised forwards
 src/i18n/          message catalog: one file per language
 src/hints.rs       layout of the key hints in both footers
@@ -98,6 +104,12 @@ Integration tests are modules of `tests/it/main.rs` and drive the real binary.
   `agent::UNAVAILABLE`, the `--version` line, the agent's JSON and the upload
   reply stay byte-for-byte, because installed agents and clients of the same
   version must keep understanding each other.
+- **Secrets:** keys and passwords live in `vault::Key` or `Zeroizing`
+  buffers and are never printed, logged, put in an error message, an
+  argument or an environment variable. New cryptography goes in `src/vault/`
+  and uses the primitives already there; anything read from the vault file or
+  from the backup object is bounded and validated before it is used, also
+  after it authenticates. Argon2id and network requests run off the runtime.
 - **Remote commands are a security boundary.** Anything interpolated into a
   command that runs on the server goes through `remote::ssh::shell_path` or
   `shell_words::quote`, and host names through `config::valid_host`. Add a
@@ -121,8 +133,9 @@ Integration tests are modules of `tests/it/main.rs` and drive the real binary.
 - **Always:** update `README.md` and the `Unreleased` section of
   `CHANGELOG.md` when behaviour visible to users changes.
 - **Ask first:** adding a dependency; raising `rust-version`; changing lint,
-  CI or `deny.toml` policy; changing the agent wire protocol or the state file
-  formats, which must stay compatible with installed agents and saved sessions.
+  CI or `deny.toml` policy; changing the agent wire protocol, the vault file or
+  the backup object format, which must stay compatible with installed agents,
+  saved vaults and backups already in a bucket.
 - **Never:** weaken a lint or a test to make a change pass; connect to real
-  hosts or touch the user's clipboard from tests; commit secrets, private host
+  hosts, a real bucket or the user's clipboard from tests; commit secrets, private host
   names or anything under `dist/`.

@@ -102,7 +102,7 @@ On the server, you can inspect and end a specific session:
 ~/.local/bin/assh agent kill NAME
 ```
 
-The client stores the host, the remote identifier and the custom title in `~/.local/state/assh/sessions.json`. Mirrors created from the interface live in the internal state file `tunnels.json`, saved automatically in the same directory; neither file needs to be created or edited by the user. Writes are atomic and the directory has an instance lock. Credentials and terminal content are not written to this history.
+The client stores the host, the remote identifier and the custom title of each tab, and the mirrors created from the interface, in the sealed file `~/.local/state/assh/vault` (see [Password and lock](#password-and-lock)). Every change replaces the file atomically and the directory has an instance lock. Terminal content is not written to this history.
 
 ## Shortcuts
 
@@ -139,8 +139,43 @@ In the dashboard:
 | `x` | Remove the selected mirror |
 | `r` | Reconnect the clients of the saved sessions |
 | `h` | Refresh SSH aliases |
+| `b` | Back up now; asks for the password, `Esc` declines |
 | `l` | Switch the interface language; the choice is saved |
 | `q` | Quit |
+
+## Password and lock
+
+The dashboard, `assh connect` and `assh supervise` ask for a password before anything is read or started. The first run asks you to choose it (at least 12 characters); `assh password` changes it. There is no recovery: a forgotten password loses the saved tabs and the backup.
+
+- **Lock.** After `auto_lock_seconds` (300 by default) without a key, paste or mouse action, the dashboard or the attached terminal is replaced by a lock view. Tunnels and sessions keep running; nothing typed at the lock reaches a server. `Ctrl+C` leaves assh from the lock view.
+- **At rest.** Saved tabs, mirrors, the backup key and the R2 credentials live in one file, `vault`, sealed with XChaCha20-Poly1305 under a key that Argon2id (128 MiB, three passes) derives from the password. No hash of the password is stored: checking it is opening the vault.
+- **Without a terminal.** When standard input is not a terminal, its first line is the password, so a service manager can run `assh supervise < /path/to/password-file`. The password is never taken from arguments or the environment.
+- **Password-free.** `upload`, `download`, `deploy`, `hosts`, `check`, `init` and the remote `agent` and `file` modes touch no saved state and ask for nothing.
+
+What this does **not** protect: `config.toml` (including tunnels declared there) and `~/.ssh` stay as they are on disk, so use full-disk encryption for those; someone at an unlocked shell can run `ssh` directly; malware running as you while assh is unlocked can read its memory; and a short or guessable password can be found by trying passwords against a stolen copy of the vault or of the backup, which Argon2id only slows down.
+
+## Encrypted backup to Cloudflare R2
+
+```sh
+assh backup setup      # Where the backup lives; starts it, or joins an existing one
+assh backup sync       # Back up now
+assh backup status     # Where it is, which installations and how many snapshots
+assh backup restore    # Extract the newest snapshot into a new directory
+assh backup rekey      # New backup key; other installations join again
+```
+
+A backup is one object in an R2 bucket. It holds, for each installation, up to 20 snapshots of: `config.toml`, the saved tabs and mirrors, the interface language, the `ssh_config` file with everything it includes, and the private keys it names through `IdentityFile` plus the default `~/.ssh/id_*` keys, with their `.pub` and `-cert.pub` files. Files that resolve outside the home directory are left out unless listed under `[backup] include` in `config.toml`; each file is limited to 1 MiB.
+
+- **Sealed before it leaves.** The object is compressed with zstd and sealed on your machine under a random backup key; R2 stores ciphertext and never sees a name or a key. A file identical across snapshots or installations is stored once.
+- **Needs the password, every time.** The backup key and the R2 credentials open only with the key a password yields, and assh does not keep that key. So a backup runs when the password has just been entered: at start, after unlocking, and with `b` in the dashboard.
+- **Several passwords, one backup.** The backup key is wrapped once per enrolled password. On a second machine with a different password, `assh backup setup` asks once for a password that already opens the backup, then adds that machine's own; from then on both open it. `assh backup status` shows how many are enrolled.
+- **Nothing is overwritten blindly.** The object is replaced only if it is still the version that was read. A missing object, an older copy put back, or another backup in the same place stop the sync with a message that names the flag to continue (`--recreate`, `--accept-older`) instead of being written over.
+- **Restoring stages.** `assh backup restore` writes the files into a new directory (`~/assh-restore-TIME`, or `--to DIR`), readable by you only, and replaces nothing; you move what you want into place. `--tabs` also merges the snapshot's tabs and mirrors into this installation. `--from NAME` picks an installation and `--snapshot N` an older snapshot.
+- **After a leak.** `assh password` re-keys the local vault and replaces this installation's password in the backup at the next sync. Copies of the backup taken earlier still open with the old password, so also run `assh backup rekey`, which replaces the backup key itself, and rotate the R2 API token.
+
+Create an R2 API token with object read and write access to one bucket. `assh backup setup` asks for the Cloudflare account id (or the endpoint URL of a jurisdiction such as `https://ACCOUNT.eu.r2.cloudflarestorage.com`), the bucket, the token's access key id and secret, and a name for the installation.
+
+**Quantum resistance.** Everything that protects the data at rest is symmetric: Argon2id, HKDF-SHA256 and XChaCha20-Poly1305 with 256-bit keys, which a quantum computer weakens to about 128 bits rather than breaks. No public-key cryptography is involved in the vault or in the backup. In transit, assh offers TLS 1.3 with only the hybrid post-quantum key exchange X25519MLKEM768. If an endpoint does not support it, setup says so and asks before allowing classical X25519 for that endpoint (`--allow-classical-tls` answers in advance); since the object is already sealed, a recorded classical session would reveal only object names and sizes. `assh backup status` shows which mode is in use. None of this helps against a weak password.
 
 ## Language
 
@@ -190,6 +225,8 @@ assh hosts
 assh --lang pt-BR dashboard        # One run in another language
 assh help connect                  # Same as: assh connect --help
 assh check                         # Validates TOML/aliases and ssh -V, without connecting
+assh password                      # Changes the access password
+assh backup status                 # See "Encrypted backup to Cloudflare R2"
 assh dashboard --no-restore        # Enabled tunnels still start
 assh connect devbox --name work    # Opens directly; Ctrl+B,d reaches the dashboard
 assh upload devbox ./image.png     # Prints the remote path created
@@ -202,9 +239,12 @@ assh download devbox /remote/path  # Prints the local path created
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo nextest run --locked         # or: cargo test --locked
+# Lint the Linux build from macOS (the TLS library has C code, so Zig is the cross compiler):
+cargo-zigbuild clippy --locked --all-targets --target x86_64-unknown-linux-musl -- -D warnings
 cargo deny check
 
-# Optional live test: requires a binary built for the server.
+# Optional live test against a real server. Not yet ported to the access
+# password and the sealed vault: it stops with a message until it is.
 python3 scripts/test-real-ssh.py --host devbox \
   --binary dist/assh-macos-arm64 --native-clipboard
 ```
@@ -232,12 +272,15 @@ Those scenarios last passed on 2026-11-02 against a Linux x86_64 host (UID 1000)
 | `src/main.rs`, `src/cli.rs` | Runtime entry point; argument definitions and dispatch to each mode |
 | `src/agent.rs` | Persistent PTYs, private socket and replay on the remote side |
 | `src/config.rs` | TOML options and the SSH alias index |
-| `src/state.rs` | Session and tunnel history, instance lock |
+| `src/state.rs` | Session and tunnel history inside the vault file, instance lock |
+| `src/vault.rs`, `src/vault/file.rs` | Keys, password slots and sealing; the layout of the vault file |
+| `src/access.rs` | Asking for the password on the terminal: first password, unlock, change |
+| `src/backup.rs`, `src/backup/` | Encrypted backup: `archive` (object format), `collect` (what goes in), `remote` (R2 client and TLS), `sync` (merge and conditional write), `restore`, `command` (`assh backup …`) |
 | `src/tunnel.rs` | Supervision of forwards |
-| `src/ui.rs`, `src/ui/dashboard.rs` | Dashboard, session selection and layout |
+| `src/ui.rs`, `src/ui/dashboard.rs`, `src/ui/lock.rs` | Dashboard, session selection and layout; the lock view |
 | `src/i18n.rs`, `src/i18n/` | Languages and the message catalog: one file per language |
 | `src/hints.rs` | Layout of the key hints shared by both footers |
-| `src/terminal/` | `direct` (transparent terminal, shortcuts, pastes), `session` (SSH/PTY client and background preview), `status` (session state as data), `footer` (persistent help and reserved rows), `scroll` (local history and mouse), `parser`, `async_io` (readiness-driven descriptors) |
+| `src/terminal/` | `direct` (transparent terminal, shortcuts, pastes), `session` (SSH/PTY client and background preview), `status` (session state as data), `footer` (persistent help and reserved rows), `scroll` (local history and mouse), `idle` (the lock deadline and what counts as input), `parser`, `async_io` (readiness-driven descriptors) |
 | `src/remote/` | `ssh` (OpenSSH arguments, quoting, backoff), `bootstrap` (platform detection and rootless installation), `transfer` (deploy, binary transfer, clipboard paste) |
 | `src/platform/` | `clipboard` (native macOS pasteboard), `share` (delivering uploads to the session user on Linux) |
 | `tests/it/` | Integration tests that drive the real binary |

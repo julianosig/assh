@@ -8,6 +8,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- An access password: the dashboard, `connect` and `supervise` ask for it
+  before anything is read or started, and `assh password` changes it.
+- Automatic lock after `auto_lock_seconds` (300) without input, in the
+  dashboard and in the attached terminal. Tunnels and sessions keep running.
+- `assh backup setup | sync | status | restore | rekey`: an encrypted backup
+  to Cloudflare R2 of the configuration, saved tabs and mirrors, `ssh_config`
+  and the private keys it names. Several installations with different
+  passwords share one backup. It runs whenever the password is entered and
+  with `b` in the dashboard.
+- `[backup] include` in `config.toml` lists files outside the home directory
+  that the backup may contain.
 - The interface, error messages and command-line help in English and
   Brazilian Portuguese, chosen by `--lang`, `ASSH_LANG`, the dashboard's `l`
   key (saved in `settings.json`) or the locale.
@@ -18,6 +29,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking:** saved tabs and mirrors moved from `sessions.json` and
+  `tunnels.json` into the sealed `vault` file. They are migrated when the
+  first password is chosen and can no longer be read or edited by hand.
+- **Breaking:** `assh supervise` needs the password: on a terminal it asks;
+  otherwise it reads the first line of standard input.
 - English is the default language; Portuguese follows the locale or an
   explicit choice.
 - Both footers group keys by what they act on, in one key style, and list
@@ -34,6 +50,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A saved change survives a power loss once the save returns: the state
+  directory is synced after the atomic rename.
 - State files are written through an exclusively created temporary file,
   so a file or link planted in the state directory is never followed.
 

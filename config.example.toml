@@ -11,6 +11,13 @@ reconnect_max_seconds = 60
 # The interface asks for the password again after this long without input.
 auto_lock_seconds = 300
 
+# The backup includes ssh_config and the keys it names when they are under the
+# home directory. List here any file elsewhere that it may also include. Where
+# the backup lives and its credentials are not kept in this file: `assh backup
+# setup` asks for them and stores them sealed.
+# [backup]
+# include = ["/etc/ssh/ssh_config.d/work.conf"]
+
 # Tunnels authenticate with keys/ssh-agent (BatchMode=yes).
 # Disabled examples: enable only the ones you need.
 [[tunnels]]
