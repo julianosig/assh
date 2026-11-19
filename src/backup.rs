@@ -836,9 +836,7 @@ pub mod tests {
         std::fs::create_dir_all(home.path().join(".ssh")).unwrap();
         std::fs::write(home.path().join(".ssh/config"), "Host prod\n").unwrap();
         let fifo = home.path().join(".config/assh/config.toml");
-        let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
-        // SAFETY: `name` is a valid NUL-terminated string that outlives the call.
-        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        crate::platform::make_fifo(&fifo);
         let job = job(home.path(), "[]");
         let (done, result) = std::sync::mpsc::channel();
         std::thread::spawn(move || {

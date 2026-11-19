@@ -38,8 +38,10 @@ pub fn disable_core_dumps() -> std::io::Result<()> {
     // keeps other processes of the same user from attaching to it.
     #[cfg(target_os = "linux")]
     {
+        // prctl is variadic and reads every argument as an unsigned long.
+        let zero: libc::c_ulong = 0;
         // SAFETY: PR_SET_DUMPABLE takes integers and touches no memory.
-        if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
+        if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, zero, zero, zero, zero) } != 0 {
             return Err(std::io::Error::last_os_error());
         }
     }
@@ -103,6 +105,15 @@ pub fn open_without_links(path: &std::path::Path) -> std::io::Result<std::fs::Fi
     Ok(std::fs::File::from(opened))
 }
 
+/// Makes a FIFO at `path`, for tests of readers that must not wait on one.
+#[cfg(test)]
+pub fn make_fifo(path: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` is a valid NUL-terminated string that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,9 +167,7 @@ mod tests {
     fn opening_a_fifo_does_not_wait_for_a_writer() {
         let dir = tempfile::tempdir().unwrap();
         let fifo = dir.path().canonicalize().unwrap().join("fifo");
-        let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
-        // SAFETY: `name` is a valid NUL-terminated string that outlives the call.
-        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        make_fifo(&fifo);
         let (done, opened) = std::sync::mpsc::channel();
         std::thread::spawn(move || done.send(open_without_links(&fifo).is_ok()));
         assert_eq!(

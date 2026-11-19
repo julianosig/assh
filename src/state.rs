@@ -906,9 +906,7 @@ mod tests {
         assert!(Store::open(&state).is_err());
         assert_eq!(fs::read_to_string(&victim).unwrap(), "untouched");
         fs::remove_file(state.join(VAULT_FILE)).unwrap();
-        let path = std::ffi::CString::new(state.join(VAULT_FILE).to_str().unwrap()).unwrap();
-        // SAFETY: `path` is a valid NUL-terminated string that outlives the call.
-        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        crate::platform::make_fifo(&state.join(VAULT_FILE));
         // The open must fail at once instead of waiting for a writer.
         let (done, opened) = std::sync::mpsc::channel();
         let state_dir = state.clone();
@@ -979,9 +977,7 @@ mod tests {
         // Made with the system call, not the `mkfifo` program: a process
         // spawned here would briefly hold copies of the sockets and locks
         // that other tests of this binary expect to see released.
-        let path = std::ffi::CString::new(settings.as_os_str().as_encoded_bytes()).unwrap();
-        // SAFETY: `path` is a NUL-terminated string that outlives the call.
-        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        crate::platform::make_fifo(&settings);
         let (done, result) = std::sync::mpsc::channel();
         let state_dir = dir.path().to_path_buf();
         std::thread::spawn(move || done.send(saved_language(&state_dir)));

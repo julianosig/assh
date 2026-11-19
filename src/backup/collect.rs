@@ -231,10 +231,17 @@ fn scan(
                     // OpenSSH resolves a relative Include against ~/.ssh.
                     pattern = sources.home.join(".ssh").join(pattern);
                 }
+                // `**` walks whole trees, through linked directories too;
+                // no ssh_config needs it, and nothing here follows it.
+                if word.contains("**") {
+                    collected.skipped.insert((word, Skipped::Unresolvable));
+                    continue;
+                }
                 let Ok(matches) = glob::glob(&pattern.to_string_lossy()) else {
                     continue;
                 };
-                for included in matches.flatten() {
+                // The expansion itself is bounded, not only what is kept.
+                for included in matches.flatten().take(MAX_CONFIGS) {
                     scan(
                         sources,
                         &included,
@@ -571,9 +578,7 @@ mod tests {
     fn fifos_directories_and_oversized_files_are_skipped_without_waiting() {
         let home = Home::new();
         let fifo = home.home().join(".ssh/fifo_key");
-        let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
-        // SAFETY: `name` is a valid NUL-terminated string that outlives the call.
-        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        crate::platform::make_fifo(&fifo);
         fs::create_dir(home.home().join(".ssh/dir_key")).unwrap();
         home.write("home/.ssh/huge_key", &"x".repeat(FILE_LIMIT as usize + 1));
         home.write("home/.ssh/exact_key", &"x".repeat(FILE_LIMIT as usize));
@@ -634,6 +639,29 @@ mod tests {
                 ("~/.ssh/%h_key", Skipped::Unresolvable),
             ]
         );
+    }
+
+    #[test]
+    fn an_include_cannot_send_the_collector_across_the_home_directory() {
+        let home = Home::new();
+        home.write(
+            "home/.ssh/config",
+            "Include ~/**/*.conf\nInclude conf.d/*\n",
+        );
+        home.write("home/deep/tree/a.conf", "IdentityFile ~/.ssh/k\n");
+        for index in 0..MAX_CONFIGS + 20 {
+            home.write(&format!("home/.ssh/conf.d/{index:03}.conf"), "Host x\n");
+        }
+        let collected = home.collect();
+        assert!(
+            collected
+                .skipped
+                .contains(&("~/**/*.conf".into(), Skipped::Unresolvable))
+        );
+        assert!(!paths(&collected).iter().any(|path| path.contains("deep")));
+        // The main file, then at most as many included ones as are followed.
+        assert!(collected.entries.len() <= MAX_CONFIGS);
+        assert!(collected.entries.len() > 1);
     }
 
     #[test]
