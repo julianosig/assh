@@ -162,16 +162,6 @@ pub fn line(label: &str) -> Result<String> {
     Ok(read_line(std::io::stdin().lock())?.trim().to_string())
 }
 
-/// Asks a yes-or-no question; anything but a clear yes is no. Without a
-/// terminal nobody can answer, so the answer is no.
-pub fn confirm(question: &str) -> Result<bool> {
-    if !std::io::stdin().is_terminal() {
-        return Ok(false);
-    }
-    let answer = line(question)?.to_lowercase();
-    Ok(i18n::t().access.yes.contains(&answer.as_str()))
-}
-
 /// One line of `input` without its line ending. An input that ends before
 /// any line is an error, not an empty password.
 fn read_line(mut input: impl BufRead) -> Result<Zeroizing<String>> {

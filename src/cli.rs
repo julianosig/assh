@@ -178,10 +178,7 @@ fn localized(text: &'static Text) -> Command {
         .mut_subcommand("password", |sub| sub.about(c.password))
         .mut_subcommand("backup", |sub| {
             sub.about(c.backup)
-                .mut_subcommand("setup", |sub| {
-                    sub.about(c.backup_setup)
-                        .mut_arg("allow_classical_tls", |arg| arg.help(c.allow_classical_tls))
-                })
+                .mut_subcommand("setup", |sub| sub.about(c.backup_setup))
                 .mut_subcommand("sync", |sub| {
                     sub.about(c.backup_sync)
                         .mut_arg("recreate", |arg| arg.help(c.recreate))

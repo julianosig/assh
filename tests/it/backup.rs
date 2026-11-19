@@ -232,10 +232,9 @@ fn two_installations_with_different_passwords_share_one_backup() {
         assert!(status.contains("2 enrolled passwords"), "{status}");
         assert!(status.contains("laptop: 1 snapshots"), "{status}");
         assert!(status.contains("desktop: 1 snapshots"), "{status}");
-        assert!(
-            status.contains("post-quantum key exchange only"),
-            "{status}"
-        );
+        // The bucket is plain HTTP on this machine: no key exchange took
+        // place, so none is claimed.
+        assert!(!status.contains("Transport"), "{status}");
     }
 
     // The desktop gets the laptop's files back, staged in a new directory.

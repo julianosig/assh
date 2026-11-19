@@ -20,12 +20,7 @@ use zeroize::Zeroizing;
 pub enum Action {
     /// Connects this installation to a backup: starts a new one, or joins
     /// the one already stored there with a password that opens it.
-    Setup {
-        /// Accepts classical TLS when the endpoint lacks the post-quantum
-        /// key exchange, without asking.
-        #[arg(long)]
-        allow_classical_tls: bool,
-    },
+    Setup,
     /// Backs up now.
     Sync {
         /// Starts a new backup object when the previous one is gone.
@@ -73,10 +68,8 @@ pub async fn run(action: Action, context: Paths) -> Result<()> {
     let store = Store::open(&context.state_dir)?;
     let (password, local) = access::unlock_with_password(&store).await?;
     match action {
-        Action::Setup {
-            allow_classical_tls,
-        } => {
-            setup(&store, password, &local, allow_classical_tls).await?;
+        Action::Setup => {
+            setup(&store, password, &local).await?;
             report(backup(&store, &context, local, sync::Options::default()).await?)
         }
         Action::Sync {
@@ -120,12 +113,7 @@ fn configured(store: &Store, local: &Key) -> Result<Settings> {
 
 /// Asks where the backup lives, enrols this installation and saves the
 /// settings. Nothing is written remotely yet.
-async fn setup(
-    store: &Store,
-    password: Zeroizing<String>,
-    local: &Key,
-    allow_classical_tls: bool,
-) -> Result<()> {
+async fn setup(store: &Store, password: Zeroizing<String>, local: &Key) -> Result<()> {
     let (settings, enrolled) = tokio::task::spawn_blocking(move || {
         let text = &i18n::t().backup;
         eprintln!("{}", text.setup_intro);
@@ -140,7 +128,7 @@ async fn setup(
             "assh-{}",
             crate::vault::hex::encode(&crate::vault::random_bytes(2)?)
         );
-        let mut account = Account {
+        let account = Account {
             endpoint: remote::endpoint(&access::line(text.ask_endpoint)?)?,
             bucket: access::line(text.ask_bucket)?,
             object: or(
@@ -149,7 +137,6 @@ async fn setup(
             ),
             access_key_id: access::line(text.ask_access_key)?,
             secret_access_key: access::secret(text.ask_secret)?,
-            allow_classical_tls,
             label: or(
                 access::line(&(text.ask_label)(&default_label))?,
                 &default_label,
@@ -164,37 +151,14 @@ async fn setup(
             tries -= 1;
             access::secret(text.ask_existing_password)
         };
-        loop {
-            let remote = remote::R2::new(
-                &remote::Location {
-                    endpoint: &account.endpoint,
-                    bucket: &account.bucket,
-                    object: &account.object,
-                    access_key_id: &account.access_key_id,
-                    secret_access_key: &account.secret_access_key,
-                },
-                if account.allow_classical_tls {
-                    remote::Tls::AllowClassical
-                } else {
-                    remote::Tls::PostQuantum
-                },
-            )?;
-            match super::enrol(&account, &remote, &password, &mut ask) {
-                Ok(done) => return Ok(done),
-                // Only a server that refused the post-quantum exchange is
-                // offered the classical one, and only if the person agrees.
-                Err(error)
-                    if !account.allow_classical_tls && remote::key_exchange_refused(&error) =>
-                {
-                    eprintln!("{}", text.tls_refused);
-                    if !access::confirm(text.ask_allow_classical)? {
-                        return Err(error);
-                    }
-                    account.allow_classical_tls = true;
-                }
-                Err(error) => return Err(error),
-            }
-        }
+        let remote = remote::R2::new(&remote::Location {
+            endpoint: &account.endpoint,
+            bucket: &account.bucket,
+            object: &account.object,
+            access_key_id: &account.access_key_id,
+            secret_access_key: &account.secret_access_key,
+        })?;
+        super::enrol(&account, &remote, &password, &mut ask)
     })
     .await??;
     // Setting up again for the backup this installation is already in keeps
@@ -275,6 +239,18 @@ fn when(seconds: u64) -> String {
         .map_or_else(|| seconds.to_string(), |time| time.to_string())
 }
 
+/// How the connection that was just used is protected; nothing to say
+/// when there was none, or none with a key exchange.
+fn transport_line(
+    key_exchange: Option<remote::KeyExchange>,
+    text: &'static i18n::Text,
+) -> Option<&'static str> {
+    key_exchange.map(|key_exchange| match key_exchange {
+        remote::KeyExchange::PostQuantum => text.backup.status_tls_post_quantum,
+        remote::KeyExchange::Classical => text.backup.status_tls_classical,
+    })
+}
+
 async fn status(store: &Store, local: Key) -> Result<()> {
     let mut settings = configured(store, &local)?;
     let text = &i18n::t().backup;
@@ -285,14 +261,6 @@ async fn status(store: &Store, local: Key) -> Result<()> {
     println!(
         "{}",
         (text.status_installation)(&safe_text(&settings.label))
-    );
-    println!(
-        "{}",
-        if settings.allow_classical_tls {
-            text.status_tls_classical
-        } else {
-            text.status_tls_post_quantum
-        }
     );
     println!(
         "{}",
@@ -308,17 +276,27 @@ async fn status(store: &Store, local: Key) -> Result<()> {
         let seen = settings.generation;
         // Showing an old copy is harmless and useful; it is said to be one.
         let remote = settings.remote()?;
-        let opened = match sync::fetch(&mut settings, &remote, true) {
+        let fetched = sync::fetch(&mut settings, &remote, true);
+        // Said about the connection just made, whatever came of what it
+        // carried: also when the backup turns out missing or unreadable.
+        let mut lines: Vec<String> = transport_line(remote.key_exchange(), i18n::t())
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let opened = match fetched {
             Ok(opened) => opened,
-            Err(sync::Failure::Missing) => return Ok((vec![text.status_absent.into()], None)),
-            Err(failure) => return Err(failure.into()),
+            Err(sync::Failure::Missing) => {
+                lines.push(text.status_absent.into());
+                return Ok((lines, Ok(None)));
+            }
+            Err(failure) => return Ok((lines, Err(failure.into()))),
         };
         let (archive, contents) = (opened.archive, opened.contents);
-        let mut lines = vec![(text.status_object)(
+        lines.push((text.status_object)(
             archive.to_bytes().len(),
             contents.manifest.generation,
             archive.slots().len(),
-        )];
+        ));
         for installation in contents.manifest.installations.values() {
             let latest = installation.snapshots.last();
             lines.push((text.status_row)(
@@ -333,14 +311,15 @@ async fn status(store: &Store, local: Key) -> Result<()> {
         }
         // Looking also learns: what was authenticated here is what the
         // next sync compares against.
-        Ok((lines, Some(settings.sealed(&vault, &local)?)))
+        let sealed = settings.sealed(&vault, &local).map(Some);
+        Ok((lines, sealed))
     })
     .await??;
-    if let Some(sealed) = sealed {
-        store.set_remote(sealed)?;
-    }
     for line in lines {
         println!("{line}");
+    }
+    if let Some(sealed) = sealed? {
+        store.set_remote(sealed)?;
     }
     Ok(())
 }
@@ -445,5 +424,28 @@ pub fn context(home: &Path, state_dir: PathBuf, config: Option<&Path>) -> Paths 
         home: home.to_path_buf(),
         state_dir,
         config: super::config_path(home, config),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::Lang;
+    use remote::KeyExchange;
+
+    #[test]
+    fn the_status_names_the_key_exchange_that_was_used_and_no_other() {
+        for lang in Lang::ALL {
+            let text = lang.text();
+            // No connection with a key exchange: nothing to claim.
+            assert_eq!(transport_line(None, text), None);
+            let hybrid = transport_line(Some(KeyExchange::PostQuantum), text).unwrap();
+            assert!(hybrid.contains("TLS 1.3"), "{hybrid}");
+            assert!(hybrid.contains("X25519MLKEM768"), "{hybrid}");
+            let classical = transport_line(Some(KeyExchange::Classical), text).unwrap();
+            assert!(classical.contains("TLS 1.3"), "{classical}");
+            assert!(classical.contains("(X25519)"), "{classical}");
+            assert!(!classical.contains("MLKEM"), "{classical}");
+        }
     }
 }

@@ -239,7 +239,6 @@ pub struct Backup {
     pub contended: &'static str,
     pub not_configured: &'static str,
     pub interrupted: &'static str,
-    pub tls_refused: &'static str,
     pub setup_intro: &'static str,
     pub ask_endpoint: &'static str,
     pub ask_bucket: &'static str,
@@ -248,7 +247,6 @@ pub struct Backup {
     pub ask_secret: &'static str,
     pub ask_label: fn(&str) -> String,
     pub ask_existing_password: &'static str,
-    pub ask_allow_classical: &'static str,
     pub enrolled_new: &'static str,
     pub enrolled_joined: &'static str,
     pub created: fn(usize) -> String,
@@ -312,8 +310,6 @@ pub struct Access {
     pub cancelled: &'static str,
     pub too_many_attempts: &'static str,
     pub changed: &'static str,
-    /// Answers that mean yes to a yes-or-no question, in lowercase.
-    pub yes: &'static [&'static str],
 }
 
 /// Messages of code that only some targets compile: the macOS clipboard and
@@ -365,7 +361,6 @@ pub struct Cli {
     pub backup_sync: &'static str,
     pub backup_status: &'static str,
     pub backup_rekey: &'static str,
-    pub allow_classical_tls: &'static str,
     pub recreate: &'static str,
     pub accept_older: &'static str,
     pub backup_restore: &'static str,

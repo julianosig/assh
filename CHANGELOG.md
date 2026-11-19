@@ -16,7 +16,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   to Cloudflare R2 of the configuration, saved tabs and mirrors, `ssh_config`
   and the private keys it names. Several installations with different
   passwords share one backup. It runs whenever the password is entered and
-  with `b` in the dashboard.
+  with `b` in the dashboard. Connections use TLS 1.3 with the post-quantum
+  key exchange X25519MLKEM768, or classical X25519 where an endpoint refuses
+  it; `assh backup status` says which.
 - `[backup] include` in `config.toml` lists files outside the home directory
   that the backup may contain.
 - The interface, error messages and command-line help in English and

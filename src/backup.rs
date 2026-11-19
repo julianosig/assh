@@ -26,7 +26,7 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use archive::Archive;
 use collect::{Collected, Skipped, Sources};
-use remote::{Remote, Tls};
+use remote::Remote;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
@@ -41,8 +41,10 @@ pub struct Settings {
     pub object: String,
     pub access_key_id: String,
     pub secret_access_key: Zeroizing<String>,
-    /// The person agreed to classical TLS because the endpoint does not
-    /// offer the post-quantum key exchange.
+    /// No longer consulted: classical TLS is fallen back to without
+    /// asking. The field stays because it is part of the sealed settings,
+    /// which builds before and after this one must both be able to read;
+    /// new settings carry `false`.
     pub allow_classical_tls: bool,
     #[serde(with = "hex")]
     pub backup_id: Vec<u8>,
@@ -129,25 +131,14 @@ impl Settings {
         }
     }
 
-    pub fn tls(&self) -> Tls {
-        if self.allow_classical_tls {
-            Tls::AllowClassical
-        } else {
-            Tls::PostQuantum
-        }
-    }
-
     pub fn remote(&self) -> Result<remote::R2> {
-        remote::R2::new(
-            &remote::Location {
-                endpoint: &self.endpoint,
-                bucket: &self.bucket,
-                object: &self.object,
-                access_key_id: &self.access_key_id,
-                secret_access_key: &self.secret_access_key,
-            },
-            self.tls(),
-        )
+        remote::R2::new(&remote::Location {
+            endpoint: &self.endpoint,
+            bucket: &self.bucket,
+            object: &self.object,
+            access_key_id: &self.access_key_id,
+            secret_access_key: &self.secret_access_key,
+        })
     }
 }
 
@@ -159,7 +150,6 @@ pub struct Account {
     pub object: String,
     pub access_key_id: String,
     pub secret_access_key: Zeroizing<String>,
-    pub allow_classical_tls: bool,
     pub label: String,
 }
 
@@ -221,7 +211,7 @@ pub fn enrol(
         object: account.object.clone(),
         access_key_id: account.access_key_id.clone(),
         secret_access_key: account.secret_access_key.clone(),
-        allow_classical_tls: account.allow_classical_tls,
+        allow_classical_tls: false,
         backup_id,
         backup_key: Zeroizing::new(key.expose().to_vec()),
         epoch,
@@ -512,7 +502,6 @@ pub mod tests {
             object: "assh/backup".into(),
             access_key_id: "AKIAEXAMPLE".into(),
             secret_access_key: Zeroizing::new("very secret access key".into()),
-            allow_classical_tls: false,
             label: label.into(),
         }
     }
@@ -553,6 +542,21 @@ pub mod tests {
         // The key the running interface keeps does not open them.
         assert!(vault.open_remote(&vault.state_key(&local)).is_err());
         assert!(Settings::load(&vault, &Key::random().unwrap()).is_err());
+    }
+
+    #[test]
+    fn the_settings_keep_the_field_that_other_builds_require() {
+        // Classical TLS is no longer something a person allows, but builds
+        // from before refuse settings without the field, and settings
+        // written by them carry it set either way.
+        let written = serde_json::to_value(settings(1)).unwrap();
+        assert_eq!(written["allow_classical_tls"], false);
+        let mut older = written.clone();
+        older["allow_classical_tls"] = true.into();
+        assert!(serde_json::from_value::<Settings>(older).is_ok());
+        let mut unknown = written;
+        unknown["something_else"] = true.into();
+        assert!(serde_json::from_value::<Settings>(unknown).is_err());
     }
 
     #[test]
