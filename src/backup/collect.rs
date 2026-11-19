@@ -11,7 +11,6 @@
 use super::archive::{Entry, valid_path};
 use std::{
     collections::BTreeSet,
-    fs::File,
     io::Read,
     path::{Component, Path, PathBuf},
 };
@@ -300,7 +299,7 @@ type FileData = (u32, Zeroizing<Vec<u8>>);
 /// The mode and content of the regular file at `path`; `Ok(None)` when
 /// nothing is there.
 fn read(home: &Path, path: &Path, trust: Trust) -> Result<Option<FileData>, Skipped> {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::unix::fs::MetadataExt;
     // Resolving first gives the real location, which is what the home check
     // must judge: a link under the home directory may point anywhere.
     let canonical = match path.canonicalize() {
@@ -321,14 +320,12 @@ fn read(home: &Path, path: &Path, trust: Trust) -> Result<Option<FileData>, Skip
             return Err(Skipped::OutsideSsh);
         }
     }
-    // The resolved path has no links left; O_NOFOLLOW refuses one planted
-    // since. O_NONBLOCK keeps a FIFO from blocking the open, and the type
-    // is checked on the descriptor, so what is read is what was checked.
-    let file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(&canonical)
-        .map_err(|_| Skipped::Unreadable)?;
+    // What is opened is the resolved path itself: every step of it is
+    // taken without following a link, so a directory swapped for one after
+    // the check above leads nowhere. The open does not wait on a FIFO, and
+    // the type is checked on the descriptor, so what is read is what was
+    // checked.
+    let file = crate::platform::open_without_links(&canonical).map_err(|_| Skipped::Unreadable)?;
     let metadata = file.metadata().map_err(|_| Skipped::Unreadable)?;
     if !metadata.is_file() {
         return Err(Skipped::NotRegular);

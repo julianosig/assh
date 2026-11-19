@@ -46,9 +46,127 @@ pub fn disable_core_dumps() -> std::io::Result<()> {
     Ok(())
 }
 
+/// Opens for reading the file at `path`, which must be absolute and already
+/// resolved, without following a symbolic link at any step of the way.
+///
+/// Resolving a path and then opening it leaves a moment in between in which
+/// a directory on the way can be replaced by a link to somewhere else.
+/// Walking down from the root, one component at a time and never through a
+/// link, means that what is opened is the path that was checked or nothing.
+/// The open does not wait on a FIFO and never acquires a terminal.
+pub fn open_without_links(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd},
+        unix::ffi::OsStrExt,
+    };
+    use std::path::Component;
+    let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
+    let mut components = path.components();
+    if components.next() != Some(Component::RootDir) {
+        return Err(invalid());
+    }
+    let names = components
+        .map(|component| match component {
+            Component::Normal(name) => {
+                std::ffi::CString::new(name.as_bytes()).map_err(|_| invalid())
+            }
+            _ => Err(invalid()),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let (last, directories) = names.split_last().ok_or_else(invalid)?;
+    let owned = |descriptor: libc::c_int| {
+        if descriptor < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: the call that returned this descriptor just opened it,
+        // and nothing else owns it.
+        Ok(unsafe { OwnedFd::from_raw_fd(descriptor) })
+    };
+    let directory = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+    // SAFETY: the path is a NUL-terminated literal; the flags are integers.
+    let mut current = owned(unsafe { libc::open(c"/".as_ptr(), directory) })?;
+    for name in directories {
+        // SAFETY: `current` is an open directory descriptor and `name` a
+        // NUL-terminated string, both alive across the call.
+        current = owned(unsafe {
+            libc::openat(
+                current.as_raw_fd(),
+                name.as_ptr(),
+                directory | libc::O_NOFOLLOW,
+            )
+        })?;
+    }
+    let file =
+        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC;
+    // SAFETY: as above, for the last component.
+    let opened = owned(unsafe { libc::openat(current.as_raw_fd(), last.as_ptr(), file) })?;
+    Ok(std::fs::File::from(opened))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{fs, io::Read, os::unix::fs::symlink};
+
+    #[test]
+    fn a_resolved_path_opens_and_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join("a/b")).unwrap();
+        fs::write(root.join("a/b/key"), "KEY").unwrap();
+        let mut content = String::new();
+        open_without_links(&root.join("a/b/key"))
+            .unwrap()
+            .read_to_string(&mut content)
+            .unwrap();
+        assert_eq!(content, "KEY");
+        assert!(open_without_links(&root.join("a/b/missing")).is_err());
+        // Only an absolute path made of plain names is walked.
+        for path in ["relative/key", "/", "", "/a/../b"] {
+            assert!(
+                open_without_links(std::path::Path::new(path)).is_err(),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_directory_swapped_for_a_link_after_the_check_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join("home/.ssh")).unwrap();
+        fs::create_dir_all(root.join("elsewhere/.ssh")).unwrap();
+        fs::write(root.join("home/.ssh/key"), "MINE").unwrap();
+        fs::write(root.join("elsewhere/.ssh/key"), "NOT MINE").unwrap();
+        // The path is resolved and judged to be inside the home directory.
+        let checked = root.join("home/.ssh/key").canonicalize().unwrap();
+        assert!(checked.starts_with(root.join("home")));
+        // Then a directory on the way is replaced by a link.
+        fs::rename(root.join("home/.ssh"), root.join("home/.ssh.real")).unwrap();
+        symlink(root.join("elsewhere/.ssh"), root.join("home/.ssh")).unwrap();
+        // Opening by name would read the other file.
+        assert_eq!(fs::read_to_string(&checked).unwrap(), "NOT MINE");
+        assert!(open_without_links(&checked).is_err());
+        // A link as the last step is refused as well.
+        symlink(root.join("elsewhere/.ssh/key"), root.join("home/link")).unwrap();
+        assert!(open_without_links(&root.join("home/link")).is_err());
+    }
+
+    #[test]
+    fn opening_a_fifo_does_not_wait_for_a_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().canonicalize().unwrap().join("fifo");
+        let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: `name` is a valid NUL-terminated string that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let (done, opened) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(open_without_links(&fifo).is_ok()));
+        assert_eq!(
+            opened.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(true),
+            "opening a FIFO blocked"
+        );
+    }
 
     #[test]
     fn core_dumps_can_be_switched_off() {
