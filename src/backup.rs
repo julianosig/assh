@@ -228,6 +228,15 @@ pub fn password_changed(vault: &mut VaultFile, local: &Key, password: &str) -> R
     let slot = Slot::wrap(password, &key, &archive::slot_context(&settings.backup_id))?;
     let old = std::mem::replace(&mut settings.slot, slot);
     settings.retired_slots.push(hex::encode(&old.id));
+    // A re-keying that may still land carries a slot under the old password
+    // too. Left as it was, it would become this installation's slot again
+    // the moment that re-keying is found to have landed.
+    if let Some(pending) = &mut settings.pending {
+        let key = Key::from_slice(&pending.key)?;
+        let slot = Slot::wrap(password, &key, &archive::slot_context(&settings.backup_id))?;
+        let old = std::mem::replace(&mut pending.slot, slot);
+        settings.retired_slots.push(hex::encode(&old.id));
+    }
     let sealed = settings.sealed(vault, local)?;
     vault.set_sealed_remote(sealed);
     Ok(())
@@ -274,9 +283,9 @@ pub fn snapshot(job: &Job) -> Collected {
     });
     collected.add_data("assh/sessions.json", job.sessions.clone());
     collected.add_data("assh/tunnels.json", job.tunnels.clone());
-    if let Ok(settings) = std::fs::read(job.state_dir.join("settings.json"))
-        && settings.len() <= 64 * 1024
-    {
+    // Read like assh itself reads it: never through a link, never waiting
+    // on a FIFO, never more than a preferences file can be.
+    if let Some(settings) = crate::state::settings_bytes(&job.state_dir) {
         collected.add_data("assh/settings.json", settings);
     }
     collected
@@ -616,6 +625,43 @@ pub mod tests {
         let (mut plain, plain_local) = test_vault();
         password_changed(&mut plain, &plain_local, new_password).unwrap();
         assert!(Settings::load(&plain, &plain_local).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_password_changed_during_an_unfinished_rekeying_covers_the_new_key_too() {
+        let remote = Memory::default();
+        let (mut vault, local) = test_vault();
+        let (mut settings, _) =
+            enrol(&account("laptop"), &remote, TEST_PASSWORD, &mut never).unwrap();
+        sync::sync(&mut settings, &remote, &[], 1, sync::Options::default()).unwrap();
+        // The re-keying lands remotely, but the settings on disk still say
+        // "pending": the crash came before they were committed.
+        let mut on_disk = None;
+        let result = sync::rekey(&mut settings, &remote, TEST_PASSWORD, &mut |settings| {
+            if on_disk.is_some() {
+                bail!("the power went out");
+            }
+            on_disk = Some(settings.clone());
+            Ok(())
+        });
+        assert!(result.is_err());
+        let on_disk = on_disk.unwrap();
+        vault.set_sealed_remote(on_disk.sealed(&vault, &local).unwrap());
+
+        let new_password = "a replacement password";
+        let (mut changed, new_local) = vault.rekeyed(&local, new_password).unwrap();
+        password_changed(&mut changed, &new_local, new_password).unwrap();
+        let mut settings = Settings::load(&changed, &new_local).unwrap().unwrap();
+        sync::sync(&mut settings, &remote, &[], 2, sync::Options::default()).unwrap();
+
+        let bytes = remote.0.lock().unwrap().object.clone().unwrap();
+        let archive = Archive::parse(&bytes).unwrap();
+        assert!(archive.unlock(new_password).unwrap().is_some());
+        assert!(
+            archive.unlock(TEST_PASSWORD).unwrap().is_none(),
+            "the old password still opens the re-keyed backup"
+        );
+        assert_eq!(archive.slots().len(), 1);
     }
 
     #[test]

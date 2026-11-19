@@ -8,8 +8,7 @@
 //! following a link or waiting on a FIFO, checked again on the open
 //! descriptor, and read up to a limit.
 
-use super::archive::Entry;
-use crate::config::expand_home;
+use super::archive::{Entry, valid_path};
 use std::{
     collections::BTreeSet,
     fs::File,
@@ -35,12 +34,30 @@ const DEFAULT_IDENTITIES: [&str; 5] = [
     "id_ed25519_sk",
 ];
 
+/// How far a path is trusted to name something that belongs in a backup.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Trust {
+    /// Named by the person: assh's configuration and the ssh_config file
+    /// it points to. Anywhere under the home directory.
+    Named,
+    /// Found inside ssh_config, through `Include` or `IdentityFile`, or a
+    /// default identity. ssh_config is also written by other programs, so
+    /// what it names is taken only from the SSH directory: a line pointing
+    /// at `~/.aws/credentials` does not put that file in the backup.
+    Discovered,
+    /// Listed in `[backup] include`: wherever it is.
+    Approved,
+}
+
 /// Why a file that was asked for is not in the snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Skipped {
     /// Resolves outside the home directory and is not listed in
     /// `[backup] include`.
     OutsideHome,
+    /// Named inside ssh_config but resolves outside `~/.ssh`, and is not
+    /// listed in `[backup] include`.
+    OutsideSsh,
     /// A directory, FIFO, socket or device.
     NotRegular,
     TooLarge,
@@ -86,12 +103,29 @@ impl Collected {
 
     /// Adds the file at `path`. `required` files are reported when missing;
     /// optional ones, such as default identities, are simply absent.
-    fn add_file(&mut self, sources: &Sources, path: &Path, approved: bool, required: bool) {
+    fn add_file(&mut self, sources: &Sources, path: &Path, trust: Trust, required: bool) {
         let stored = stored_path(sources.home, path);
         if self.entries.iter().any(|entry| entry.path == stored) {
             return;
         }
-        match read(sources.home, path, approved) {
+        // A name a restore would refuse is never written in the first place.
+        if !valid_path(&stored) {
+            if required {
+                self.skipped.insert((stored, Skipped::Unresolvable));
+            }
+            return;
+        }
+        // A file approved by name stays approved however it was found.
+        let trust = if sources
+            .include
+            .iter()
+            .any(|approved| expand_home_in(sources.home, &approved.to_string_lossy()) == path)
+        {
+            Trust::Approved
+        } else {
+            trust
+        };
+        match read(sources.home, path, trust) {
             Ok(Some((mode, bytes))) => {
                 if self.entries.len() >= MAX_FILES || self.total + bytes.len() as u64 > TOTAL_LIMIT
                 {
@@ -119,12 +153,13 @@ impl Collected {
 /// Everything on disk that belongs in a snapshot.
 pub fn collect(sources: &Sources) -> Collected {
     let mut collected = Collected::default();
-    collected.add_file(sources, sources.config, false, false);
+    collected.add_file(sources, sources.config, Trust::Named, false);
     let mut identities = Vec::new();
     let mut visited = BTreeSet::new();
     scan(
         sources,
         sources.ssh_config,
+        Trust::Named,
         &mut collected,
         &mut identities,
         &mut visited,
@@ -132,17 +167,18 @@ pub fn collect(sources: &Sources) -> Collected {
     let ssh = sources.home.join(".ssh");
     for name in DEFAULT_IDENTITIES {
         for path in key_files(&ssh.join(name)) {
-            collected.add_file(sources, &path, false, false);
+            collected.add_file(sources, &path, Trust::Discovered, false);
         }
     }
     for identity in identities {
         for (index, path) in key_files(&identity).into_iter().enumerate() {
             // The key itself was asked for by name; its companions may not exist.
-            collected.add_file(sources, &path, false, index == 0);
+            collected.add_file(sources, &path, Trust::Discovered, index == 0);
         }
     }
     for path in sources.include {
-        collected.add_file(sources, &expand_home(path), true, true);
+        let path = expand_home_in(sources.home, &path.to_string_lossy());
+        collected.add_file(sources, &path, Trust::Approved, true);
     }
     collected
 }
@@ -162,6 +198,7 @@ fn key_files(key: &Path) -> [PathBuf; 3] {
 fn scan(
     sources: &Sources,
     path: &Path,
+    trust: Trust,
     collected: &mut Collected,
     identities: &mut Vec<PathBuf>,
     visited: &mut BTreeSet<PathBuf>,
@@ -172,7 +209,7 @@ fn scan(
     if visited.len() >= MAX_CONFIGS || !visited.insert(canonical) {
         return;
     }
-    collected.add_file(sources, path, false, false);
+    collected.add_file(sources, path, trust, false);
     let stored = stored_path(sources.home, path);
     let Some(entry) = collected.entries.iter().find(|entry| entry.path == stored) else {
         return;
@@ -199,7 +236,14 @@ fn scan(
                     continue;
                 };
                 for included in matches.flatten() {
-                    scan(sources, &included, collected, identities, visited);
+                    scan(
+                        sources,
+                        &included,
+                        Trust::Discovered,
+                        collected,
+                        identities,
+                        visited,
+                    );
                 }
             }
         } else if keyword.eq_ignore_ascii_case("identityfile") {
@@ -255,7 +299,7 @@ type FileData = (u32, Zeroizing<Vec<u8>>);
 
 /// The mode and content of the regular file at `path`; `Ok(None)` when
 /// nothing is there.
-fn read(home: &Path, path: &Path, approved: bool) -> Result<Option<FileData>, Skipped> {
+fn read(home: &Path, path: &Path, trust: Trust) -> Result<Option<FileData>, Skipped> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     // Resolving first gives the real location, which is what the home check
     // must judge: a link under the home directory may point anywhere.
@@ -265,8 +309,17 @@ fn read(home: &Path, path: &Path, approved: bool) -> Result<Option<FileData>, Sk
         Err(_) => return Err(Skipped::Unreadable),
     };
     let home = home.canonicalize().map_err(|_| Skipped::Unreadable)?;
-    if !approved && !canonical.starts_with(&home) {
+    if trust != Trust::Approved && !canonical.starts_with(&home) {
         return Err(Skipped::OutsideHome);
+    }
+    // The SSH directory may itself be a link (to a dotfiles checkout, say);
+    // where it really is, is what "inside it" means.
+    if trust == Trust::Discovered {
+        let ssh = home.join(".ssh");
+        let ssh = ssh.canonicalize().unwrap_or(ssh);
+        if !canonical.starts_with(&ssh) {
+            return Err(Skipped::OutsideSsh);
+        }
     }
     // The resolved path has no links left; O_NOFOLLOW refuses one planted
     // since. O_NONBLOCK keeps a FIFO from blocking the open, and the type
@@ -354,7 +407,7 @@ mod tests {
         home.write("home/.config/assh/config.toml", "auto_install = true\n");
         home.write(
             "home/.ssh/config",
-            "Include conf.d/*.conf\nHost prod\n  IdentityFile ~/.ssh/prod_key\n  identityfile=\"%d/keys/with space\"\n",
+            "Include conf.d/*.conf\nHost prod\n  IdentityFile ~/.ssh/prod_key\n  identityfile=\"%d/.ssh/keys/with space\"\n",
         );
         home.write(
             "home/.ssh/conf.d/work.conf",
@@ -365,7 +418,7 @@ mod tests {
         home.write("home/.ssh/prod_key.pub", "PROD PUBLIC");
         home.write("home/.ssh/prod_key-cert.pub", "PROD CERT");
         home.write("home/.ssh/work_key", "WORK PRIVATE");
-        home.write("home/keys/with space", "SPACED PRIVATE");
+        home.write("home/.ssh/keys/with space", "SPACED PRIVATE");
         home.write("home/.ssh/id_ed25519", "DEFAULT PRIVATE");
         home.write("home/.ssh/id_ed25519.pub", "DEFAULT PUBLIC");
         home.write("home/.ssh/unreferenced_key", "NOT ASKED FOR");
@@ -378,15 +431,18 @@ mod tests {
                 "~/.ssh/config",
                 "~/.ssh/id_ed25519",
                 "~/.ssh/id_ed25519.pub",
+                "~/.ssh/keys/with space",
                 "~/.ssh/prod_key",
                 "~/.ssh/prod_key-cert.pub",
                 "~/.ssh/prod_key.pub",
                 "~/.ssh/work_key",
-                "~/keys/with space",
             ]
         );
         assert_eq!(content(&collected, "~/.ssh/prod_key"), b"PROD PRIVATE");
-        assert_eq!(content(&collected, "~/keys/with space"), b"SPACED PRIVATE");
+        assert_eq!(
+            content(&collected, "~/.ssh/keys/with space"),
+            b"SPACED PRIVATE"
+        );
         assert!(collected.skipped.is_empty(), "{:?}", collected.skipped);
         assert!(collected.entries.iter().all(|entry| entry.mode == 0o600));
     }
@@ -425,6 +481,75 @@ mod tests {
         // Approved by name, the same file is collected under its real path.
         let approved = home.collect_with(std::slice::from_ref(&secret));
         assert_eq!(content(&approved, &secret.to_string_lossy()), b"NOT YOURS");
+    }
+
+    #[test]
+    fn ssh_config_cannot_pull_other_secrets_of_the_home_directory_into_the_backup() {
+        // Whatever writes ssh_config (an installer, a dotfiles repository,
+        // a tool that adds its own Include) must not be able to choose
+        // what else gets uploaded.
+        let home = Home::new();
+        home.write("home/.aws/credentials", "AWS SECRET");
+        home.write("home/.gnupg/private.key", "GPG SECRET");
+        home.write(
+            "home/elsewhere/tool.conf",
+            "IdentityFile ~/.gnupg/private.key\n",
+        );
+        home.write("home/elsewhere/key", "A KEY KEPT ELSEWHERE");
+        home.write(
+            "home/.ssh/config",
+            "IdentityFile ~/.aws/credentials\nInclude ~/elsewhere/tool.conf\nIdentityFile ~/elsewhere/key\n",
+        );
+        let collected = home.collect();
+        assert_eq!(paths(&collected), ["~/.ssh/config"]);
+        let skipped: Vec<_> = collected
+            .skipped
+            .iter()
+            .map(|(path, why)| (path.as_str(), *why))
+            .collect();
+        assert_eq!(
+            skipped,
+            [
+                ("~/.aws/credentials", Skipped::OutsideSsh),
+                ("~/elsewhere/key", Skipped::OutsideSsh),
+                ("~/elsewhere/tool.conf", Skipped::OutsideSsh),
+            ]
+        );
+        // The person can still say that a key kept elsewhere belongs.
+        let approved = home.collect_with(&[PathBuf::from("~/elsewhere/key")]);
+        assert_eq!(
+            content(&approved, "~/elsewhere/key"),
+            b"A KEY KEPT ELSEWHERE"
+        );
+        assert!(!paths(&approved).contains(&"~/.aws/credentials"));
+        // An SSH directory that is itself a link still counts as itself.
+        let linked = Home::new();
+        fs::remove_dir(linked.home().join(".ssh")).unwrap();
+        linked.write("home/dotfiles/ssh/config", "IdentityFile ~/.ssh/k\n");
+        linked.write("home/dotfiles/ssh/k", "LINKED KEY");
+        std::os::unix::fs::symlink(
+            linked.home().join("dotfiles/ssh"),
+            linked.home().join(".ssh"),
+        )
+        .unwrap();
+        let collected = linked.collect();
+        assert_eq!(content(&collected, "~/.ssh/k"), b"LINKED KEY");
+    }
+
+    #[test]
+    fn a_name_a_restore_would_refuse_is_never_collected() {
+        let home = Home::new();
+        home.write("home/.ssh/real", "K");
+        home.write("home/.ssh/config", "IdentityFile ~/.ssh/sub/../real\n");
+        let collected = home.collect();
+        assert_eq!(paths(&collected), ["~/.ssh/config"]);
+        assert!(
+            collected
+                .skipped
+                .iter()
+                .all(|(_, why)| *why == Skipped::Unresolvable)
+        );
+        assert_eq!(collected.skipped.len(), 1);
     }
 
     #[test]

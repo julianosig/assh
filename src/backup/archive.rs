@@ -161,6 +161,45 @@ impl Contents {
         record.snapshots.push(Snapshot { time, files });
         let excess = record.snapshots.len().saturating_sub(KEEP_SNAPSHOTS);
         record.snapshots.drain(..excess);
+        self.forget_unused();
+    }
+
+    /// Drops the oldest snapshots of `installation`, keeping at least the
+    /// newest, until the body fits what a reader accepts. History gives way
+    /// before the backup becomes one that cannot be opened again.
+    pub fn fit(&mut self, installation: &str) {
+        while self.encoded_len() > BODY_LIMIT {
+            let Some(record) = self.manifest.installations.get_mut(installation) else {
+                return;
+            };
+            if record.snapshots.len() <= 1 {
+                return;
+            }
+            record.snapshots.remove(0);
+            self.forget_unused();
+        }
+    }
+
+    /// An upper bound of what [`Contents::encode`] produces.
+    fn encoded_len(&self) -> u64 {
+        let blobs: u64 = self.blobs.values().map(|bytes| bytes.len() as u64).sum();
+        let files: u64 = self
+            .manifest
+            .installations
+            .values()
+            .flat_map(|installation| &installation.snapshots)
+            .map(|snapshot| {
+                64 + snapshot
+                    .files
+                    .iter()
+                    .map(|file| file.path.len() as u64 + 128)
+                    .sum::<u64>()
+            })
+            .sum();
+        blobs + files + self.blobs.len() as u64 * 128 + 4096
+    }
+
+    fn forget_unused(&mut self) {
         let used: BTreeSet<&Vec<u8>> = self
             .manifest
             .installations
@@ -301,11 +340,27 @@ impl Archive {
             slots,
         };
         let header_json = serde_json::to_vec(&header)?;
+        // What is written must be what a reader accepts: an object past a
+        // limit, or with a path a restore refuses, would replace a backup
+        // that opens with one that never opens again.
+        let paths_valid = contents
+            .manifest
+            .installations
+            .values()
+            .flat_map(|installation| &installation.snapshots)
+            .flat_map(|snapshot| &snapshot.files)
+            .all(|file| valid_path(&file.path));
         let payload = contents.encode()?;
+        if !paths_valid || header_json.len() > HEADER_LIMIT || payload.len() as u64 > BODY_LIMIT {
+            bail!(i18n::t().backup.too_large);
+        }
         let compressed = Zeroizing::new(
             zstd::bulk::compress(&payload, 19).context(i18n::t().backup.compress_failed)?,
         );
         let sealed = key.seal(&aad(&header, &header_json), &compressed)?;
+        if MAGIC.len() + 4 + header_json.len() + sealed.len() > OBJECT_LIMIT {
+            bail!(i18n::t().backup.too_large);
+        }
         Ok(Archive {
             header_json,
             header,
@@ -523,6 +578,55 @@ pub mod tests {
         contents.add_snapshot("aa", "laptop", 99, &[]);
         assert_eq!(contents.manifest.installations["bb"].snapshots.len(), 1);
         assert_eq!(contents.blobs.len(), KEEP_SNAPSHOTS);
+    }
+
+    #[test]
+    fn nothing_is_sealed_that_a_reader_would_refuse() {
+        let key = Key::random().unwrap();
+        // A path a restore rejects.
+        let mut contents = Contents::default();
+        contents.add_snapshot("aa", "laptop", 1, &[entry("~/../outside", b"x")]);
+        assert!(Archive::seal(&[7; 16], 0, vec![dummy_slot(1)], &key, &contents).is_err());
+        // More than the body may hold, spread over several installations so
+        // that no single one can make room.
+        let mut contents = Contents::default();
+        for installation in ["aa", "bb", "cc", "dd", "ee"] {
+            let big = vault::random_bytes(15 * 1024 * 1024).unwrap();
+            contents.add_snapshot(installation, "x", 1, &[entry("~/big", &big)]);
+            contents.fit(installation);
+        }
+        assert!(contents.encoded_len() > BODY_LIMIT);
+        let error = Archive::seal(&[7; 16], 0, vec![dummy_slot(1)], &key, &contents)
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), i18n::t().backup.too_large);
+    }
+
+    #[test]
+    fn history_gives_way_before_the_backup_outgrows_its_limit() {
+        let mut contents = Contents::default();
+        for time in 1..=6 {
+            let big = vault::random_bytes(15 * 1024 * 1024).unwrap();
+            contents.add_snapshot("aa", "laptop", time, &[entry("~/big", &big)]);
+            contents.fit("aa");
+            assert!(
+                contents.encoded_len() <= BODY_LIMIT,
+                "after snapshot {time}"
+            );
+        }
+        let snapshots = &contents.manifest.installations["aa"].snapshots;
+        // The newest are the ones kept, and their contents with them.
+        assert_eq!(snapshots.last().unwrap().time, 6);
+        assert_eq!(snapshots.len(), 4);
+        assert_eq!(contents.blobs.len(), 4);
+        // The estimate never falls short of the real size.
+        assert!(contents.encode().unwrap().len() as u64 <= contents.encoded_len());
+        // One snapshot alone too large stays: there is nothing older to drop.
+        let mut lone = Contents::default();
+        lone.add_snapshot("aa", "laptop", 1, &[entry("~/a", b"x")]);
+        lone.fit("aa");
+        lone.fit("unknown");
+        assert_eq!(lone.manifest.installations["aa"].snapshots.len(), 1);
     }
 
     #[test]

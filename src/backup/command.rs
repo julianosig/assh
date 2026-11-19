@@ -4,13 +4,7 @@
 //! backup key and the R2 credentials open only with it. Asking, hashing
 //! and every request run off the async runtime.
 
-use super::{
-    Account, Done, Enrolled, Job, Settings,
-    archive::Archive,
-    collect::Skipped,
-    remote::{self, Remote},
-    sync,
-};
+use super::{Account, Done, Enrolled, Job, Settings, collect::Skipped, remote, sync};
 use crate::{
     access, i18n,
     remote::ssh::safe_text,
@@ -61,6 +55,9 @@ pub enum Action {
         /// Also adds the snapshot's tabs and mirrors to this installation.
         #[arg(long)]
         tabs: bool,
+        /// Accepts a backup object older than the last one seen.
+        #[arg(long)]
+        accept_older: bool,
     },
 }
 
@@ -99,10 +96,16 @@ pub async fn run(action: Action, context: Paths) -> Result<()> {
             snapshot,
             to,
             tabs,
+            accept_older,
         } => {
             let to =
                 to.unwrap_or_else(|| context.home.join(format!("assh-restore-{}", super::now())));
-            restore(&store, local, from, snapshot, to, tabs).await
+            let choice = Choice {
+                from,
+                back: snapshot,
+                accept_older,
+            };
+            restore(&store, local, choice, to, tabs).await
         }
     }
 }
@@ -248,6 +251,7 @@ fn skipped_text(reason: Skipped) -> &'static str {
     let text = &i18n::t().backup;
     match reason {
         Skipped::OutsideHome => text.skipped_outside_home,
+        Skipped::OutsideSsh => text.skipped_outside_ssh,
         Skipped::NotRegular => text.skipped_not_regular,
         Skipped::TooLarge => text.skipped_too_large,
         Skipped::LimitReached => text.skipped_limit,
@@ -265,7 +269,7 @@ fn when(seconds: u64) -> String {
 }
 
 async fn status(store: &Store, local: Key) -> Result<()> {
-    let settings = configured(store, &local)?;
+    let mut settings = configured(store, &local)?;
     let text = &i18n::t().backup;
     println!(
         "{}",
@@ -293,14 +297,17 @@ async fn status(store: &Store, local: Key) -> Result<()> {
     );
     let lines = tokio::task::spawn_blocking(move || -> Result<Vec<String>> {
         let text = &i18n::t().backup;
-        let Some(object) = settings.remote()?.get()? else {
-            return Ok(vec![text.status_absent.into()]);
+        let seen = settings.generation;
+        // Showing an old copy is harmless and useful; it is said to be one.
+        let remote = settings.remote()?;
+        let opened = match sync::fetch(&mut settings, &remote, true) {
+            Ok(opened) => opened,
+            Err(sync::Failure::Missing) => return Ok(vec![text.status_absent.into()]),
+            Err(failure) => return Err(failure.into()),
         };
-        let archive = Archive::parse(&object.bytes)?;
-        let key = Key::from_slice(&settings.backup_key)?;
-        let contents = archive.open(&key)?.context(text.not_ours)?;
+        let (archive, contents) = (opened.archive, opened.contents);
         let mut lines = vec![(text.status_object)(
-            object.bytes.len(),
+            archive.to_bytes().len(),
             contents.manifest.generation,
             archive.slots().len(),
         )];
@@ -312,6 +319,9 @@ async fn status(store: &Store, local: Key) -> Result<()> {
                 latest.map_or(0, |snapshot| snapshot.files.len()),
                 &latest.map_or_else(String::new, |snapshot| when(snapshot.time)),
             ));
+        }
+        if contents.manifest.generation < seen {
+            lines.push((text.rolled_back)(contents.manifest.generation, seen));
         }
         Ok(lines)
     })
@@ -356,23 +366,27 @@ async fn rekey(store: &Store, password: Zeroizing<String>, local: Key) -> Result
     Ok(())
 }
 
-async fn restore(
-    store: &Store,
-    local: Key,
+/// Which snapshot a restore takes.
+struct Choice {
     from: Option<String>,
     back: usize,
-    to: PathBuf,
-    tabs: bool,
-) -> Result<()> {
-    let settings = configured(store, &local)?;
+    accept_older: bool,
+}
+
+async fn restore(store: &Store, local: Key, choice: Choice, to: PathBuf, tabs: bool) -> Result<()> {
+    let mut settings = configured(store, &local)?;
+    let Choice {
+        from,
+        back,
+        accept_older,
+    } = choice;
     let directory = to.clone();
     let (contents, snapshot, label, staged) = tokio::task::spawn_blocking(move || {
-        let text = &i18n::t().backup;
-        let object = settings.remote()?.get()?.context(text.status_absent)?;
-        let archive = Archive::parse(&object.bytes)?;
-        let contents = archive
-            .open(&Key::from_slice(&settings.backup_key)?)?
-            .context(text.not_ours)?;
+        // An old copy put back is not restored from by accident either.
+        let remote = settings.remote()?;
+        let contents = sync::fetch(&mut settings, &remote, accept_older)
+            .map_err(anyhow::Error::from)?
+            .contents;
         let (label, snapshot) = super::restore::select(&contents, from.as_deref(), back)?;
         let (label, snapshot) = (label.to_string(), snapshot.clone());
         let staged = super::restore::stage(&contents, &snapshot, &directory)?;

@@ -454,8 +454,8 @@ fn entering_the_password_in_the_dashboard_brings_the_backup_up_to_date() {
     workspace.wait_text("BACKUP");
     workspace.send(b"\x1b");
     workspace.wait_text("dashboard");
-    thread::sleep(Duration::from_millis(300));
-    assert_eq!(stored(), after_start, "a declined backup wrote");
+    // That nothing was written for the declined prompt is checked at the
+    // end, by counting snapshots: a backup it had started would be one more.
 
     // A wrong password backs nothing up; the right one does.
     workspace.send(b"b");

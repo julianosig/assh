@@ -195,6 +195,7 @@ fn localized(text: &'static Text) -> Command {
                         .mut_arg("snapshot", |arg| arg.help(c.restore_snapshot))
                         .mut_arg("to", |arg| arg.help(c.restore_to))
                         .mut_arg("tabs", |arg| arg.help(c.restore_tabs))
+                        .mut_arg("accept_older", |arg| arg.help(c.accept_older))
                 })
         })
         .subcommand(help_subcommand().about(c.help_command))

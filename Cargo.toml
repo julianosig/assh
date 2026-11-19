@@ -71,6 +71,9 @@ unimplemented = "warn"
 opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
+# Every backed-up file is hashed; unoptimised, megabytes take seconds.
+[profile.dev.package.sha2]
+opt-level = 3
 
 [profile.release]
 lto = "thin"

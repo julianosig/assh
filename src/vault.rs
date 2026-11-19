@@ -29,8 +29,8 @@ use zeroize::Zeroizing;
 use crate::i18n;
 
 const KEY: usize = 32;
-const NONCE: usize = 24;
-const TAG: usize = 16;
+pub(crate) const NONCE: usize = 24;
+pub(crate) const TAG: usize = 16;
 const SLOT_ID: usize = 8;
 const SALT: usize = 16;
 

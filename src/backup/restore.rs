@@ -151,9 +151,8 @@ pub fn merge_state(
             tunnels.push(tunnel);
         }
     }
-    // Both lists are validated above; only now is anything saved.
-    store.save(&sessions)?;
-    store.save_tunnels(&tunnels)?;
+    // One write for both lists: tabs are never merged without the mirrors.
+    store.save_all(&sessions, &tunnels)?;
     Ok((
         sessions.len() - before_sessions,
         tunnels.len() - before_tunnels,

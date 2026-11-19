@@ -192,9 +192,10 @@ impl Store {
             image.validate()?;
             vault.seal_state(&key, &serde_json::to_vec(&image)?)?;
         }
-        self.commit(&vault)?;
+        let synced = self.commit(&vault)?;
         self.inner().vault = Some(vault);
-        self.unlock(local)
+        self.unlock(local)?;
+        synced.into_result()
     }
     /// Whether this installation has a backup configured. The settings
     /// themselves stay sealed; only their presence is visible.
@@ -211,15 +212,25 @@ impl Store {
         let vault = inner.vault.as_mut().context(i18n::t().msg.vault_locked)?;
         let mut next = vault.clone();
         next.set_sealed_remote(sealed);
-        self.commit(&next)?;
+        let synced = self.commit(&next)?;
         *vault = next;
-        Ok(())
+        synced.into_result()
     }
     pub fn load(&self) -> Result<Vec<SavedSession>> {
         self.read(|image| image.sessions.clone())
     }
     pub fn save(&self, sessions: &[SavedSession]) -> Result<()> {
         self.write(|image| image.sessions = sessions.to_vec())
+    }
+    /// Replaces the tabs and the tunnels in one write: both change, or
+    /// neither does.
+    pub fn save_all(&self, sessions: &[SavedSession], tunnels: &[SavedTunnel]) -> Result<()> {
+        let image = Image {
+            sessions: sessions.to_vec(),
+            tunnels: tunnels.to_vec(),
+        };
+        image.validate()?;
+        self.write(|current| *current = image)
     }
     pub fn load_tunnels(&self) -> Result<Vec<SavedTunnel>> {
         self.read(|image| image.tunnels.clone())
@@ -271,22 +282,32 @@ impl Store {
         change(&mut image);
         let mut next = vault.clone();
         next.seal_state(&open.key, &serde_json::to_vec(&image)?)?;
-        self.commit(&next)?;
+        let synced = self.commit(&next)?;
+        // From here the file on disk is the new one, so memory must be too,
+        // even when making it durable failed: otherwise the next save would
+        // start from the old state and undo this one.
         *vault = next;
         open.image = image;
-        Ok(())
+        synced.into_result()
     }
-    fn commit(&self, vault: &VaultFile) -> Result<()> {
+    /// Replaces the vault file. An error means the file is unchanged; the
+    /// returned value says whether the replacement is also durable.
+    fn commit(&self, vault: &VaultFile) -> Result<Written> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let bytes = vault.to_bytes();
+        // A vault that could not be read back must never replace one that
+        // can: the limit is checked on the way out as it is on the way in.
+        if bytes.len() as u64 > vault::file::FILE_LIMIT {
+            bail!(i18n::t().msg.vault_too_large);
+        }
         let path = self.dir.join(VAULT_FILE);
-        write_atomic(&path, &vault.to_bytes(), || {
+        Ok(write_atomic(&path, &bytes, || {
             self.dir.join(format!(
                 "{VAULT_FILE}.{}.{}.tmp",
                 std::process::id(),
                 SEQUENCE.fetch_add(1, Ordering::Relaxed)
             ))
-        })?;
-        Ok(())
+        })?)
     }
     fn remove_plaintext(&self) {
         for name in [PLAIN_SESSIONS, PLAIN_TUNNELS] {
@@ -408,6 +429,13 @@ const SETTINGS_LIMIT: u64 = 64 * 1024;
 /// malformed, larger than [`SETTINGS_LIMIT`], or anything but a regular file
 /// at that exact path. It still reads from disk, so call it off the runtime.
 pub fn saved_language(dir: &Path) -> Option<Lang> {
+    let settings: Settings = serde_json::from_slice(&settings_bytes(dir)?).ok()?;
+    Lang::parse(&settings.language?)
+}
+
+/// The preferences file as it is on disk, under the same conditions as
+/// [`saved_language`]: for the backup, which stores it without reading it.
+pub fn settings_bytes(dir: &Path) -> Option<Vec<u8>> {
     use std::os::unix::fs::OpenOptionsExt;
     // O_NOFOLLOW refuses a symbolic link, and O_NONBLOCK keeps a FIFO from
     // blocking the open until someone writes to it.
@@ -421,9 +449,7 @@ pub fn saved_language(dir: &Path) -> Option<Lang> {
         return None;
     }
     // The file may grow after the check above, so the read is bounded too.
-    let bytes = read_bounded(file)?;
-    let settings: Settings = serde_json::from_slice(&bytes).ok()?;
-    Lang::parse(&settings.language?)
+    read_bounded(file)
 }
 
 /// Everything `reader` yields, unless that is more than [`SETTINGS_LIMIT`].
@@ -451,13 +477,32 @@ fn write_json(path: &Path, value: &(impl Serialize + ?Sized)) -> Result<()> {
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
         path.with_file_name(name)
-    })?;
-    Ok(())
+    })?
+    .into_result()
+}
+
+/// How far a write that replaced its file got.
+#[derive(Debug)]
+enum Written {
+    /// Replaced and synced: it survives a crash.
+    Durable,
+    /// Replaced, but the directory could not be synced: the new file is
+    /// what a reader sees now, yet a power loss could bring the old one back.
+    Unsynced(std::io::Error),
+}
+impl Written {
+    fn into_result(self) -> Result<()> {
+        match self {
+            Written::Durable => Ok(()),
+            Written::Unsynced(error) => Err(error).context(i18n::t().msg.not_durable),
+        }
+    }
 }
 
 /// Writes `bytes` to a temporary file named by `temp_name` and renames it
 /// over `path`, syncing the file and then its directory, so the change
-/// survives a crash once this returns.
+/// survives a crash once this returns [`Written::Durable`]. An error means
+/// `path` was not touched.
 ///
 /// The temporary file is created exclusively with private permissions, so a
 /// file or symbolic link that someone else placed in the directory is never
@@ -466,8 +511,17 @@ fn write_json(path: &Path, value: &(impl Serialize + ?Sized)) -> Result<()> {
 fn write_atomic(
     path: &Path,
     bytes: &[u8],
+    temp_name: impl FnMut() -> PathBuf,
+) -> std::io::Result<Written> {
+    write_atomic_with(path, bytes, temp_name, sync_dir)
+}
+
+fn write_atomic_with(
+    path: &Path,
+    bytes: &[u8],
     mut temp_name: impl FnMut() -> PathBuf,
-) -> std::io::Result<()> {
+    sync: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<Written> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -490,13 +544,16 @@ fn write_atomic(
         .write_all(bytes)
         .and_then(|()| file.sync_all())
         .and_then(|()| fs::rename(&temp, path));
-    if written.is_err() {
+    if let Err(error) = written {
         let _ = fs::remove_file(&temp);
-        return written;
+        return Err(error);
     }
     // The rename itself lives in the directory: without this, a power loss
     // right after a successful return could still bring the old file back.
-    sync_dir(path.parent().unwrap_or(Path::new(".")))
+    Ok(match sync(path.parent().unwrap_or(Path::new("."))) {
+        Ok(()) => Written::Durable,
+        Err(error) => Written::Unsynced(error),
+    })
 }
 
 fn sync_dir(dir: &Path) -> std::io::Result<()> {
@@ -674,9 +731,10 @@ mod tests {
         drop(store);
         let path = dir.path().join(VAULT_FILE);
         let original = fs::read(&path).unwrap();
-        // The last byte belongs to the sealed state.
+        // The file ends with the empty `remote` section: a length, a nonce
+        // and a tag. The byte just before those belongs to the sealed state.
         let mut altered = original.clone();
-        let last = altered.len() - 5;
+        let last = altered.len() - (4 + 24 + 16) - 1;
         altered[last] ^= 1;
         fs::write(&path, &altered).unwrap();
         let store = wait_for_lock(dir.path());
@@ -853,6 +911,114 @@ mod tests {
         assert_eq!(saved_language(dir.path()), None);
         fs::write(&settings, r#"{"language":"pt-BR"}"#).unwrap();
         assert_eq!(saved_language(dir.path()), Some(Lang::PtBr));
+    }
+    #[test]
+    fn a_replacement_that_could_not_be_synced_is_told_apart_from_a_failed_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("vault");
+        fs::write(&target, "old").unwrap();
+        let temp = dir.path().join("vault.tmp");
+        // The file is replaced; only making that durable failed.
+        let written = write_atomic_with(
+            &target,
+            b"new",
+            || temp.clone(),
+            |_| Err(std::io::Error::other("the disk went away")),
+        )
+        .unwrap();
+        assert!(matches!(written, Written::Unsynced(_)));
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert!(written.into_result().is_err());
+        // A write that never replaced the file is an error, and leaves it.
+        let missing = dir.path().join("no-such-directory/vault.tmp");
+        assert!(write_atomic_with(&target, b"newer", || missing.clone(), sync_dir).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        let durable = write_atomic(&target, b"newest", || temp.clone()).unwrap();
+        assert!(matches!(durable, Written::Durable));
+    }
+    #[test]
+    fn a_vault_too_large_to_read_back_never_replaces_one_that_can() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_unlocked(dir.path());
+        store.save(&[session("assh-kept")]).unwrap();
+        let before = fs::read(dir.path().join(VAULT_FILE)).unwrap();
+        let mut title = session("x");
+        title.set_title(&"t".repeat(80)).unwrap();
+        let huge: Vec<SavedSession> = (0..150_000)
+            .map(|index| SavedSession {
+                name: format!("assh-{index}"),
+                ..title.clone()
+            })
+            .collect();
+        assert!(serde_json::to_vec(&huge).unwrap().len() as u64 > vault::file::FILE_LIMIT);
+        let error = store.save(&huge).unwrap_err();
+        assert_eq!(error.to_string(), i18n::t().msg.vault_too_large);
+        assert_eq!(fs::read(dir.path().join(VAULT_FILE)).unwrap(), before);
+        assert_eq!(store.load().unwrap()[0].name, "assh-kept");
+    }
+    #[test]
+    fn an_oversized_migration_keeps_the_plaintext_it_could_not_move() {
+        let dir = tempfile::tempdir().unwrap();
+        // Each file is under the limit that is read; together they are not
+        // under the limit of the vault they would become.
+        let sessions: Vec<_> = (0..120_000)
+            .map(|index| {
+                format!(
+                    r#"{{"host":"prod","name":"assh-{index}","title":"{}"}}"#,
+                    "t".repeat(60)
+                )
+            })
+            .collect();
+        let tunnels: Vec<_> = (0..100_000)
+            .map(|index| {
+                format!(
+                    r#"{{"host":"a-rather-long-host-name-{}","remote_port":{},"local_port":null,"enabled":true}}"#,
+                    index / 60_000,
+                    index % 60_000 + 1
+                )
+            })
+            .collect();
+        let sessions = format!("[{}]", sessions.join(","));
+        let tunnels = format!("[{}]", tunnels.join(","));
+        assert!((sessions.len() as u64) < vault::file::FILE_LIMIT);
+        assert!((tunnels.len() as u64) < vault::file::FILE_LIMIT);
+        assert!((sessions.len() + tunnels.len()) as u64 > vault::file::FILE_LIMIT);
+        fs::write(dir.path().join(PLAIN_SESSIONS), &sessions).unwrap();
+        fs::write(dir.path().join(PLAIN_TUNNELS), &tunnels).unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let (vault, local) = test_vault();
+        assert!(store.install(vault, &local).is_err());
+        assert!(!dir.path().join(VAULT_FILE).exists());
+        assert_eq!(
+            fs::read_to_string(dir.path().join(PLAIN_SESSIONS)).unwrap(),
+            sessions
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join(PLAIN_TUNNELS)).unwrap(),
+            tunnels
+        );
+    }
+    #[test]
+    fn tabs_and_tunnels_saved_together_change_together_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_unlocked(dir.path());
+        store.save(&[session("assh-before")]).unwrap();
+        let tunnel = |port| SavedTunnel {
+            host: "prod".into(),
+            remote_port: port,
+            local_port: None,
+            enabled: true,
+        };
+        store
+            .save_all(&[session("assh-after")], &[tunnel(5432)])
+            .unwrap();
+        assert_eq!(store.load().unwrap()[0].name, "assh-after");
+        assert_eq!(store.load_tunnels().unwrap().len(), 1);
+        // Two mirrors of the same port are one too many: nothing is saved.
+        let result = store.save_all(&[session("assh-lost")], &[tunnel(1), tunnel(1)]);
+        assert!(result.is_err());
+        assert_eq!(store.load().unwrap()[0].name, "assh-after");
+        assert_eq!(store.load_tunnels().unwrap()[0].remote_port, 5432);
     }
     #[test]
     fn the_directory_of_a_bare_file_name_is_the_current_one() {

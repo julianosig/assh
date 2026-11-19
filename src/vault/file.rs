@@ -6,6 +6,9 @@
 //! ```
 //!
 //! The header names the vault and holds the password slots; it is public.
+//! Both sections always exist: "nothing saved yet" is an empty message that
+//! was sealed like any other, so a section cannot be cut out of the file
+//! and pass for an empty one.
 //! The two sections are sealed under different subkeys of the local key:
 //! `state` (saved tabs and tunnels) under a key the running process keeps,
 //! and `remote` (backup settings, credentials and the backup key) under one
@@ -53,12 +56,14 @@ impl VaultFile {
             vault_id,
             slots: vec![slot],
         };
-        let vault = VaultFile {
+        let mut vault = VaultFile {
             header_json: serde_json::to_vec(&header)?,
             header,
             state: vec![],
             remote: vec![],
         };
+        vault.seal_state(&vault.state_key(&local), &[])?;
+        vault.seal_remote(&vault.remote_key(&local), &[])?;
         Ok((vault, local))
     }
 
@@ -140,8 +145,11 @@ impl VaultFile {
         remote_key.seal(&self.aad("remote"), plaintext)
     }
 
+    /// Whether the `remote` section holds anything, judged by its size
+    /// alone: an empty message seals to a nonce and a tag. Only a hint for
+    /// the interface; opening the section is what decides.
     pub fn has_remote(&self) -> bool {
-        !self.remote.is_empty()
+        self.remote.len() > super::NONCE + super::TAG
     }
 
     /// Installs a `remote` section that [`VaultFile::sealed_remote`] made
@@ -166,13 +174,13 @@ impl VaultFile {
         Ok((vault, new_local))
     }
 
+    /// The content of a section, `None` when it was sealed empty. A section
+    /// that is missing, altered or under another key is an error.
     fn open(&self, key: &Key, label: &str, sealed: &[u8]) -> Result<Option<Zeroizing<Vec<u8>>>> {
-        if sealed.is_empty() {
-            return Ok(None);
-        }
-        key.open(&self.aad(label), sealed)
-            .map(Some)
-            .context(i18n::t().msg.vault_damaged)
+        let content = key
+            .open(&self.aad(label), sealed)
+            .context(i18n::t().msg.vault_damaged)?;
+        Ok((!content.is_empty()).then_some(content))
     }
 
     fn aad(&self, label: &str) -> Vec<u8> {
@@ -298,6 +306,40 @@ mod tests {
         }
         // Every byte of each section closed that section.
         assert_eq!(survivors, vault.state.len() + vault.remote.len());
+    }
+
+    #[test]
+    fn a_section_cut_out_of_the_file_is_not_an_empty_section() {
+        let (vault, local) = vault_with_data();
+        // Whoever can write the file could otherwise make assh start with
+        // no tabs, or stop backing up, without knowing the password.
+        for strip_state in [true, false] {
+            let mut stripped = vault.clone();
+            if strip_state {
+                stripped.state.clear();
+            } else {
+                stripped.remote.clear();
+            }
+            let parsed = VaultFile::parse(&stripped.to_bytes()).unwrap();
+            let state = parsed.open_state(&parsed.state_key(&local));
+            let remote = parsed.open_remote(&parsed.remote_key(&local));
+            assert_eq!(state.is_err(), strip_state);
+            assert_eq!(remote.is_err(), !strip_state);
+            assert!(!parsed.has_remote() || strip_state);
+        }
+        // An empty section of one vault does not pass for the other's.
+        let (empty, empty_local) = VaultFile::create(PASSWORD).unwrap();
+        let mut swapped = vault.clone();
+        swapped.remote = empty.remote.clone();
+        assert!(swapped.open_remote(&swapped.remote_key(&local)).is_err());
+        assert!(!empty.has_remote());
+        assert!(vault.has_remote());
+        assert!(
+            empty
+                .open_remote(&empty.remote_key(&empty_local))
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

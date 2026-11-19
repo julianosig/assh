@@ -82,15 +82,19 @@ impl From<Failure> for anyhow::Error {
 }
 
 /// The object as this installation can read it.
-struct Opened {
-    archive: Archive,
-    contents: Contents,
-    etag: String,
+pub struct Opened {
+    pub archive: Archive,
+    pub contents: Contents,
+    pub etag: String,
 }
 
-/// Reads the object and opens it with the settings' key. A re-keying that
-/// was interrupted is settled here: whichever of the two keys opens the
-/// object is the one that was committed.
+/// Reads the object and opens it with the settings' key.
+///
+/// A re-keying whose write may still be in flight leaves a candidate key in
+/// the settings. If that key opens the object, the write landed and the
+/// candidate becomes the key. If the old key opens it, nothing is concluded:
+/// the write may land yet, or this may be an old copy put back, so the
+/// candidate is kept until a later write of this installation settles it.
 fn open(settings: &mut Settings, remote: &dyn Remote) -> Result<Option<Opened>, Failure> {
     let Some(object) = remote.get()? else {
         return Ok(None);
@@ -100,14 +104,13 @@ fn open(settings: &mut Settings, remote: &dyn Remote) -> Result<Option<Opened>, 
         return Err(Failure::NotOurs);
     }
     let mut contents = archive.open(&Key::from_slice(&settings.backup_key)?)?;
-    // Whatever happens next, the candidate key stops being pending: it is
-    // either the key now, or it never landed and is abandoned.
-    if let Some(pending) = settings.pending.take()
-        && contents.is_none()
+    if contents.is_none()
+        && let Some(pending) = &settings.pending
         && let Some(opened) = archive.open(&Key::from_slice(&pending.key)?)?
     {
         settings.backup_key = pending.key.clone();
         settings.slot = pending.slot.clone();
+        settings.pending = None;
         contents = Some(opened);
     }
     let contents = contents.ok_or(Failure::NotOurs)?;
@@ -117,6 +120,25 @@ fn open(settings: &mut Settings, remote: &dyn Remote) -> Result<Option<Opened>, 
         contents,
         etag: object.etag,
     }))
+}
+
+/// Reads the backup for a command that only looks at it or builds on it:
+/// an object that is gone, or older than one already seen, is refused
+/// unless `accept_older` says an old copy is what is wanted.
+pub fn fetch(
+    settings: &mut Settings,
+    remote: &dyn Remote,
+    accept_older: bool,
+) -> Result<Opened, Failure> {
+    let opened = open(settings, remote)?.ok_or(Failure::Missing)?;
+    let found = opened.contents.manifest.generation;
+    if found < settings.generation && !accept_older {
+        return Err(Failure::RolledBack {
+            seen: settings.generation,
+            found,
+        });
+    }
+    Ok(opened)
 }
 
 /// Puts `entries` in the backup as this installation's newest snapshot and
@@ -131,6 +153,7 @@ pub fn sync(
 ) -> Result<Outcome, Failure> {
     let installation = hex::encode(&settings.installation);
     let wanted = archive::digest_of(entries);
+    let mut last_error = None;
     for _ in 0..ATTEMPTS {
         let (mut contents, mut slots, condition) = match open(settings, remote)? {
             Some(opened) => {
@@ -167,6 +190,7 @@ pub fn sync(
         }
         if !current {
             contents.add_snapshot(&installation, &settings.label, now, entries);
+            contents.fit(&installation);
         }
         // Never below what was seen, so an accepted older copy moves forward.
         let generation = contents.manifest.generation.max(settings.generation) + 1;
@@ -178,19 +202,24 @@ pub fn sync(
                 settings.generation = generation;
                 settings.retired_slots.clear();
                 settings.last_sync = now;
+                // This write replaced the version an unfinished re-keying
+                // was conditioned on, so that re-keying can no longer land.
+                settings.pending = None;
                 return Ok(match condition {
                     Condition::Absent => Outcome::Created,
                     Condition::Unchanged(_) => Outcome::Pushed,
                 });
             }
             // Someone else wrote first: read their version and merge again.
-            Ok(Put::Conflict) => {}
+            Ok(Put::Conflict) => last_error = None,
             // The write may or may not have landed. The next read tells:
             // if it did, the object already holds this snapshot.
-            Err(_) => {}
+            Err(error) => last_error = Some(error),
         }
     }
-    Err(Failure::Contended)
+    // Say what actually stood in the way: a network that kept failing is
+    // not other installations winning.
+    Err(last_error.map_or(Failure::Contended, Failure::Other))
 }
 
 /// Replaces the backup key, so that nobody holding an older copy of the
@@ -216,7 +245,9 @@ pub fn rekey(
     for _ in 0..ATTEMPTS {
         // Reading first also settles an earlier turn of this loop whose
         // reply was lost: if that write landed, the candidate is the key.
-        let opened = open(settings, remote)?.ok_or(Failure::Missing)?;
+        // An old copy put back is refused here as everywhere: re-keying it
+        // would publish stale history as the newest.
+        let opened = fetch(settings, remote, false)?;
         if settings.backup_key.as_slice() == candidate.expose() {
             settings.generation = opened.contents.manifest.generation;
             settings.retired_slots.clear();
@@ -623,10 +654,114 @@ mod tests {
             key: Zeroizing::new(vec![5; 32]),
             slot: dummy_slot(5),
         });
+        // Seeing the object still under the old key concludes nothing: the
+        // write may be in flight. The candidate is kept...
         assert_eq!(run(&mut laptop, &remote, "laptop", 2), Outcome::Unchanged);
-        assert!(laptop.pending.is_none());
+        assert!(
+            laptop.pending.is_some(),
+            "the candidate key was thrown away"
+        );
         assert_eq!(laptop.backup_key, old_key);
         assert_eq!(laptop.epoch, 0);
+        // ...until a write of this installation replaces the version the
+        // re-keying was conditioned on, after which it cannot land.
+        assert_eq!(
+            run(&mut laptop, &remote, "laptop, more", 3),
+            Outcome::Pushed
+        );
+        assert!(laptop.pending.is_none());
+    }
+
+    #[test]
+    fn a_rekeying_that_shows_up_late_is_still_followed() {
+        // The settings with the candidate are on disk, the write is on its
+        // way, and a read still returns the object under the old key.
+        let remote = Memory::default();
+        let mut laptop = settings(1);
+        run(&mut laptop, &remote, "laptop", 1);
+        let old_object = remote.0.lock().unwrap().object.clone().unwrap();
+        let mut waiting = None;
+        rekey(
+            &mut laptop,
+            &remote,
+            "the laptop password!",
+            &mut |settings| {
+                waiting.get_or_insert_with(|| settings.clone());
+                Ok(())
+            },
+        )
+        .unwrap();
+        let rekeyed_object = remote.0.lock().unwrap().object.clone().unwrap();
+        let mut waiting = waiting.unwrap();
+        assert!(waiting.pending.is_some());
+        remote.0.lock().unwrap().store(old_object);
+        assert_eq!(run(&mut waiting, &remote, "laptop", 2), Outcome::Unchanged);
+        assert!(waiting.pending.is_some());
+        // Then the write shows up, and the kept candidate opens it.
+        remote.0.lock().unwrap().store(rekeyed_object);
+        run(&mut waiting, &remote, "laptop", 3);
+        assert_eq!(waiting.backup_key, laptop.backup_key);
+        assert!(waiting.pending.is_none());
+        assert_eq!(waiting.epoch, 1);
+        stored(&remote, &waiting);
+    }
+
+    #[test]
+    fn rekeying_and_reading_refuse_an_old_copy_put_back() {
+        let remote = Memory::default();
+        let mut laptop = settings(1);
+        run(&mut laptop, &remote, "one", 1);
+        let old = remote.0.lock().unwrap().object.clone().unwrap();
+        run(&mut laptop, &remote, "two", 2);
+        remote.0.lock().unwrap().store(old.clone());
+        let result = rekey(
+            &mut laptop,
+            &remote,
+            "the laptop password!",
+            &mut |_| Ok(()),
+        );
+        assert!(matches!(
+            result,
+            Err(Failure::RolledBack { seen: 2, found: 1 })
+        ));
+        assert_eq!(remote.0.lock().unwrap().object.as_ref(), Some(&old));
+        assert!(matches!(
+            fetch(&mut laptop, &remote, false),
+            Err(Failure::RolledBack { .. })
+        ));
+        assert!(fetch(&mut laptop, &remote, true).is_ok());
+        remote.0.lock().unwrap().object = None;
+        assert!(matches!(
+            fetch(&mut laptop, &remote, true),
+            Err(Failure::Missing)
+        ));
+    }
+
+    #[test]
+    fn a_network_that_keeps_failing_is_reported_as_such() {
+        let remote = Memory::default();
+        let mut laptop = settings(1);
+        run(&mut laptop, &remote, "one", 1);
+        struct Dropping<'a>(&'a Memory);
+        impl Remote for Dropping<'_> {
+            fn get(&self) -> Result<Option<super::super::remote::Object>> {
+                self.0.get()
+            }
+            fn put(&self, _: &[u8], _: &Condition) -> Result<Put> {
+                anyhow::bail!("the connection was reset")
+            }
+        }
+        let result = sync(
+            &mut laptop,
+            &Dropping(&remote),
+            &files("two"),
+            2,
+            Options::default(),
+        );
+        let Err(Failure::Other(error)) = result else {
+            panic!("a dead connection was reported as contention");
+        };
+        assert!(error.to_string().contains("reset"));
     }
 
     #[test]
