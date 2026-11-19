@@ -673,6 +673,37 @@ pub mod tests {
             "the old password still opens the re-keyed backup"
         );
         assert_eq!(archive.slots().len(), 1);
+
+        // The same situation, met by running the re-keying again instead
+        // of a sync: finding that it had landed is not enough to call it
+        // done while the old password's slot is still the one enrolled.
+        let remote = Memory::default();
+        let (mut vault, local) = test_vault();
+        let (mut settings, _) =
+            enrol(&account("laptop"), &remote, TEST_PASSWORD, &mut never).unwrap();
+        sync::sync(&mut settings, &remote, &[], 1, sync::Options::default()).unwrap();
+        let mut on_disk = None;
+        let _ = sync::rekey(&mut settings, &remote, TEST_PASSWORD, &mut |settings| {
+            if on_disk.is_some() {
+                bail!("the power went out");
+            }
+            on_disk = Some(settings.clone());
+            Ok(())
+        });
+        vault.set_sealed_remote(on_disk.unwrap().sealed(&vault, &local).unwrap());
+        let (mut changed, new_local) = vault.rekeyed(&local, new_password).unwrap();
+        password_changed(&mut changed, &new_local, new_password).unwrap();
+        let mut settings = Settings::load(&changed, &new_local).unwrap().unwrap();
+        sync::rekey(&mut settings, &remote, new_password, &mut |_| Ok(())).unwrap();
+        let bytes = remote.0.lock().unwrap().object.clone().unwrap();
+        let archive = Archive::parse(&bytes).unwrap();
+        assert_eq!(archive.epoch(), 1, "it was re-keyed a second time");
+        assert!(archive.unlock(new_password).unwrap().is_some());
+        assert!(
+            archive.unlock(TEST_PASSWORD).unwrap().is_none(),
+            "re-keying reported success with the old password still enrolled"
+        );
+        assert!(settings.retired_slots.is_empty());
     }
 
     #[test]

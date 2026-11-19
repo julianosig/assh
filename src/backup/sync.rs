@@ -108,6 +108,15 @@ fn open(settings: &mut Settings, remote: &dyn Remote) -> Result<Option<Opened>, 
         && let Some(pending) = &settings.pending
         && let Some(opened) = archive.open(&Key::from_slice(&pending.key)?)?
     {
+        // Freshness is judged before anything is given up for this key:
+        // an old copy must leave the settings exactly as they were.
+        let found = opened.manifest.generation;
+        if found < settings.generation {
+            return Err(Failure::RolledBack {
+                seen: settings.generation,
+                found,
+            });
+        }
         settings.backup_key = pending.key.clone();
         settings.slot = pending.slot.clone();
         settings.pending = None;
@@ -172,6 +181,10 @@ pub fn sync(
                         found,
                     });
                 }
+                // Remembered at once, not only when this sync succeeds: a
+                // write that loses its race must not leave room for an
+                // older copy to be accepted on the next turn.
+                settings.generation = settings.generation.max(found);
                 (
                     opened.contents,
                     opened.archive.slots().to_vec(),
@@ -249,47 +262,55 @@ pub fn rekey(
     // leave the backup under a key nobody kept.
     let earlier = settings.pending.clone();
     let mut opened = fetch(settings, remote, false)?;
-    let (candidate, slot) = match (&settings.pending, earlier) {
-        (Some(pending), _) => (Key::from_slice(&pending.key)?, pending.slot.clone()),
-        // That earlier write had landed: reading just made its key the
-        // key, which is the re-keying that was asked for.
-        (None, Some(_)) => {
-            settings.generation = opened.contents.manifest.generation;
-            save(settings)?;
-            return Ok(());
-        }
-        (None, None) => {
-            let candidate = Key::random()?;
+    let candidate = match (&settings.pending, &earlier) {
+        (Some(pending), _) => Key::from_slice(&pending.key)?,
+        // That earlier write had landed: reading just made its key the key.
+        (None, Some(earlier)) => Key::from_slice(&earlier.key)?,
+        (None, None) => Key::random()?,
+    };
+    let fresh_slot = match &settings.pending {
+        Some(pending) => pending.slot.clone(),
+        None => {
             let context = archive::slot_context(&settings.backup_id);
-            let slot = Slot::wrap(password, &candidate, &context)?;
-            (candidate, slot)
+            Slot::wrap(password, &candidate, &context)?
         }
     };
     let mut last_error = None;
     for attempt in 0..ATTEMPTS {
         if attempt > 0 {
-            // Reading again settles a turn whose reply was lost: if that
-            // write landed, the candidate is the key now. An old copy put
-            // back is refused here as everywhere: re-keying it would
-            // publish stale history as the newest.
+            // Reading again settles a turn whose reply was lost. An old
+            // copy put back is refused here as everywhere: re-keying it
+            // would publish stale history as the newest.
             opened = fetch(settings, remote, false)?;
-            if settings.backup_key.as_slice() == candidate.expose() {
-                settings.generation = opened.contents.manifest.generation;
-                settings.retired_slots.clear();
-                save(settings)?;
-                return Ok(());
-            }
         }
-        settings.pending = Some(super::Pending {
-            key: Zeroizing::new(candidate.expose().to_vec()),
-            slot: slot.clone(),
-        });
-        save(settings)?;
+        // Once the candidate is the key, what is left to make sure of is
+        // that this installation's current password is the only one
+        // enrolled. It is not when the password changed while the write
+        // was in flight: the object then still carries the old one's slot.
+        let landed = settings.backup_key.as_slice() == candidate.expose();
+        let slot = if landed {
+            settings.slot.clone()
+        } else {
+            fresh_slot.clone()
+        };
+        if landed && opened.archive.slots() == std::slice::from_ref(&slot) {
+            settings.retired_slots.clear();
+            save(settings)?;
+            return Ok(());
+        }
+        if !landed {
+            settings.pending = Some(super::Pending {
+                key: Zeroizing::new(candidate.expose().to_vec()),
+                slot: slot.clone(),
+            });
+            save(settings)?;
+        }
+        let epoch = opened.archive.epoch() + u64::from(!landed);
         let mut contents = std::mem::take(&mut opened.contents);
         contents.manifest.generation = contents.manifest.generation.max(settings.generation) + 1;
         let archive = Archive::seal(
             &settings.backup_id,
-            opened.archive.epoch() + 1,
+            epoch,
             vec![slot.clone()],
             &candidate,
             &contents,
@@ -301,7 +322,7 @@ pub fn rekey(
                 settings.slot = slot;
                 settings.pending = None;
                 settings.retired_slots.clear();
-                settings.epoch = opened.archive.epoch() + 1;
+                settings.epoch = epoch;
                 settings.generation = contents.manifest.generation;
                 save(settings)?;
                 return Ok(());
@@ -590,6 +611,60 @@ mod tests {
             result,
             Err(Failure::RolledBack { seen: 4, found: 1 })
         ));
+    }
+
+    #[test]
+    fn a_newer_backup_seen_before_losing_a_race_is_not_forgotten() {
+        let remote = Memory::default();
+        let mut laptop = settings(1);
+        let mut desktop = settings(2);
+        desktop.backup_id = laptop.backup_id.clone();
+        desktop.backup_key = laptop.backup_key.clone();
+        run(&mut laptop, &remote, "one", 1);
+        let old = remote.0.lock().unwrap().object.clone().unwrap();
+        run(&mut desktop, &remote, "desktop", 2);
+        run(&mut desktop, &remote, "desktop, more", 3);
+        // The laptop last synced at version 1. It now reads version 3, and
+        // right before its write an old copy is put back in its place.
+        assert_eq!(laptop.generation, 1);
+        let replay = old.clone();
+        remote.0.lock().unwrap().before_put = Some(Box::new(move |state| state.store(replay)));
+        let result = sync(&mut laptop, &remote, &files("two"), 4, Options::default());
+        assert!(
+            matches!(result, Err(Failure::RolledBack { seen: 3, found: 1 })),
+            "{result:?}"
+        );
+        assert_eq!(laptop.generation, 3);
+        assert_eq!(remote.0.lock().unwrap().object.as_ref(), Some(&old));
+    }
+
+    #[test]
+    fn an_old_copy_never_costs_the_key_that_opens_the_newer_one() {
+        // A candidate key is saved beside the key in use, and what is read
+        // opens with the candidate but is older than what was seen.
+        let remote = Memory::default();
+        let mut laptop = settings(1);
+        run(&mut laptop, &remote, "one", 1);
+        let key_in_use = laptop.backup_key.clone();
+        let mut other = laptop.clone();
+        other.backup_key = Zeroizing::new(vec![9; 32]);
+        other.generation = 0;
+        let elsewhere = Memory::default();
+        run(&mut other, &elsewhere, "under the candidate", 1);
+        let under_candidate = elsewhere.0.lock().unwrap().object.clone().unwrap();
+        laptop.pending = Some(crate::backup::Pending {
+            key: Zeroizing::new(vec![9; 32]),
+            slot: dummy_slot(9),
+        });
+        laptop.generation = 5;
+        remote.0.lock().unwrap().store(under_candidate);
+        let result = sync(&mut laptop, &remote, &files("two"), 2, Options::default());
+        assert!(matches!(
+            result,
+            Err(Failure::RolledBack { seen: 5, found: 1 })
+        ));
+        assert_eq!(laptop.backup_key, key_in_use, "the key in use was dropped");
+        assert!(laptop.pending.is_some());
     }
 
     #[test]
