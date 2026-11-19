@@ -87,6 +87,9 @@ pub struct Store {
     dir: PathBuf,
     _lock: File,
     inner: Mutex<Inner>,
+    /// Makes the directory's entries durable; replaced in tests, which
+    /// cannot make a real disk fail.
+    sync: fn(&Path) -> std::io::Result<()>,
 }
 
 #[derive(Default)]
@@ -148,6 +151,7 @@ impl Store {
             dir: dir.to_path_buf(),
             _lock: lock,
             inner: Mutex::new(Inner { vault, open: None }),
+            sync: sync_dir,
         })
     }
     /// The state directory this store holds the lock of.
@@ -301,19 +305,28 @@ impl Store {
             bail!(i18n::t().msg.vault_too_large);
         }
         let path = self.dir.join(VAULT_FILE);
-        Ok(write_atomic(&path, &bytes, || {
+        let temp_name = || {
             self.dir.join(format!(
                 "{VAULT_FILE}.{}.{}.tmp",
                 std::process::id(),
                 SEQUENCE.fetch_add(1, Ordering::Relaxed)
             ))
-        })?)
+        };
+        Ok(write_atomic_with(&path, &bytes, temp_name, self.sync)?)
     }
+    /// Deletes the history earlier versions kept in the clear, once the
+    /// vault that replaces it is known to be durable. Until then the
+    /// plaintext is the only copy a crash is sure to leave, so it stays,
+    /// and the next start tries again.
     fn remove_plaintext(&self) {
-        for name in [PLAIN_SESSIONS, PLAIN_TUNNELS] {
+        let files = [PLAIN_SESSIONS, PLAIN_TUNNELS].map(|name| self.dir.join(name));
+        if !files.iter().any(|file| file.exists()) || (self.sync)(&self.dir).is_err() {
+            return;
+        }
+        for file in files {
             // Deleting cannot erase what the disk already stored; it keeps
             // the files from being read or trusted again.
-            let _ = fs::remove_file(self.dir.join(name));
+            let _ = fs::remove_file(file);
         }
     }
 }
@@ -678,6 +691,31 @@ mod tests {
         drop(store);
         let store = wait_for_lock(dir.path());
         store.unlock(&test_vault().1).unwrap();
+        assert_eq!(store.load().unwrap()[0].name, "assh-original");
+    }
+    #[test]
+    fn plaintext_is_kept_until_the_vault_that_replaces_it_is_durable() {
+        let dir = tempfile::tempdir().unwrap();
+        let plaintext = dir.path().join(PLAIN_SESSIONS);
+        fs::write(&plaintext, br#"[{"host":"prod","name":"assh-original"}]"#).unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        // The vault is written, but the disk refuses to make it durable:
+        // after a crash the old directory could be all that is left.
+        store.sync = |_| Err(std::io::Error::other("the disk went away"));
+        let (vault, local) = test_vault();
+        let error = store.install(vault, &local).unwrap_err();
+        assert_eq!(error.to_string(), i18n::t().msg.not_durable);
+        assert!(plaintext.exists(), "the only durable copy was deleted");
+        // The session goes on with the migrated history all the same.
+        assert_eq!(store.load().unwrap()[0].name, "assh-original");
+        // Unlocking again while the disk still fails keeps it as well.
+        store.unlock(&local).unwrap();
+        assert!(plaintext.exists());
+        drop(store);
+        // The next start finds a disk that works, and only then lets go.
+        let store = wait_for_lock(dir.path());
+        store.unlock(&local).unwrap();
+        assert!(!plaintext.exists());
         assert_eq!(store.load().unwrap()[0].name, "assh-original");
     }
     #[test]
