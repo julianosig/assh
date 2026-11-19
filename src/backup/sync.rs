@@ -236,30 +236,48 @@ pub fn rekey(
     password: &str,
     save: &mut dyn FnMut(&Settings) -> Result<()>,
 ) -> Result<(), Failure> {
-    let candidate = Key::random()?;
-    let slot = Slot::wrap(
-        password,
-        &candidate,
-        &archive::slot_context(&settings.backup_id),
-    )?;
-    for _ in 0..ATTEMPTS {
-        // Reading first also settles an earlier turn of this loop whose
-        // reply was lost: if that write landed, the candidate is the key.
-        // An old copy put back is refused here as everywhere: re-keying it
-        // would publish stale history as the newest.
-        let opened = fetch(settings, remote, false)?;
-        if settings.backup_key.as_slice() == candidate.expose() {
+    // A candidate left by an earlier attempt is the one to go on with: its
+    // write may still land, and a second candidate saved over it would
+    // leave the backup under a key nobody kept.
+    let earlier = settings.pending.clone();
+    let mut opened = fetch(settings, remote, false)?;
+    let (candidate, slot) = match (&settings.pending, earlier) {
+        (Some(pending), _) => (Key::from_slice(&pending.key)?, pending.slot.clone()),
+        // That earlier write had landed: reading just made its key the
+        // key, which is the re-keying that was asked for.
+        (None, Some(_)) => {
             settings.generation = opened.contents.manifest.generation;
-            settings.retired_slots.clear();
             save(settings)?;
             return Ok(());
+        }
+        (None, None) => {
+            let candidate = Key::random()?;
+            let context = archive::slot_context(&settings.backup_id);
+            let slot = Slot::wrap(password, &candidate, &context)?;
+            (candidate, slot)
+        }
+    };
+    let mut last_error = None;
+    for attempt in 0..ATTEMPTS {
+        if attempt > 0 {
+            // Reading again settles a turn whose reply was lost: if that
+            // write landed, the candidate is the key now. An old copy put
+            // back is refused here as everywhere: re-keying it would
+            // publish stale history as the newest.
+            opened = fetch(settings, remote, false)?;
+            if settings.backup_key.as_slice() == candidate.expose() {
+                settings.generation = opened.contents.manifest.generation;
+                settings.retired_slots.clear();
+                save(settings)?;
+                return Ok(());
+            }
         }
         settings.pending = Some(super::Pending {
             key: Zeroizing::new(candidate.expose().to_vec()),
             slot: slot.clone(),
         });
         save(settings)?;
-        let mut contents = opened.contents;
+        let mut contents = std::mem::take(&mut opened.contents);
         contents.manifest.generation = contents.manifest.generation.max(settings.generation) + 1;
         let archive = Archive::seal(
             &settings.backup_id,
@@ -268,20 +286,25 @@ pub fn rekey(
             &candidate,
             &contents,
         )?;
-        if let Ok(Put::Stored) = remote.put(&archive.to_bytes(), &Condition::Unchanged(opened.etag))
-        {
-            settings.backup_key = Zeroizing::new(candidate.expose().to_vec());
-            settings.slot = slot;
-            settings.pending = None;
-            settings.retired_slots.clear();
-            settings.epoch = opened.archive.epoch() + 1;
-            settings.generation = contents.manifest.generation;
-            save(settings)?;
-            return Ok(());
+        let condition = Condition::Unchanged(std::mem::take(&mut opened.etag));
+        match remote.put(&archive.to_bytes(), &condition) {
+            Ok(Put::Stored) => {
+                settings.backup_key = Zeroizing::new(candidate.expose().to_vec());
+                settings.slot = slot;
+                settings.pending = None;
+                settings.retired_slots.clear();
+                settings.epoch = opened.archive.epoch() + 1;
+                settings.generation = contents.manifest.generation;
+                save(settings)?;
+                return Ok(());
+            }
+            // Lost a race: read the winner's version and try again.
+            Ok(Put::Conflict) => last_error = None,
+            // The write may or may not have landed; the next read tells.
+            Err(error) => last_error = Some(error),
         }
-        // Lost a race, or the reply was lost: the next read tells which.
     }
-    Err(Failure::Contended)
+    Err(last_error.map_or(Failure::Contended, Failure::Other))
 }
 
 #[cfg(test)]
@@ -762,6 +785,115 @@ mod tests {
             panic!("a dead connection was reported as contention");
         };
         assert!(error.to_string().contains("reset"));
+    }
+
+    /// A remote whose writes go nowhere for now: each one is kept aside, to
+    /// be delivered later as a request that was only slow.
+    struct Delayed<'a> {
+        memory: &'a Memory,
+        held: std::sync::Mutex<Vec<(Vec<u8>, Condition)>>,
+    }
+    impl Remote for Delayed<'_> {
+        fn get(&self) -> Result<Option<super::super::remote::Object>> {
+            self.memory.get()
+        }
+        fn put(&self, bytes: &[u8], condition: &Condition) -> Result<Put> {
+            self.held
+                .lock()
+                .unwrap()
+                .push((bytes.to_vec(), condition.clone()));
+            anyhow::bail!("the request timed out")
+        }
+    }
+
+    #[test]
+    fn a_second_rekeying_goes_on_with_the_first_ones_key_which_may_still_land() {
+        let remote = Memory::default();
+        let mut laptop = settings(1);
+        run(&mut laptop, &remote, "laptop", 1);
+        let slow = Delayed {
+            memory: &remote,
+            held: Default::default(),
+        };
+        // The first re-keying times out on every write. Its failure is the
+        // timeout, not contention, and its candidate stays in the settings.
+        let result = rekey(&mut laptop, &slow, "the laptop password!", &mut |_| Ok(()));
+        let Err(Failure::Other(error)) = result else {
+            panic!("timeouts were reported as contention");
+        };
+        assert!(error.to_string().contains("timed out"));
+        let first = laptop.pending.clone().expect("the candidate was dropped");
+
+        // The second one, asked for by someone who saw the first fail, must
+        // not replace that candidate: one of the slow writes may yet land.
+        let mut saved = vec![];
+        let result = rekey(
+            &mut laptop,
+            &slow,
+            "the laptop password!",
+            &mut |settings| {
+                saved.push(settings.pending.clone().map(|pending| pending.key));
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert!(saved.iter().all(|key| key.as_ref() == Some(&first.key)));
+        assert_eq!(laptop.pending.as_ref().unwrap().key, first.key);
+
+        // The very first slow write arrives after all. The key kept in the
+        // settings opens what it wrote.
+        let (bytes, condition) = slow.held.lock().unwrap().remove(0);
+        assert_eq!(remote.put(&bytes, &condition).unwrap(), Put::Stored);
+        run(&mut laptop, &remote, "laptop", 2);
+        assert_eq!(laptop.backup_key, first.key);
+        assert!(laptop.pending.is_none());
+        assert_eq!(laptop.epoch, 1);
+        stored(&remote, &laptop);
+
+        // Asking again once it has landed is not a second re-keying of a
+        // half-known state: it starts cleanly from the new key.
+        rekey(
+            &mut laptop,
+            &remote,
+            "the laptop password!",
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(laptop.epoch, 2);
+        assert_ne!(laptop.backup_key, first.key);
+        stored(&remote, &laptop);
+    }
+
+    #[test]
+    fn a_rekeying_found_to_have_landed_is_not_done_twice() {
+        // The reply was lost and the settings on disk still say "pending"
+        // when the command is run again.
+        let remote = Memory::default();
+        let mut laptop = settings(1);
+        run(&mut laptop, &remote, "laptop", 1);
+        let mut on_disk = None;
+        let _ = rekey(
+            &mut laptop,
+            &remote,
+            "the laptop password!",
+            &mut |settings| {
+                if on_disk.is_some() {
+                    anyhow::bail!("the power went out");
+                }
+                on_disk = Some(settings.clone());
+                Ok(())
+            },
+        );
+        let mut restarted = on_disk.unwrap();
+        let candidate = restarted.pending.clone().unwrap().key;
+        rekey(&mut restarted, &remote, "the laptop password!", &mut |_| {
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(restarted.backup_key, candidate);
+        assert!(restarted.pending.is_none());
+        assert_eq!(restarted.epoch, 1, "it was re-keyed a second time");
+        assert_eq!(remote.0.lock().unwrap().puts, 2);
     }
 
     #[test]
