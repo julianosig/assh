@@ -56,6 +56,8 @@ enum Pending {
     String,
     /// The parameters of an 8-bit control sequence, up to its final byte.
     Control(Vec<u8>),
+    /// The one byte that completes a VT52 answer.
+    Byte,
 }
 
 /// What one byte amounts to once UTF-8 is taken into account.
@@ -96,6 +98,8 @@ impl Activity {
                 }
                 return false;
             }
+            // Whatever follows `ESC /` at once is the rest of the answer.
+            Some((Pending::Byte, _)) => return false,
             Some((Pending::Control(mut parameters), since)) => match byte {
                 0x20..=0x3f => {
                     parameters.push(*byte);
@@ -134,6 +138,9 @@ impl Activity {
         self.pending = None;
         match bytes {
             [0x1b, b']' | b'P' | b'X' | b'_' | b'^'] => self.begin(Pending::String),
+            // In VT52 mode a terminal identifies itself with `ESC / Z`. It
+            // looks like Alt+/ followed by a letter, which is given up.
+            [0x1b, b'/'] => self.begin(Pending::Byte),
             // The legacy mouse report: three coordinate bytes after `M`.
             [0x1b, b'[', b'M', _, _, _] => true,
             [0x1b, b'[', parameters @ .., last] => is_key(parameters, *last),
@@ -360,6 +367,19 @@ mod tests {
         let mut activity = Activity::default();
         assert!(!activity.is_user(&[0xd1]));
         assert!(activity.is_user(&[0x9b]));
+    }
+
+    #[test]
+    fn the_vt52_identification_is_an_answer_not_alt_slash_and_a_letter() {
+        let mut activity = Activity::default();
+        for _ in 0..50 {
+            assert!(!activity.is_user(b"\x1b/"));
+            assert!(!activity.is_user(b"Z"));
+        }
+        assert!(activity.is_user(b"x"), "typing afterwards counts");
+        // Alt with other keys is still a person.
+        assert!(activity.is_user(b"\x1bb"));
+        assert!(activity.is_user(b"x"));
     }
 
     #[test]

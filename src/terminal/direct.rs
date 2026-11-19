@@ -716,7 +716,9 @@ mod tests {
     fn a_server_that_keeps_querying_the_terminal_cannot_postpone_the_lock() {
         // Everything a program can make the terminal say without anyone
         // touching it, whole and split at awkward places.
-        let replies: [&[&[u8]]; 14] = [
+        let replies: [&[&[u8]]; 16] = [
+            &[b"\x1b/Z"],
+            &[b"\x1b", b"/", b"Z"],
             &[b"\x1b[1;2#Q"],
             &[b"\x1b[", b"1;3#", b"S"],
             &[b"\x9b24;", b"80R"],
