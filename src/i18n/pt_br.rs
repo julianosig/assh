@@ -329,6 +329,11 @@ pub static TEXT: Text = Text {
                 "Não foi possível criar {dir}: a restauração só grava em um diretório que ainda não existe"
             )
         },
+        restore_parent_shared: |dir| {
+            format!(
+                "Outros usuários podem gravar em {dir}, então uma restauração ali poderia ser desviada; escolha um diretório seu"
+            )
+        },
         restored: |label, when, files, dir| {
             format!("Snapshot de {label} de {when}: {files} arquivos extraídos em {dir}")
         },

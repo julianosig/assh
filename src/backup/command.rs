@@ -197,6 +197,13 @@ async fn setup(
         }
     })
     .await??;
+    // Setting up again for the backup this installation is already in keeps
+    // what it knew: who it is there, what it has seen, a re-keying that
+    // may still land. Only another backup starts from nothing.
+    let mut settings = settings;
+    if let Some(previous) = Settings::load(&vault(store)?, local)? {
+        settings.inherit(previous);
+    }
     store.set_remote(settings.sealed(&vault(store)?, local)?)?;
     let text = &i18n::t().backup;
     println!(
@@ -388,20 +395,26 @@ async fn restore(store: &Store, local: Key, choice: Choice, to: PathBuf, tabs: b
     } = choice;
     let directory = to.clone();
     let vault = vault(store)?;
-    let (contents, snapshot, label, staged, sealed) = tokio::task::spawn_blocking(move || {
+    let (sealed, restored) = tokio::task::spawn_blocking(move || {
         // An old copy put back is not restored from by accident either.
         let remote = settings.remote()?;
         let contents = sync::fetch(&mut settings, &remote, accept_older)
             .map_err(anyhow::Error::from)?
             .contents;
         let sealed = settings.sealed(&vault, &local)?;
-        let (label, snapshot) = super::restore::select(&contents, from.as_deref(), back)?;
-        let (label, snapshot) = (label.to_string(), snapshot.clone());
-        let staged = super::restore::stage(&contents, &snapshot, &directory)?;
-        Ok::<_, anyhow::Error>((contents, snapshot, label, staged, sealed))
+        let restored = (|| {
+            let (label, snapshot) = super::restore::select(&contents, from.as_deref(), back)?;
+            let (label, snapshot) = (label.to_string(), snapshot.clone());
+            let staged = super::restore::stage(&contents, &snapshot, &directory)?;
+            Ok::<_, anyhow::Error>((contents, snapshot, label, staged))
+        })();
+        Ok::<_, anyhow::Error>((sealed, restored))
     })
     .await??;
+    // What was authenticated is remembered whether or not the rest worked:
+    // a restore that fails must not make an older copy acceptable later.
     store.set_remote(sealed)?;
+    let (contents, snapshot, label, staged) = restored?;
     let text = &i18n::t().backup;
     println!(
         "{}",

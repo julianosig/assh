@@ -277,6 +277,7 @@ pub struct Backup {
     pub installation_unknown: fn(&str) -> String,
     pub installation_ambiguous: fn(&str) -> String,
     pub restore_dir_exists: fn(&str) -> String,
+    pub restore_parent_shared: fn(&str) -> String,
     pub restored: fn(&str, &str, usize, &str) -> String,
     pub restored_file: fn(&str, &str) -> String,
     pub restore_note: &'static str,

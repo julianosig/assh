@@ -109,6 +109,26 @@ impl Settings {
         vault.sealed_remote(&vault.remote_key(local), &json)
     }
 
+    /// Carries over what `previous`, the settings this installation had,
+    /// knew about the same backup. Settings of another backup carry
+    /// nothing over.
+    pub fn inherit(&mut self, previous: Settings) {
+        if previous.backup_id != self.backup_id {
+            return;
+        }
+        self.installation = previous.installation.clone();
+        self.generation = self.generation.max(previous.generation);
+        self.last_sync = previous.last_sync;
+        self.retired_slots = previous.retired_slots.clone();
+        // The slot enrolled before is superseded by the one just made.
+        self.retired_slots.push(hex::encode(&previous.slot.id));
+        // A candidate key matters only while the key it would replace is
+        // still the key; after a re-keying elsewhere it is history.
+        if previous.backup_key == self.backup_key {
+            self.pending = previous.pending.clone();
+        }
+    }
+
     pub fn tls(&self) -> Tls {
         if self.allow_classical_tls {
             Tls::AllowClassical
@@ -585,6 +605,45 @@ pub mod tests {
             enrol(&account("third"), &remote, laptop_password, &mut never).unwrap();
         assert_eq!(enrolled, Enrolled::Joined);
         assert_eq!(third.backup_key, laptop.backup_key);
+    }
+
+    #[test]
+    fn setting_up_again_for_the_same_backup_keeps_what_was_known() {
+        let mut previous = settings(1);
+        previous.generation = 9;
+        previous.last_sync = 77;
+        previous.retired_slots = vec!["0a".into()];
+        previous.pending = Some(Pending {
+            key: Zeroizing::new(vec![5; 32]),
+            slot: archive::tests::dummy_slot(5),
+        });
+        // Enrolled afresh: a new installation id, nothing seen, a new slot.
+        let mut fresh = settings(1);
+        fresh.installation = vec![7; 8];
+        fresh.slot = archive::tests::dummy_slot(8);
+        fresh.generation = 4;
+        fresh.inherit(previous.clone());
+        assert_eq!(fresh.installation, previous.installation);
+        assert_eq!(fresh.generation, 9, "what was seen was forgotten");
+        assert_eq!(fresh.last_sync, 77);
+        assert!(fresh.pending.is_some(), "the candidate key was dropped");
+        assert_eq!(
+            fresh.retired_slots,
+            ["0a".to_string(), hex::encode(&previous.slot.id)]
+        );
+        // The backup was re-keyed elsewhere: the old candidate is moot.
+        let mut rekeyed = settings(1);
+        rekeyed.backup_key = Zeroizing::new(vec![3; 32]);
+        rekeyed.inherit(previous.clone());
+        assert!(rekeyed.pending.is_none());
+        assert_eq!(rekeyed.generation, 9);
+        // Another backup altogether inherits nothing.
+        let mut other = settings(2);
+        other.inherit(previous);
+        assert_eq!(other.installation, vec![2; 8]);
+        assert_eq!(other.generation, 0);
+        assert!(other.pending.is_none());
+        assert!(other.retired_slots.is_empty());
     }
 
     #[test]

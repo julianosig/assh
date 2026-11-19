@@ -16,7 +16,7 @@ use anyhow::{Context, Result, bail};
 use std::{
     fs::{DirBuilder, OpenOptions},
     io::Write,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
@@ -86,6 +86,22 @@ pub fn stage(
         .iter()
         .map(|file| Ok((file, staged_path(dir, &file.path)?)))
         .collect::<Result<_>>()?;
+    // Where the directory is created matters as much as how: in a parent
+    // that other users may write to, it could be swapped for a link to
+    // somewhere else between being created and being filled. A sticky
+    // directory such as /tmp does not allow that, so it is accepted.
+    let parent = dir
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mode = std::fs::metadata(parent)
+        .with_context(|| (i18n::t().backup.restore_dir_exists)(&dir.display().to_string()))?
+        .mode();
+    if mode & 0o022 != 0 && mode & 0o1000 == 0 {
+        bail!((i18n::t().backup.restore_parent_shared)(
+            &parent.display().to_string()
+        ));
+    }
     let mut private = DirBuilder::new();
     private.mode(0o700);
     private
@@ -268,6 +284,23 @@ mod tests {
         std::os::unix::fs::symlink(elsewhere.path(), &link).unwrap();
         assert!(stage(&contents, snapshot, &link).is_err());
         assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_parent_other_users_can_write_to_is_refused_unless_it_is_sticky() {
+        let contents = contents();
+        let (_, snapshot) = select(&contents, None, 1).unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let shared = base.path().join("shared");
+        fs::create_dir(&shared).unwrap();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(stage(&contents, snapshot, &shared.join("restore")).is_err());
+        assert_eq!(fs::read_dir(&shared).unwrap().count(), 0);
+        // With the sticky bit only the owner of an entry can replace it.
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o1777)).unwrap();
+        assert!(stage(&contents, snapshot, &shared.join("restore")).is_ok());
+        // A parent that does not exist is an error, not a place to create.
+        assert!(stage(&contents, snapshot, &base.path().join("no/such/restore")).is_err());
     }
 
     #[test]

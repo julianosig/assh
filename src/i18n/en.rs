@@ -323,6 +323,11 @@ pub static TEXT: Text = Text {
                 "Could not create {dir}: a restore only writes into a directory that does not exist yet"
             )
         },
+        restore_parent_shared: |dir| {
+            format!(
+                "Other users can write to {dir}, so a restore there could be redirected; choose a directory of your own"
+            )
+        },
         restored: |label, when, files, dir| {
             format!("Snapshot of {label} from {when}: {files} files extracted to {dir}")
         },
