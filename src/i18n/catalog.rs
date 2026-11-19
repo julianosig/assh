@@ -307,6 +307,7 @@ pub struct Access {
     pub too_short: fn(usize) -> String,
     pub too_long: &'static str,
     pub repeated: &'static str,
+    pub unprintable: &'static str,
     pub required: &'static str,
     pub cancelled: &'static str,
     pub too_many_attempts: &'static str,

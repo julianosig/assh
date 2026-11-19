@@ -236,6 +236,7 @@ pub static TEXT: Text = Text {
         too_short: |min| format!("Use at least {min} characters"),
         too_long: "The password is too long",
         repeated: "A password cannot be one character repeated",
+        unprintable: "A password cannot contain tabs or other control characters",
         required: "A password is required: run assh in a terminal, or send the password as the first line of standard input",
         cancelled: "Cancelled",
         too_many_attempts: "Too many wrong passwords",

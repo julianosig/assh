@@ -202,6 +202,9 @@ pub enum Weak {
     TooShort,
     TooLong,
     Repeated,
+    /// Holds a tab or another control character, which the lock view
+    /// cannot type or paste: such a password could never unlock it.
+    Unprintable,
 }
 
 /// Checks a password someone is choosing. Existing passwords are never
@@ -210,7 +213,9 @@ pub fn check_new_password(password: &str) -> Result<(), Weak> {
     let password = normalize(password);
     let mut chars = password.chars();
     let first = chars.next();
-    if password.chars().count() < MIN_PASSWORD_CHARS {
+    if password.chars().any(char::is_control) {
+        Err(Weak::Unprintable)
+    } else if password.chars().count() < MIN_PASSWORD_CHARS {
         Err(Weak::TooShort)
     } else if password.len() > MAX_PASSWORD_BYTES {
         Err(Weak::TooLong)
@@ -542,6 +547,10 @@ mod tests {
         assert_eq!(check_new_password("aaaaaaaaaaaaaaaa"), Err(Weak::Repeated));
         assert_eq!(check_new_password(&"ab".repeat(600)), Err(Weak::TooLong));
         assert_eq!(check_new_password("twelve chars"), Ok(()));
+        assert_eq!(
+            check_new_password("with a\ttab inside"),
+            Err(Weak::Unprintable)
+        );
         // Length counts characters, not bytes.
         assert_eq!(check_new_password("ççççççã"), Err(Weak::TooShort));
         assert_eq!(check_new_password("ação e reação"), Ok(()));

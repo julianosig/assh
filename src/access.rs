@@ -124,6 +124,7 @@ pub fn weak_text(weak: Weak) -> String {
         Weak::TooShort => (text.too_short)(vault::MIN_PASSWORD_CHARS),
         Weak::TooLong => text.too_long.into(),
         Weak::Repeated => text.repeated.into(),
+        Weak::Unprintable => text.unprintable.into(),
     }
 }
 
@@ -260,10 +261,15 @@ mod tests {
 
     #[test]
     fn every_weakness_has_its_own_explanation() {
-        let texts: Vec<_> = [Weak::TooShort, Weak::TooLong, Weak::Repeated]
-            .into_iter()
-            .map(weak_text)
-            .collect();
+        let texts: Vec<_> = [
+            Weak::TooShort,
+            Weak::TooLong,
+            Weak::Repeated,
+            Weak::Unprintable,
+        ]
+        .into_iter()
+        .map(weak_text)
+        .collect();
         assert!(texts[0].contains("12"));
         assert_ne!(texts[1], texts[2]);
     }

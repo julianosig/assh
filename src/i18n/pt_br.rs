@@ -242,6 +242,7 @@ pub static TEXT: Text = Text {
         too_short: |min| format!("Use pelo menos {min} caracteres"),
         too_long: "A senha é longa demais",
         repeated: "A senha não pode ser um único caractere repetido",
+        unprintable: "A senha não pode conter tabulações nem outros caracteres de controle",
         required: "É preciso uma senha: rode o assh em um terminal, ou envie a senha como primeira linha da entrada padrão",
         cancelled: "Cancelado",
         too_many_attempts: "Muitas senhas incorretas",
