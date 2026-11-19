@@ -18,7 +18,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   passwords share one backup. It runs whenever the password is entered and
   with `b` in the dashboard. Connections use TLS 1.3 with the post-quantum
   key exchange X25519MLKEM768, or classical X25519 where an endpoint refuses
-  it; `assh backup status` says which.
+  it; `assh backup status` says which. A proxy from the environment is
+  used, except for an endpoint on this machine, which is reached directly.
 - `[backup] include` in `config.toml` lists files outside the home directory
   that the backup may contain.
 - The interface, error messages and command-line help in English and
