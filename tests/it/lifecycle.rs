@@ -119,37 +119,39 @@ struct Workspace {
     input: Box<dyn Write + Send>,
     _master: Box<dyn portable_pty::MasterPty + Send>,
     _output: mpsc::Receiver<Vec<u8>>,
+    /// Output the waits below have received, and how far they have read:
+    /// two texts that arrive together are both still found, in order.
+    seen: Vec<u8>,
+    read: usize,
 }
 impl Workspace {
     fn wait_text(&mut self, text: &str) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut output = Vec::new();
-        while !String::from_utf8_lossy(&output).contains(text) {
-            assert!(Instant::now() < deadline, "missing {text}");
-            match self._output.recv_timeout(Duration::from_millis(200)) {
-                Ok(bytes) => output.extend(bytes),
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(error) => panic!(
-                    "missing {text}: {error}: {}",
-                    String::from_utf8_lossy(&output)
-                ),
-            }
-        }
+        self.wait_any(&[text]);
     }
-    /// Waits for any of `texts` and returns the one that appeared.
+    /// Waits for any of `texts` and returns the one that appeared first.
     fn wait_any<'a>(&mut self, texts: &[&'a str]) -> &'a str {
         let deadline = Instant::now() + Duration::from_secs(10);
-        let mut output = Vec::new();
         loop {
-            let seen = String::from_utf8_lossy(&output).into_owned();
-            if let Some(text) = texts.iter().find(|text| seen.contains(**text)) {
+            let unread = &self.seen[self.read..];
+            let found = texts
+                .iter()
+                .filter_map(|text| {
+                    unread
+                        .windows(text.len())
+                        .position(|window| window == text.as_bytes())
+                        .map(|at| (at, *text))
+                })
+                .min_by_key(|(at, _)| *at);
+            if let Some((at, text)) = found {
+                self.read += at + text.len();
                 return text;
             }
-            assert!(Instant::now() < deadline, "missing {texts:?} in {seen}");
+            let unread = String::from_utf8_lossy(unread).into_owned();
+            assert!(Instant::now() < deadline, "missing {texts:?} in {unread}");
             match self._output.recv_timeout(Duration::from_millis(200)) {
-                Ok(bytes) => output.extend(bytes),
+                Ok(bytes) => self.seen.extend(bytes),
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(error) => panic!("missing {texts:?}: {error}: {seen}"),
+                Err(error) => panic!("missing {texts:?}: {error}: {unread}"),
             }
         }
     }
@@ -229,6 +231,8 @@ impl Workspace {
             input,
             _master: pair.master,
             _output: rx,
+            seen: Vec::new(),
+            read: 0,
         }
     }
     fn send(&mut self, bytes: &[u8]) {
@@ -625,27 +629,19 @@ fn the_dashboard_opens_only_after_the_right_password_and_never_echoes_it() {
     first.quit();
 
     let mut second = Workspace::start_locked(dir.path());
-    let mut seen = Vec::new();
-    let mut wait = |workspace: &mut Workspace, text: &str| {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let from = seen.len();
-        while !String::from_utf8_lossy(&seen[from..]).contains(text) {
-            assert!(Instant::now() < deadline, "missing {text}");
-            if let Ok(bytes) = workspace._output.recv_timeout(Duration::from_millis(200)) {
-                seen.extend(bytes);
-            }
-        }
-    };
-    wait(&mut second, "Password: ");
+    second.wait_text("Password: ");
     second.send(b"not the right password\r");
-    wait(&mut second, "Wrong password");
-    wait(&mut second, "Password: ");
+    second.wait_text("Wrong password");
+    second.wait_text("Password: ");
     second.send(format!("{PASSWORD}\r").as_bytes());
-    wait(&mut second, "dashboard");
+    second.wait_text("dashboard");
     second.quit();
-    let seen = String::from_utf8_lossy(&seen);
-    assert!(!seen.contains(PASSWORD), "the password was echoed");
-    assert!(!seen.contains("not the right password"));
+    for workspace in [&first, &second] {
+        let seen = String::from_utf8_lossy(&workspace.seen);
+        assert!(!seen.contains(PASSWORD), "the password was echoed");
+        assert!(!seen.contains("not the right password"));
+        assert!(!seen.contains("too short"));
+    }
 }
 
 #[test]
