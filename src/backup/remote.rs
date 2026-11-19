@@ -100,13 +100,17 @@ pub fn endpoint(input: &str) -> Result<String> {
 
 /// Plain HTTP is accepted only where nothing leaves the machine.
 fn is_loopback(url: &url::Url) -> bool {
-    url.scheme() == "http"
-        && match url.host() {
-            Some(url::Host::Ipv4(address)) => address.is_loopback(),
-            Some(url::Host::Ipv6(address)) => address.is_loopback(),
-            Some(url::Host::Domain(name)) => name == "localhost",
-            None => false,
-        }
+    url.scheme() == "http" && is_local(url)
+}
+
+/// Whether the endpoint is this machine itself.
+fn is_local(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        Some(url::Host::Domain(name)) => name == "localhost",
+        None => false,
+    }
 }
 
 /// The TLS building blocks a connection may use: TLS 1.3 suites only, and
@@ -135,6 +139,7 @@ impl R2 {
             .parse()
             .context(i18n::t().backup.endpoint_invalid)?;
         let plain = is_loopback(&endpoint_url);
+        let local = is_local(&endpoint_url);
         let bucket = Bucket::new(
             endpoint_url,
             UrlStyle::Path,
@@ -147,7 +152,13 @@ impl R2 {
             .root_certs(RootCerts::PlatformVerifier)
             .unversioned_rustls_crypto_provider(Arc::new(provider(tls)))
             .build();
-        let agent = ureq::Agent::config_builder()
+        let mut config = ureq::Agent::config_builder();
+        if local {
+            // A proxy named in the environment would carry the request off
+            // this machine, which is exactly what a local endpoint excludes.
+            config = config.proxy(None);
+        }
+        let agent = config
             .tls_config(tls_config)
             .https_only(!plain)
             // A status is an answer, not a failure: 404 and 412 are expected.

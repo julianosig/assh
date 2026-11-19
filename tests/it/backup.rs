@@ -119,6 +119,12 @@ fn assh(home: &Path, args: &[&str], input: &str) -> Output {
         .env("HOME", home)
         .env("PATH", home)
         .env("ASSH_LANG", "en")
+        // A proxy that cannot be reached: the bucket is on this machine, so
+        // a request that went looking for the proxy would fail.
+        .env("ALL_PROXY", "http://127.0.0.1:1")
+        .env("HTTP_PROXY", "http://127.0.0.1:1")
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
