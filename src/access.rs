@@ -34,7 +34,7 @@ pub async fn unlock(store: &Store) -> Result<Key> {
 /// that needs it: wrapping another key under it.
 pub async fn unlock_with_password(store: &Store) -> Result<(Zeroizing<String>, Key)> {
     // From here on this process holds a password and keys.
-    crate::platform::disable_core_dumps();
+    crate::platform::disable_core_dumps()?;
     let existing = store.vault();
     let (password, created, local) = tokio::task::spawn_blocking(move || match existing {
         Some(vault) => {
@@ -66,7 +66,7 @@ pub async fn change(store: &Store) -> Result<()> {
         unlock(store).await?;
         return Ok(());
     };
-    crate::platform::disable_core_dumps();
+    crate::platform::disable_core_dumps()?;
     let (vault, local) = tokio::task::spawn_blocking(move || {
         let local = ask(&vault)?;
         let password = choose()?;
