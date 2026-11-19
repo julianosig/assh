@@ -11,6 +11,7 @@ pub struct Text {
     pub status: Status,
     pub term: Term,
     pub msg: Messages,
+    pub access: Access,
     pub os: OsMessages,
     pub cli: Cli,
 }
@@ -206,6 +207,30 @@ pub struct Messages {
     pub auto_install_failed: fn(&str) -> String,
     pub select_regular_file: fn(&str) -> String,
     pub upload_failed: fn(&str) -> String,
+    pub vault_damaged: &'static str,
+    pub vault_locked: &'static str,
+    pub vault_seal_failed: &'static str,
+    pub vault_kdf_out_of_range: &'static str,
+    pub vault_kdf_failed: &'static str,
+    pub random_unavailable: &'static str,
+    pub state_file_unreadable: fn(&str) -> String,
+}
+
+/// Asking for the access password on the terminal.
+pub struct Access {
+    pub intro: fn(usize) -> String,
+    pub password: &'static str,
+    pub new_password: &'static str,
+    pub repeat_password: &'static str,
+    pub wrong: &'static str,
+    pub mismatch: &'static str,
+    pub too_short: fn(usize) -> String,
+    pub too_long: &'static str,
+    pub repeated: &'static str,
+    pub required: &'static str,
+    pub cancelled: &'static str,
+    pub too_many_attempts: &'static str,
+    pub changed: &'static str,
 }
 
 /// Messages of code that only some targets compile: the macOS clipboard and
@@ -251,6 +276,7 @@ pub struct Cli {
     pub check: &'static str,
     pub init: &'static str,
     pub supervise: &'static str,
+    pub password: &'static str,
     pub help_command: &'static str,
     pub help_flag: &'static str,
     pub version_flag: &'static str,

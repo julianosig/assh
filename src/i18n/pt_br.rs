@@ -1,5 +1,5 @@
 use super::Lang;
-use super::catalog::{Cli, Keys, Messages, OsMessages, Status, Term, Text, Ui};
+use super::catalog::{Access, Cli, Keys, Messages, OsMessages, Status, Term, Text, Ui};
 
 pub static TEXT: Text = Text {
     lang: Lang::PtBr,
@@ -214,6 +214,32 @@ pub static TEXT: Text = Text {
         auto_install_failed: |a: &str| format!("Instalação automática falhou: {a}"),
         select_regular_file: |a: &str| format!("Selecione um arquivo regular: {a}"),
         upload_failed: |a: &str| format!("Upload falhou: {a}"),
+        vault_damaged: "O arquivo do cofre está danificado ou não é um cofre do assh; ele foi mantido como está",
+        vault_locked: "O estado salvo está bloqueado",
+        vault_seal_failed: "A criptografia falhou",
+        vault_kdf_out_of_range: "O cofre pede parâmetros de derivação de senha fora da faixa aceita",
+        vault_kdf_failed: "Não foi possível derivar a chave a partir da senha",
+        random_unavailable: "O gerador de números aleatórios do sistema está indisponível",
+        state_file_unreadable: |a: &str| format!("Não é um arquivo regular legível: {a}"),
+    },
+    access: Access {
+        intro: |min| {
+            format!(
+                "O assh agora pede uma senha a cada abertura e mantém abas e túneis salvos criptografados com ela.\nEscolha uma com pelo menos {min} caracteres. Ela não pode ser recuperada: se for esquecida, o que ela protege é perdido."
+            )
+        },
+        password: "Senha: ",
+        new_password: "Nova senha: ",
+        repeat_password: "Repita a senha: ",
+        wrong: "Senha incorreta",
+        mismatch: "As senhas não coincidem",
+        too_short: |min| format!("Use pelo menos {min} caracteres"),
+        too_long: "A senha é longa demais",
+        repeated: "A senha não pode ser um único caractere repetido",
+        required: "É preciso uma senha: rode o assh em um terminal, ou envie a senha como primeira linha da entrada padrão",
+        cancelled: "Cancelado",
+        too_many_attempts: "Muitas senhas incorretas",
+        changed: "Senha alterada",
     },
     os: OsMessages {
         clipboard_no_files: "Clipboard sem arquivos",
@@ -250,6 +276,7 @@ pub static TEXT: Text = Text {
         check: "Valida configuração, descoberta de hosts e disponibilidade do OpenSSH",
         init: "Cria configuração de exemplo; não sobrescreve arquivos",
         supervise: "Supervisiona somente túneis, sem TUI. Use com um gerenciador de serviços",
+        password: "Altera a senha de acesso",
         help_command: "Mostra esta mensagem ou a ajuda do subcomando informado",
         help_flag: "Mostra a ajuda",
         version_flag: "Mostra a versão",

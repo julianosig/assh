@@ -11,21 +11,28 @@ categories = ["command-line-utilities", "network-programming"]
 
 [dependencies]
 anyhow = "1.0.104"
+argon2 = "0.6.0"
+chacha20poly1305 = "0.11.0"
 clap = { version = "4.6.7", features = ["derive"] }
 crossterm = { version = "0.29.0", features = ["bracketed-paste", "events"], default-features = false }
 dirs = "7.0.0"
+getrandom = "0.4.3"
 glob = "0.3.4"
+hkdf = "0.13.0"
 libc = "0.2.191"
 portable-pty = "0.9.0"
 ratatui = "0.30.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+sha2 = "0.11.1"
 shell-words = "1.1.1"
 socket2 = "0.6.5"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "process", "io-util", "net", "sync", "signal", "fs", "io-std"] }
 toml = "1.2.1"
+unicode-normalization = "0.1.26"
 unicode-width = "0.2.3"
 vt100 = "0.18.1"
+zeroize = "1.9.2"
 
 [dev-dependencies]
 tempfile = "3.27.0"
@@ -35,7 +42,6 @@ clipboard-rs = "0.3.5"
 objc2 = "0.6.5"
 objc2-app-kit = "0.3.2"
 objc2-foundation = "0.3.2"
-unicode-normalization = "0.1.26"
 
 # Lints are the style guide: prefer adding a lint here over documenting a rule.
 [lints.rust]
@@ -52,6 +58,13 @@ dbg_macro = "warn"
 mem_forget = "warn"
 todo = "warn"
 unimplemented = "warn"
+
+# Argon2id at its real cost takes seconds unoptimised. Tests use the same
+# parameters as production, so the hashing crates are always optimised.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.release]
 lto = "thin"

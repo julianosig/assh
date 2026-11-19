@@ -1,6 +1,6 @@
 //! Command-line interface: argument definitions and dispatch to each mode.
 use crate::{
-    agent,
+    access, agent,
     config::{self, Config},
     i18n::{self, Lang, Text},
     remote::{ssh, transfer},
@@ -85,6 +85,8 @@ enum Action {
     Init,
     /// Supervises tunnels only, without the TUI. Use it with a service manager.
     Supervise,
+    /// Changes the access password.
+    Password,
 }
 
 #[derive(Subcommand)]
@@ -168,6 +170,7 @@ fn localized(text: &'static Text) -> Command {
         .mut_subcommand("check", |sub| sub.about(c.check))
         .mut_subcommand("init", |sub| sub.about(c.init))
         .mut_subcommand("supervise", |sub| sub.about(c.supervise))
+        .mut_subcommand("password", |sub| sub.about(c.password))
         .subcommand(help_subcommand().about(c.help_command))
         .arg(
             Arg::new("help")
@@ -403,6 +406,12 @@ pub async fn run() -> Result<()> {
     if matches!(command, Some(Action::Init)) {
         return init(&path);
     }
+    // The password belongs to the state directory, not to the configuration:
+    // changing it must work even when config.toml no longer loads.
+    if matches!(command, Some(Action::Password)) {
+        let state_dir = cli.state_dir.unwrap_or_else(|| default_state_dir(&home));
+        return access::change(&state::Store::open(&state_dir)?).await;
+    }
     if explicit_config && !path.is_file() {
         bail!((text.cli.config_not_found)(&path.display().to_string()));
     }
@@ -493,6 +502,8 @@ async fn workspace(
     command: Option<Action>,
 ) -> Result<()> {
     let store = state::Store::open(state_dir)?;
+    // Nothing saved can be read, and nothing starts, before the password.
+    access::unlock(&store).await?;
     let running = Arc::new(AtomicBool::new(true));
     let signal = running.clone();
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;

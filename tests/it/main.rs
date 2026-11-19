@@ -4,6 +4,7 @@
 //! connection; `lifecycle` substitutes a fake `ssh` on `PATH`.
 #![cfg(unix)]
 
+mod access;
 mod agent;
 mod cli;
 mod lifecycle;

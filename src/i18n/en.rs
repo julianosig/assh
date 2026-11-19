@@ -1,5 +1,5 @@
 use super::Lang;
-use super::catalog::{Cli, Keys, Messages, OsMessages, Status, Term, Text, Ui};
+use super::catalog::{Access, Cli, Keys, Messages, OsMessages, Status, Term, Text, Ui};
 
 pub static TEXT: Text = Text {
     lang: Lang::En,
@@ -208,6 +208,32 @@ pub static TEXT: Text = Text {
         auto_install_failed: |a: &str| format!("Automatic installation failed: {a}"),
         select_regular_file: |a: &str| format!("Select a regular file: {a}"),
         upload_failed: |a: &str| format!("Upload failed: {a}"),
+        vault_damaged: "The vault file is damaged or is not an assh vault; it was kept as it is",
+        vault_locked: "The saved state is locked",
+        vault_seal_failed: "Encryption failed",
+        vault_kdf_out_of_range: "The vault asks for password-hashing parameters outside the accepted range",
+        vault_kdf_failed: "Could not derive the key from the password",
+        random_unavailable: "The system random number generator is unavailable",
+        state_file_unreadable: |a: &str| format!("Not a readable regular file: {a}"),
+    },
+    access: Access {
+        intro: |min| {
+            format!(
+                "assh now asks for a password on every start and keeps saved tabs and tunnels encrypted with it.\nChoose one with at least {min} characters. It cannot be recovered: if it is forgotten, what it protects is lost."
+            )
+        },
+        password: "Password: ",
+        new_password: "New password: ",
+        repeat_password: "Repeat the password: ",
+        wrong: "Wrong password",
+        mismatch: "The passwords do not match",
+        too_short: |min| format!("Use at least {min} characters"),
+        too_long: "The password is too long",
+        repeated: "A password cannot be one character repeated",
+        required: "A password is required: run assh in a terminal, or send the password as the first line of standard input",
+        cancelled: "Cancelled",
+        too_many_attempts: "Too many wrong passwords",
+        changed: "Password changed",
     },
     os: OsMessages {
         clipboard_no_files: "No files on the clipboard",
@@ -244,6 +270,7 @@ pub static TEXT: Text = Text {
         check: "Validates the configuration, host discovery and OpenSSH availability",
         init: "Creates an example configuration; never overwrites files",
         supervise: "Supervises tunnels only, without the TUI. Use it with a service manager",
+        password: "Changes the access password",
         help_command: "Print this message or the help of the given subcommand(s)",
         help_flag: "Print help",
         version_flag: "Print version",

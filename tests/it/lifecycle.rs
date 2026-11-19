@@ -49,6 +49,15 @@ fn wait_until(mut predicate: impl FnMut() -> bool) {
     }
 }
 
+/// The access password every fixture uses.
+const PASSWORD: &str = "lifecycle test password";
+
+/// The saved tabs as JSON, or nothing before the first password exists.
+/// The history is sealed, so it is read the way assh reads it.
+fn history(dir: &Path) -> String {
+    assh::peek_sessions(&dir.join("state"), PASSWORD).unwrap()
+}
+
 fn lines(path: &Path) -> usize {
     fs::read_to_string(path).unwrap_or_default().lines().count()
 }
@@ -70,9 +79,18 @@ fn tunnel_reconnects_and_releases_child_on_shutdown() {
         .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
         .env("ASSH_TEST_DIR", dir.path())
         .env("ASSH_LANG", "en")
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
+        .unwrap();
+    // Without a terminal the password arrives on standard input; a new
+    // state directory asks for it twice.
+    process
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("{PASSWORD}\n{PASSWORD}\n").as_bytes())
         .unwrap();
     wait_until(|| lines(&dir.path().join("starts")) >= 2);
     let pids = fs::read_to_string(dir.path().join("starts")).unwrap();
@@ -118,8 +136,39 @@ impl Workspace {
             }
         }
     }
+    /// Waits for any of `texts` and returns the one that appeared.
+    fn wait_any<'a>(&mut self, texts: &[&'a str]) -> &'a str {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut output = Vec::new();
+        loop {
+            let seen = String::from_utf8_lossy(&output).into_owned();
+            if let Some(text) = texts.iter().find(|text| seen.contains(**text)) {
+                return text;
+            }
+            assert!(Instant::now() < deadline, "missing {texts:?} in {seen}");
+            match self._output.recv_timeout(Duration::from_millis(200)) {
+                Ok(bytes) => output.extend(bytes),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(error) => panic!("missing {texts:?}: {error}: {seen}"),
+            }
+        }
+    }
+    /// Answers the password prompts of a start: twice for a state directory
+    /// that has no password yet, once otherwise, in whichever language.
+    fn enter_password(&mut self) {
+        let prompt = self.wait_any(&["New password: ", "Password: ", "Senha: "]);
+        self.send(format!("{PASSWORD}\r").as_bytes());
+        if prompt == "New password: " {
+            self.wait_text("Repeat the password: ");
+            self.send(format!("{PASSWORD}\r").as_bytes());
+        }
+    }
     fn start(dir: &Path) -> Self {
         Self::start_mode(dir, false)
+    }
+    /// Starts without answering the password prompts.
+    fn start_locked(dir: &Path) -> Self {
+        Self::spawn(dir, false, Some("en"))
     }
     fn start_mode(dir: &Path, connect: bool) -> Self {
         // The assertions read English text whatever the host locale is.
@@ -128,6 +177,11 @@ impl Workspace {
     /// With `lang` unset the process sees an English locale and no explicit
     /// language, so a saved choice is what decides.
     fn start_with(dir: &Path, connect: bool, lang: Option<&str>) -> Self {
+        let mut workspace = Self::spawn(dir, connect, lang);
+        workspace.enter_password();
+        workspace
+    }
+    fn spawn(dir: &Path, connect: bool, lang: Option<&str>) -> Self {
         let pair = portable_pty::native_pty_system()
             .openpty(PtySize {
                 rows: 30,
@@ -234,18 +288,15 @@ fn terminal_reconnects_and_restores_same_remote_session() {
         false,
     );
     let mut workspace = Workspace::start(dir.path());
-    // Wait until the TUI is ready to consume input.
-    workspace
-        ._output
-        .recv_timeout(Duration::from_secs(5))
-        .unwrap();
+    // Wait until the TUI is ready to consume input: output alone no longer
+    // means that, since the password prompt writes before the TUI exists.
+    workspace.wait_text("dashboard");
     workspace.send(b"\r");
     wait_until(|| lines(&dir.path().join("starts")) == 2);
     workspace.send(b"hello\r");
     wait_until(|| fs::read_to_string(dir.path().join("input")).unwrap_or_default() == "hello");
     workspace.quit();
-    let sessions = fs::read_to_string(dir.path().join("state/sessions.json")).unwrap();
-    assert!(sessions.contains("assh-"));
+    assert!(history(dir.path()).contains("assh-"));
     let mut restored = Workspace::start(dir.path());
     wait_until(|| lines(&dir.path().join("starts")) == 3);
     restored.quit();
@@ -282,11 +333,7 @@ fn connect_command_keeps_dashboard_and_history_available() {
                 .unwrap(),
         );
     }
-    assert!(
-        fs::read_to_string(dir.path().join("state/sessions.json"))
-            .unwrap()
-            .contains("named-session")
-    );
+    assert!(history(dir.path()).contains("named-session"));
     workspace.quit();
 }
 
@@ -312,8 +359,7 @@ fn ctrl_d_closes_tab_but_dashboard_detach_keeps_it() {
                 .unwrap(),
         );
     }
-    let history = dir.path().join("state/sessions.json");
-    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&history).unwrap()).unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&history(dir.path())).unwrap();
     assert_eq!(
         saved.as_array().unwrap().len(),
         1,
@@ -337,7 +383,7 @@ fn ctrl_d_closes_tab_but_dashboard_detach_keeps_it() {
         "resume must reuse the SSH transport"
     );
     workspace.send(b"\x04");
-    wait_until(|| fs::read_to_string(&history).is_ok_and(|s| s.trim() == "[]"));
+    wait_until(|| history(dir.path()) == "[]");
     workspace.quit();
     let mut restarted = Workspace::start(dir.path());
     restarted
@@ -360,11 +406,13 @@ fn restored_closed_and_failed_tabs_are_removed_from_history() {
             false,
         );
         fs::create_dir(dir.path().join("state")).unwrap();
-        let history = dir.path().join("state/sessions.json");
-        fs::write(&history, r#"[{"host":"fixture","name":"old-session"}]"#).unwrap();
+        let plaintext = dir.path().join("state/sessions.json");
+        fs::write(&plaintext, r#"[{"host":"fixture","name":"old-session"}]"#).unwrap();
         let mut workspace = Workspace::start(dir.path());
         wait_until(|| dir.path().join("started").exists());
-        wait_until(|| fs::read_to_string(&history).unwrap().trim() == "[]");
+        wait_until(|| history(dir.path()) == "[]");
+        // The history earlier versions kept in the clear moved into the vault.
+        assert!(!plaintext.exists());
         workspace.quit();
     }
 }
@@ -376,15 +424,18 @@ fn agent_confirmed_closed_history_disappears_without_reattaching() {
         false,
     );
     fs::create_dir(dir.path().join("state")).unwrap();
-    let history = dir.path().join("state/sessions.json");
-    fs::write(&history, r#"[{"host":"fixture","name":"old-session"}]"#).unwrap();
+    fs::write(
+        dir.path().join("state/sessions.json"),
+        r#"[{"host":"fixture","name":"old-session"}]"#,
+    )
+    .unwrap();
     fs::write(
         dir.path().join("remote-sessions.json"),
         r#"[{"name":"old-session","ended":true}]"#,
     )
     .unwrap();
     let mut workspace = Workspace::start(dir.path());
-    wait_until(|| fs::read_to_string(&history).unwrap().trim() == "[]");
+    wait_until(|| history(dir.path()) == "[]");
     assert!(!dir.path().join("attached").exists());
     workspace.quit();
 }
@@ -493,8 +544,11 @@ fn failed_verification_is_removed_in_background_and_on_selection() {
             false,
         );
         fs::create_dir(dir.path().join("state")).unwrap();
-        let history = dir.path().join("state/sessions.json");
-        fs::write(&history, r#"[{"host":"fixture","name":"bad-session"}]"#).unwrap();
+        fs::write(
+            dir.path().join("state/sessions.json"),
+            r#"[{"host":"fixture","name":"bad-session"}]"#,
+        )
+        .unwrap();
         fs::write(dir.path().join("remote-sessions.json"), "invalid inventory").unwrap();
         if !restore {
             let config = dir.path().join("config.toml");
@@ -507,13 +561,13 @@ fn failed_verification_is_removed_in_background_and_on_selection() {
             workspace.wait_text("dashboard");
             workspace.send(b"1");
         }
-        wait_until(|| fs::read_to_string(&history).unwrap().trim() == "[]");
+        wait_until(|| history(dir.path()) == "[]");
         assert!(!dir.path().join("attached").exists());
         workspace.quit();
         let mut restarted = Workspace::start(dir.path());
         restarted.wait_text("dashboard");
         restarted.quit();
-        assert_eq!(fs::read_to_string(history).unwrap().trim(), "[]");
+        assert_eq!(history(dir.path()), "[]");
     }
 }
 
@@ -553,4 +607,63 @@ fn unprefixed_l_in_a_session_reaches_the_remote_shell() {
     workspace.quit();
     // Nothing was interpreted as the language key.
     assert!(!dir.path().join("state/settings.json").exists());
+}
+
+#[test]
+fn the_dashboard_opens_only_after_the_right_password_and_never_echoes_it() {
+    let dir = fixture("#!/bin/sh\nexec sleep 30\n", false);
+    let mut first = Workspace::start_locked(dir.path());
+    first.wait_text("cannot be recovered");
+    first.wait_text("New password: ");
+    first.send(b"too short\r");
+    first.wait_text("Use at least 12 characters");
+    first.wait_text("New password: ");
+    first.send(format!("{PASSWORD}\r").as_bytes());
+    first.wait_text("Repeat the password: ");
+    first.send(format!("{PASSWORD}\r").as_bytes());
+    first.wait_text("dashboard");
+    first.quit();
+
+    let mut second = Workspace::start_locked(dir.path());
+    let mut seen = Vec::new();
+    let mut wait = |workspace: &mut Workspace, text: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let from = seen.len();
+        while !String::from_utf8_lossy(&seen[from..]).contains(text) {
+            assert!(Instant::now() < deadline, "missing {text}");
+            if let Ok(bytes) = workspace._output.recv_timeout(Duration::from_millis(200)) {
+                seen.extend(bytes);
+            }
+        }
+    };
+    wait(&mut second, "Password: ");
+    second.send(b"not the right password\r");
+    wait(&mut second, "Wrong password");
+    wait(&mut second, "Password: ");
+    second.send(format!("{PASSWORD}\r").as_bytes());
+    wait(&mut second, "dashboard");
+    second.quit();
+    let seen = String::from_utf8_lossy(&seen);
+    assert!(!seen.contains(PASSWORD), "the password was echoed");
+    assert!(!seen.contains("not the right password"));
+}
+
+#[test]
+fn three_wrong_passwords_end_the_program_without_opening_anything() {
+    let dir = fixture(
+        "#!/bin/sh\nprintf x > \"$ASSH_TEST_DIR/ssh-ran\"\nexec sleep 30\n",
+        true,
+    );
+    Workspace::start(dir.path()).quit();
+    fs::remove_file(dir.path().join("ssh-ran")).ok();
+    let mut workspace = Workspace::start_locked(dir.path());
+    for _ in 0..3 {
+        workspace.wait_text("Password: ");
+        workspace.send(b"a wrong password\r");
+        workspace.wait_text("Wrong password");
+    }
+    workspace.wait_text("Too many wrong passwords");
+    wait_until(|| workspace.child.try_wait().unwrap().is_some());
+    // Not even a tunnel from config.toml started before the password.
+    assert!(!dir.path().join("ssh-ran").exists());
 }

@@ -1,12 +1,16 @@
 use crate::config::valid_host;
 use crate::i18n::{self, Lang};
+use crate::vault::{self, Key, file::VaultFile};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -73,11 +77,54 @@ impl SavedSession {
     }
 }
 
+/// The saved tabs and tunnels of one state directory.
+///
+/// Opening it takes the instance lock; reading or saving anything also
+/// needs the vault unlocked with [`Store::unlock`] or created with
+/// [`Store::install`]. What is saved lives in memory as well, and every
+/// change rewrites the vault file in one atomic step.
 pub struct Store {
-    pub path: PathBuf,
     dir: PathBuf,
     _lock: File,
+    inner: Mutex<Inner>,
 }
+
+#[derive(Default)]
+struct Inner {
+    vault: Option<VaultFile>,
+    open: Option<Open>,
+}
+
+/// What an unlocked store keeps: the key of the state section only, never
+/// the local key it came from.
+struct Open {
+    key: Key,
+    image: Image,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Image {
+    sessions: Vec<SavedSession>,
+    tunnels: Vec<SavedTunnel>,
+}
+
+impl Image {
+    fn validate(&self) -> Result<()> {
+        for session in &self.sessions {
+            session.validate()?;
+        }
+        let mut keys = std::collections::HashSet::new();
+        for tunnel in &self.tunnels {
+            tunnel.validate()?;
+            if !keys.insert((&tunnel.host, tunnel.remote_port)) {
+                bail!(i18n::t().msg.tunnel_duplicate);
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Store {
     pub fn open(dir: &Path) -> Result<Self> {
         fs::create_dir_all(dir)?;
@@ -93,53 +140,224 @@ impl Store {
             .write(true)
             .open(dir.join("instance.lock"))?;
         lock.try_lock().context(i18n::t().msg.state_dir_in_use)?;
+        let vault = match read_private(&dir.join(VAULT_FILE), vault::file::FILE_LIMIT)? {
+            Some(bytes) => Some(VaultFile::parse(&bytes)?),
+            None => None,
+        };
         Ok(Self {
-            path: dir.join("sessions.json"),
             dir: dir.to_path_buf(),
             _lock: lock,
+            inner: Mutex::new(Inner { vault, open: None }),
         })
     }
     /// The state directory this store holds the lock of.
     pub fn dir(&self) -> &Path {
         &self.dir
     }
+    /// A copy of the vault for checking a password off the async runtime,
+    /// or `None` when this state directory has no password yet.
+    pub fn vault(&self) -> Option<VaultFile> {
+        self.inner().vault.clone()
+    }
+    /// Opens the saved state with the local key a password yielded.
+    pub fn unlock(&self, local: &Key) -> Result<()> {
+        let mut inner = self.inner();
+        let vault = inner.vault.as_ref().context(i18n::t().msg.vault_locked)?;
+        let key = vault.state_key(local);
+        let image: Image = match vault.open_state(&key)? {
+            Some(bytes) => serde_json::from_slice(&bytes).context(i18n::t().msg.history_invalid)?,
+            None => Image::default(),
+        };
+        image.validate()?;
+        inner.open = Some(Open { key, image });
+        drop(inner);
+        // Plaintext left by a migration that was interrupted after the vault
+        // was committed; the vault already holds its content.
+        self.remove_plaintext();
+        Ok(())
+    }
+    /// Makes `vault` the vault of this directory and unlocks it. A vault
+    /// that holds no state yet receives the history that earlier versions
+    /// kept in plaintext; those files are deleted only after the vault is
+    /// safely on disk.
+    pub fn install(&self, mut vault: VaultFile, local: &Key) -> Result<()> {
+        let key = vault.state_key(local);
+        if vault.open_state(&key)?.is_none() {
+            let image = Image {
+                sessions: read_plaintext(&self.dir.join(PLAIN_SESSIONS))
+                    .context(i18n::t().msg.history_invalid)?,
+                tunnels: read_plaintext(&self.dir.join(PLAIN_TUNNELS))
+                    .context(i18n::t().msg.tunnel_history_invalid)?,
+            };
+            image.validate()?;
+            vault.seal_state(&key, &serde_json::to_vec(&image)?)?;
+        }
+        self.commit(&vault)?;
+        self.inner().vault = Some(vault);
+        self.unlock(local)
+    }
     pub fn load(&self) -> Result<Vec<SavedSession>> {
-        if !self.path.exists() {
-            return Ok(vec![]);
-        }
-        let sessions: Vec<SavedSession> = serde_json::from_slice(&fs::read(&self.path)?)
-            .context(i18n::t().msg.history_invalid)?;
-        for session in &sessions {
-            session.validate()?;
-        }
-        Ok(sessions)
+        self.read(|image| image.sessions.clone())
     }
     pub fn save(&self, sessions: &[SavedSession]) -> Result<()> {
-        write_json(&self.path, sessions)
+        self.write(|image| image.sessions = sessions.to_vec())
     }
     pub fn load_tunnels(&self) -> Result<Vec<SavedTunnel>> {
-        let path = self.path.with_file_name("tunnels.json");
-        if !path.exists() {
-            return Ok(vec![]);
-        }
-        let tunnels: Vec<SavedTunnel> = serde_json::from_slice(&fs::read(path)?)
-            .context(i18n::t().msg.tunnel_history_invalid)?;
-        let mut keys = std::collections::HashSet::new();
-        for tunnel in &tunnels {
-            tunnel.validate()?;
-            if !keys.insert((&tunnel.host, tunnel.remote_port)) {
-                bail!(i18n::t().msg.tunnel_duplicate);
-            }
-        }
-        Ok(tunnels)
+        self.read(|image| image.tunnels.clone())
     }
     pub fn save_tunnels(&self, tunnels: &[SavedTunnel]) -> Result<()> {
         for tunnel in tunnels {
             tunnel.validate()?;
         }
-        write_json(&self.path.with_file_name("tunnels.json"), tunnels)
+        self.write(|image| image.tunnels = tunnels.to_vec())
+    }
+
+    /// A store that is already unlocked, for tests that are not about the
+    /// password.
+    #[cfg(test)]
+    pub fn open_unlocked(dir: &Path) -> Self {
+        let (vault, local) = test_vault();
+        let store = Self::open(dir).unwrap();
+        store.install(vault, &local).unwrap();
+        store
+    }
+
+    fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
+        // A panic while saving leaves nothing half-changed in memory worth
+        // refusing: the image is replaced only after the file is.
+        self.inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+    fn read<T>(&self, get: impl FnOnce(&Image) -> T) -> Result<T> {
+        let inner = self.inner();
+        let open = inner.open.as_ref().context(i18n::t().msg.vault_locked)?;
+        Ok(get(&open.image))
+    }
+    /// Applies `change` to a copy of the state, writes it, and only then
+    /// lets memory see it: a failed save leaves both as they were.
+    fn write(&self, change: impl FnOnce(&mut Image)) -> Result<()> {
+        let mut inner = self.inner();
+        let Inner {
+            vault: Some(vault),
+            open: Some(open),
+        } = &mut *inner
+        else {
+            bail!(i18n::t().msg.vault_locked);
+        };
+        let mut image = Image {
+            sessions: open.image.sessions.clone(),
+            tunnels: open.image.tunnels.clone(),
+        };
+        change(&mut image);
+        let mut next = vault.clone();
+        next.seal_state(&open.key, &serde_json::to_vec(&image)?)?;
+        self.commit(&next)?;
+        *vault = next;
+        open.image = image;
+        Ok(())
+    }
+    fn commit(&self, vault: &VaultFile) -> Result<()> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let path = self.dir.join(VAULT_FILE);
+        write_atomic(&path, &vault.to_bytes(), || {
+            self.dir.join(format!(
+                "{VAULT_FILE}.{}.{}.tmp",
+                std::process::id(),
+                SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            ))
+        })?;
+        Ok(())
+    }
+    fn remove_plaintext(&self) {
+        for name in [PLAIN_SESSIONS, PLAIN_TUNNELS] {
+            // Deleting cannot erase what the disk already stored; it keeps
+            // the files from being read or trusted again.
+            let _ = fs::remove_file(self.dir.join(name));
+        }
     }
 }
+
+/// One vault per test process, reused by every test in it: deriving a key
+/// from a password is slow on purpose.
+#[cfg(test)]
+pub fn test_vault() -> (VaultFile, Key) {
+    static VAULT: std::sync::OnceLock<(Vec<u8>, [u8; 32])> = std::sync::OnceLock::new();
+    let (bytes, key) = VAULT.get_or_init(|| {
+        let (vault, local) = VaultFile::create(TEST_PASSWORD).unwrap();
+        (vault.to_bytes(), *local.expose())
+    });
+    (
+        VaultFile::parse(bytes).unwrap(),
+        Key::from_slice(key).unwrap(),
+    )
+}
+#[cfg(test)]
+pub const TEST_PASSWORD: &str = "the password of the tests";
+
+/// The saved tabs of `dir` as JSON, read with `password` and without
+/// taking the instance lock: every save replaces the vault file whole, so a
+/// reader sees one complete version. An empty string when the directory has
+/// no vault yet. It exists for the integration tests, which watch the
+/// history of a running instance from outside.
+pub fn peek_sessions(dir: &Path, password: &str) -> Result<String> {
+    let Some(bytes) = read_private(&dir.join(VAULT_FILE), vault::file::FILE_LIMIT)? else {
+        return Ok(String::new());
+    };
+    let vault = VaultFile::parse(&bytes)?;
+    let local = vault.unlock(password)?.context(i18n::t().access.wrong)?;
+    let image: Image = match vault.open_state(&vault.state_key(&local))? {
+        Some(bytes) => serde_json::from_slice(&bytes)?,
+        None => Image::default(),
+    };
+    Ok(serde_json::to_string(&image.sessions)?)
+}
+
+const VAULT_FILE: &str = "vault";
+/// Where versions before the vault kept the history, unencrypted.
+const PLAIN_SESSIONS: &str = "sessions.json";
+const PLAIN_TUNNELS: &str = "tunnels.json";
+
+/// The records of a plaintext history file; none when it does not exist.
+fn read_plaintext<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Vec<T>> {
+    match read_private(path, vault::file::FILE_LIMIT)? {
+        Some(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        None => Ok(vec![]),
+    }
+}
+
+/// The content of the regular file at exactly `path`, or `None` when
+/// nothing is there. A symbolic link, a FIFO or a file larger than `limit`
+/// is an error, never followed, waited for or read in part.
+fn read_private(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(error).context((i18n::t().msg.state_file_unreadable)(
+                &path.display().to_string(),
+            ));
+        }
+    };
+    let metadata = file.metadata()?;
+    let mut bytes = Vec::new();
+    // The file may grow after the check, so the read is bounded as well.
+    if !metadata.is_file()
+        || metadata.len() > limit
+        || file.take(limit + 1).read_to_end(&mut bytes)? as u64 > limit
+    {
+        bail!((i18n::t().msg.state_file_unreadable)(
+            &path.display().to_string()
+        ));
+    }
+    Ok(Some(bytes))
+}
+
 /// Preferences chosen in the interface, kept beside the session history.
 #[derive(Default, Serialize, Deserialize)]
 struct Settings {
@@ -274,63 +492,259 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn locking_and_persistence() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
-        assert!(Store::open(dir.path()).is_err());
-        store
-            .save(&[SavedSession {
-                host: "prod".into(),
-                name: "assh-1".into(),
-                title: None,
-            }])
-            .unwrap();
-        assert_eq!(store.load().unwrap()[0].name, "assh-1");
-        drop(store);
+    fn session(name: &str) -> SavedSession {
+        SavedSession {
+            host: "prod".into(),
+            name: name.into(),
+            title: None,
+        }
+    }
+    fn wait_for_lock(dir: &Path) -> Store {
         // The lock goes away with the last descriptor. A process another
         // test is spawning holds a copy from fork until exec, so the release
         // can lag by a moment when tests share one process.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while Store::open(dir.path()).is_err() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the lock was not released"
-            );
+        loop {
+            match Store::open(dir) {
+                Ok(store) => return store,
+                Err(error) => assert!(
+                    std::time::Instant::now() < deadline,
+                    "the lock was not released: {error:#}"
+                ),
+            }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn locking_and_persistence() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_unlocked(dir.path());
+        assert!(Store::open(dir.path()).is_err());
+        store.save(&[session("assh-1")]).unwrap();
+        assert_eq!(store.load().unwrap()[0].name, "assh-1");
+        drop(store);
+        let store = wait_for_lock(dir.path());
+        // A reopened store knows nothing until its key is presented.
+        assert!(store.load().is_err());
+        assert!(store.save(&[]).is_err());
+        assert!(store.load_tunnels().is_err());
+        store.unlock(&test_vault().1).unwrap();
+        assert_eq!(store.load().unwrap()[0].name, "assh-1");
+    }
+    #[test]
+    fn the_password_opens_a_reopened_store_and_a_wrong_one_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_unlocked(dir.path());
+        store.save(&[session("assh-1")]).unwrap();
+        drop(store);
+        let store = wait_for_lock(dir.path());
+        let vault = store.vault().unwrap();
+        assert!(vault.unlock("not the password of tests").unwrap().is_none());
+        let local = vault.unlock(TEST_PASSWORD).unwrap().unwrap();
+        store.unlock(&local).unwrap();
+        assert_eq!(store.load().unwrap()[0].name, "assh-1");
+        // Another vault's key is refused and leaves the store locked.
+        drop(store);
+        let store = wait_for_lock(dir.path());
+        assert!(store.unlock(&Key::random().unwrap()).is_err());
+        assert!(store.load().is_err());
+    }
+    #[test]
+    fn nothing_saved_is_readable_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_unlocked(dir.path());
+        let mut titled = session("assh-secret-name");
+        titled.set_title("Production database").unwrap();
+        store.save(&[titled]).unwrap();
+        store
+            .save_tunnels(&[SavedTunnel {
+                host: "db-internal".into(),
+                remote_port: 5432,
+                local_port: Some(5433),
+                enabled: true,
+            }])
+            .unwrap();
+        for entry in fs::read_dir(dir.path()).unwrap().flatten() {
+            let bytes = fs::read(entry.path()).unwrap();
+            for secret in ["assh-secret-name", "Production", "db-internal", "prod"] {
+                assert!(
+                    !bytes
+                        .windows(secret.len())
+                        .any(|window| window == secret.as_bytes()),
+                    "{secret} in {:?}",
+                    entry.file_name()
+                );
+            }
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(dir.path().join(VAULT_FILE)).unwrap();
+        assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+    }
+    #[test]
+    fn plaintext_history_moves_into_the_vault_and_is_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join(PLAIN_SESSIONS),
+            br#"[{"host":"prod","name":"assh-original"}]"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join(PLAIN_TUNNELS),
+            br#"[{"host":"prod","remote_port":5432,"local_port":5433,"enabled":false}]"#,
+        )
+        .unwrap();
+        let store = Store::open_unlocked(dir.path());
+        assert_eq!(store.load().unwrap()[0].name, "assh-original");
+        assert_eq!(store.load_tunnels().unwrap()[0].local_port, Some(5433));
+        assert!(!dir.path().join(PLAIN_SESSIONS).exists());
+        assert!(!dir.path().join(PLAIN_TUNNELS).exists());
+        drop(store);
+        let store = wait_for_lock(dir.path());
+        store.unlock(&test_vault().1).unwrap();
+        assert_eq!(store.load().unwrap()[0].name, "assh-original");
+    }
+    #[test]
+    fn plaintext_left_by_an_interrupted_migration_is_dropped_for_the_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_unlocked(dir.path());
+        store.save(&[session("assh-in-the-vault")]).unwrap();
+        drop(store);
+        // The state a crash leaves between committing the vault and deleting
+        // the old files.
+        fs::write(
+            dir.path().join(PLAIN_SESSIONS),
+            br#"[{"host":"prod","name":"assh-stale"}]"#,
+        )
+        .unwrap();
+        let store = wait_for_lock(dir.path());
+        assert!(dir.path().join(PLAIN_SESSIONS).exists());
+        store.unlock(&test_vault().1).unwrap();
+        assert_eq!(store.load().unwrap()[0].name, "assh-in-the-vault");
+        assert!(!dir.path().join(PLAIN_SESSIONS).exists());
+    }
+    #[test]
+    fn invalid_plaintext_history_stops_the_migration_and_is_kept() {
+        for (name, content) in [
+            (PLAIN_SESSIONS, &br#"{"not":"a list"}"#[..]),
+            (
+                PLAIN_SESSIONS,
+                br#"[{"host":"-oProxyCommand=x","name":"a"}]"#,
+            ),
+            (
+                PLAIN_TUNNELS,
+                br#"[{"host":"prod","remote_port":0,"enabled":true}]"#,
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join(name), content).unwrap();
+            let store = Store::open(dir.path()).unwrap();
+            let (vault, local) = test_vault();
+            assert!(store.install(vault, &local).is_err(), "{name}");
+            assert_eq!(fs::read(dir.path().join(name)).unwrap(), content);
+            // No vault was committed, so the next start asks again.
+            assert!(!dir.path().join(VAULT_FILE).exists());
+            assert!(store.load().is_err());
+        }
+    }
+    #[test]
+    fn a_damaged_vault_is_refused_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_unlocked(dir.path());
+        store.save(&[session("assh-1")]).unwrap();
+        drop(store);
+        let path = dir.path().join(VAULT_FILE);
+        let original = fs::read(&path).unwrap();
+        // The last byte belongs to the sealed state.
+        let mut altered = original.clone();
+        let last = altered.len() - 5;
+        altered[last] ^= 1;
+        fs::write(&path, &altered).unwrap();
+        let store = wait_for_lock(dir.path());
+        assert!(store.unlock(&test_vault().1).is_err());
+        assert!(store.load().is_err());
+        assert_eq!(fs::read(&path).unwrap(), altered);
+        drop(store);
+        fs::write(&path, &original[..original.len() / 2]).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let error = Store::open(dir.path()).err().unwrap().to_string();
+            if error == i18n::t().msg.vault_damaged {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{error}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(fs::read(&path).unwrap().len(), original.len() / 2);
+    }
+    #[test]
+    fn a_failed_save_changes_neither_the_file_nor_what_is_loaded() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_unlocked(dir.path());
+        store.save(&[session("assh-kept")]).unwrap();
+        let before = fs::read(dir.path().join(VAULT_FILE)).unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        let failed = store.save(&[session("assh-lost")]);
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        if failed.is_ok() {
+            // A user who ignores directory permissions cannot run this test.
+            return;
+        }
+        assert_eq!(store.load().unwrap()[0].name, "assh-kept");
+        assert_eq!(fs::read(dir.path().join(VAULT_FILE)).unwrap(), before);
+        store.save(&[session("assh-next")]).unwrap();
+        assert_eq!(store.load().unwrap()[0].name, "assh-next");
     }
     #[test]
     fn saving_never_follows_a_planted_link_and_leaves_no_temporary_file() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
+        let store = Store::open_unlocked(dir.path());
         let victim = dir.path().join("victim");
         fs::write(&victim, "untouched").unwrap();
-        // The name older versions used for their temporary file, and the
-        // destination itself, both planted as links to another file.
-        std::os::unix::fs::symlink(&victim, dir.path().join("sessions.json.tmp")).unwrap();
-        std::os::unix::fs::symlink(&victim, dir.path().join("sessions.json")).unwrap();
-        let session = SavedSession {
-            host: "prod".into(),
-            name: "assh-1".into(),
-            title: None,
-        };
-        store.save(std::slice::from_ref(&session)).unwrap();
+        // The destination itself, replaced by a link to another file.
+        fs::remove_file(dir.path().join(VAULT_FILE)).unwrap();
+        std::os::unix::fs::symlink(&victim, dir.path().join(VAULT_FILE)).unwrap();
+        store.save(&[session("assh-1")]).unwrap();
         assert_eq!(fs::read_to_string(&victim).unwrap(), "untouched");
-        // The destination link was replaced by a regular private file.
-        let saved = fs::symlink_metadata(dir.path().join("sessions.json")).unwrap();
+        // The link was replaced by a regular private file.
+        let saved = fs::symlink_metadata(dir.path().join(VAULT_FILE)).unwrap();
         assert!(saved.file_type().is_file());
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(saved.permissions().mode() & 0o777, 0o600);
-        assert_eq!(store.load().unwrap()[0].name, session.name);
+        assert_eq!(store.load().unwrap()[0].name, "assh-1");
         store.save(&[]).unwrap();
         let leftovers: Vec<_> = fs::read_dir(dir.path())
             .unwrap()
             .flatten()
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .filter(|name| name.ends_with(".tmp") && name != "sessions.json.tmp")
+            .filter(|name| name.ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+    #[test]
+    fn a_vault_that_is_a_link_or_a_fifo_is_never_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim");
+        fs::write(&victim, "untouched").unwrap();
+        let state = dir.path().join("state");
+        fs::create_dir(&state).unwrap();
+        std::os::unix::fs::symlink(&victim, state.join(VAULT_FILE)).unwrap();
+        assert!(Store::open(&state).is_err());
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "untouched");
+        fs::remove_file(state.join(VAULT_FILE)).unwrap();
+        let path = std::ffi::CString::new(state.join(VAULT_FILE).to_str().unwrap()).unwrap();
+        // SAFETY: `path` is a valid NUL-terminated string that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        // The open must fail at once instead of waiting for a writer.
+        let (done, opened) = std::sync::mpsc::channel();
+        let state_dir = state.clone();
+        std::thread::spawn(move || done.send(Store::open(&state_dir).is_err()));
+        assert_eq!(
+            opened.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(true),
+            "opening a FIFO blocked or succeeded"
+        );
     }
     #[test]
     fn language_preference_round_trips_and_bad_files_mean_no_preference() {
@@ -459,27 +873,27 @@ mod tests {
         );
     }
     #[test]
-    fn old_history_loads_and_renaming_preserves_remote_identity() {
+    fn renaming_preserves_remote_identity() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
-        fs::write(&store.path, br#"[{"host":"eveo","name":"assh-original"}]"#).unwrap();
+        let store = Store::open_unlocked(dir.path());
+        store.save(&[session("assh-original")]).unwrap();
         let mut sessions = store.load().unwrap();
-        assert_eq!(sessions[0].display_title(), "eveo");
+        assert_eq!(sessions[0].display_title(), "prod");
         sessions[0].set_title(" Banco de dados ").unwrap();
         store.save(&sessions).unwrap();
         let loaded = store.load().unwrap();
         assert_eq!(loaded[0].display_title(), "Banco de dados");
         assert_eq!(loaded[0].name, "assh-original");
-        assert_eq!(loaded[0].host, "eveo");
+        assert_eq!(loaded[0].host, "prod");
         assert!(sessions[0].set_title("x\x1b[31m").is_err());
     }
     #[test]
     fn tunnel_intent_persists_port_and_paused_state_without_configuration() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
+        let store = Store::open_unlocked(dir.path());
         assert!(store.load_tunnels().unwrap().is_empty());
         let tunnel = SavedTunnel {
-            host: "eveo".into(),
+            host: "prod".into(),
             remote_port: 5432,
             local_port: Some(5433),
             enabled: false,
@@ -488,7 +902,7 @@ mod tests {
         assert_eq!(store.load_tunnels().unwrap(), [tunnel]);
         assert!(
             SavedTunnel {
-                host: "eveo".into(),
+                host: "prod".into(),
                 remote_port: 65535,
                 local_port: Some(1),
                 enabled: true

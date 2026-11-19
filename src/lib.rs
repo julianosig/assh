@@ -5,6 +5,7 @@
 //! The library exists so the binary stays a thin entry point and the modules
 //! can be exercised by tests; it exposes no stable API.
 
+mod access;
 mod agent;
 mod cli;
 mod config;
@@ -16,5 +17,10 @@ mod state;
 mod terminal;
 mod tunnel;
 mod ui;
+mod vault;
 
 pub use cli::run;
+
+/// Support for this crate's integration tests; not an interface.
+#[doc(hidden)]
+pub use state::peek_sessions;

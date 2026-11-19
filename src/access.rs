@@ -1,0 +1,227 @@
+//! Asking for the access password on the terminal: the first password of a
+//! state directory, and the one that unlocks it on every start.
+//!
+//! The password is read without echo when standard input is a terminal.
+//! Otherwise one line of standard input is the password, so a service
+//! manager can supply it; it is never taken from arguments or from the
+//! environment, where other processes could read it.
+//!
+//! Everything here blocks, and checking a password runs Argon2id: callers
+//! on the async runtime use [`unlock`], which moves the work off it.
+
+use crate::{
+    i18n,
+    state::Store,
+    vault::{self, Key, Weak, file::VaultFile},
+};
+use anyhow::{Result, bail};
+use std::io::{BufRead, IsTerminal, Write};
+use zeroize::Zeroizing;
+
+/// How many wrong passwords a terminal session may enter before assh exits.
+/// It is no defence: whoever has the vault file guesses offline. It only
+/// keeps a mistyped password from ending the program at once.
+const ATTEMPTS: usize = 3;
+
+/// Asks for the password of `store` and unlocks it, creating the vault the
+/// first time. Returns the local key for work that needs more than the
+/// saved state.
+pub async fn unlock(store: &Store) -> Result<Key> {
+    let existing = store.vault();
+    let (created, local) = tokio::task::spawn_blocking(move || match existing {
+        Some(vault) => Ok::<_, anyhow::Error>((None, ask(&vault)?)),
+        None => {
+            let (vault, local) = create()?;
+            Ok((Some(vault), local))
+        }
+    })
+    .await??;
+    match created {
+        Some(vault) => store.install(vault, &local)?,
+        None => store.unlock(&local)?,
+    }
+    Ok(local)
+}
+
+/// Replaces the password of `store`: asks for the current one, then for
+/// the new one twice. The saved state moves under a new key as well, so the
+/// old password and an old copy of the vault open nothing saved afterwards.
+pub async fn change(store: &Store) -> Result<()> {
+    let Some(vault) = store.vault() else {
+        // Choosing the first password is the same act.
+        unlock(store).await?;
+        return Ok(());
+    };
+    let (vault, local) = tokio::task::spawn_blocking(move || {
+        let local = ask(&vault)?;
+        let password = choose()?;
+        vault.rekeyed(&local, &password)
+    })
+    .await??;
+    store.install(vault, &local)?;
+    println!("{}", i18n::t().access.changed);
+    Ok(())
+}
+
+/// Asks for the password of an existing vault until it opens.
+pub fn ask(vault: &VaultFile) -> Result<Key> {
+    let text = &i18n::t().access;
+    for _ in 0..attempts() {
+        let password = read(text.password)?;
+        if let Some(local) = vault.unlock(&password)? {
+            return Ok(local);
+        }
+        eprintln!("{}", text.wrong);
+    }
+    bail!(text.too_many_attempts)
+}
+
+/// Asks for a new password twice and builds a vault under it.
+pub fn create() -> Result<(VaultFile, Key)> {
+    let text = &i18n::t().access;
+    eprintln!("{}", (text.intro)(vault::MIN_PASSWORD_CHARS));
+    VaultFile::create(&choose()?)
+}
+
+/// Asks for a new password until one is acceptable and typed twice alike.
+pub fn choose() -> Result<Zeroizing<String>> {
+    let text = &i18n::t().access;
+    for _ in 0..attempts() {
+        let password = read(text.new_password)?;
+        if let Err(weak) = vault::check_new_password(&password) {
+            eprintln!("{}", weak_text(weak));
+            continue;
+        }
+        if *read(text.repeat_password)? == *password {
+            return Ok(password);
+        }
+        eprintln!("{}", text.mismatch);
+    }
+    bail!(text.cancelled)
+}
+
+pub fn weak_text(weak: Weak) -> String {
+    let text = &i18n::t().access;
+    match weak {
+        Weak::TooShort => (text.too_short)(vault::MIN_PASSWORD_CHARS),
+        Weak::TooLong => text.too_long.into(),
+        Weak::Repeated => text.repeated.into(),
+    }
+}
+
+/// Standard input that is not a terminal gets one try: there is nobody to
+/// ask again, and reading on would consume lines meant for something else.
+fn attempts() -> usize {
+    if std::io::stdin().is_terminal() {
+        ATTEMPTS
+    } else {
+        1
+    }
+}
+
+/// Reads one password, showing `label` when someone is there to see it.
+fn read(label: &str) -> Result<Zeroizing<String>> {
+    if std::io::stdin().is_terminal() {
+        read_terminal(label)
+    } else {
+        read_line(std::io::stdin().lock())
+    }
+}
+
+/// One line of `input` without its line ending. An input that ends before
+/// any line is an error, not an empty password.
+fn read_line(mut input: impl BufRead) -> Result<Zeroizing<String>> {
+    let mut line = Zeroizing::new(String::new());
+    if input.read_line(&mut line)? == 0 {
+        bail!(i18n::t().access.required);
+    }
+    let length = line.trim_end_matches(['\r', '\n']).len();
+    line.truncate(length);
+    Ok(line)
+}
+
+/// Restores the terminal mode on every way out of [`read_terminal`].
+struct Raw;
+impl Drop for Raw {
+    fn drop(&mut self) {
+        // Still raw here, so the line ends explicitly.
+        eprint!("\r\n");
+        let _ = crossterm::terminal::disable_raw_mode();
+    }
+}
+
+fn read_terminal(label: &str) -> Result<Zeroizing<String>> {
+    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, read};
+    // Raw mode comes first: once the label is visible, whatever is typed
+    // must already arrive unechoed and key by key.
+    crossterm::terminal::enable_raw_mode()?;
+    let _raw = Raw;
+    let mut error = std::io::stderr();
+    write!(error, "{label}")?;
+    error.flush()?;
+    let mut password = Zeroizing::new(String::new());
+    loop {
+        let Event::Key(key) = read()? else { continue };
+        if key.kind == KeyEventKind::Release {
+            continue;
+        }
+        match key.code {
+            KeyCode::Enter => return Ok(password),
+            KeyCode::Esc => bail!(i18n::t().access.cancelled),
+            KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                bail!(i18n::t().access.cancelled)
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                password.clear();
+            }
+            KeyCode::Backspace => {
+                password.pop();
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                password.push(c);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_of_standard_input_is_the_password_without_its_ending() {
+        for (input, expected) in [
+            ("a long password\n", "a long password"),
+            ("a long password\r\n", "a long password"),
+            ("no newline at the end", "no newline at the end"),
+            ("  spaces are kept  \n", "  spaces are kept  "),
+            ("\n", ""),
+        ] {
+            assert_eq!(&**read_line(input.as_bytes()).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn several_lines_are_read_one_at_a_time() {
+        let mut input = "first password\nsecond password\n".as_bytes();
+        assert_eq!(&**read_line(&mut input).unwrap(), "first password");
+        assert_eq!(&**read_line(&mut input).unwrap(), "second password");
+    }
+
+    #[test]
+    fn an_input_that_ends_is_not_an_empty_password() {
+        let error = read_line(&b""[..]).unwrap_err();
+        assert_eq!(error.to_string(), i18n::t().access.required);
+    }
+
+    #[test]
+    fn every_weakness_has_its_own_explanation() {
+        let texts: Vec<_> = [Weak::TooShort, Weak::TooLong, Weak::Repeated]
+            .into_iter()
+            .map(weak_text)
+            .collect();
+        assert!(texts[0].contains("12"));
+        assert_ne!(texts[1], texts[2]);
+    }
+}

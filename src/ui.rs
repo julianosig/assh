@@ -842,7 +842,7 @@ mod tests {
     #[tokio::test]
     async fn language_is_saved_in_the_background_and_failures_are_reported() {
         let dir = tempfile::tempdir().unwrap();
-        let _store = Store::open(dir.path()).unwrap();
+        let _store = Store::open_unlocked(dir.path());
         let mut saver = LanguageSaver::new(dir.path());
         // Rapid changes: only the latest choice has to reach the disk.
         saver.request(Lang::PtBr);
@@ -918,7 +918,7 @@ mod tests {
                 name: "assh-1".into(),
                 title: None,
             })],
-            store: Store::open(dir.path()).unwrap(),
+            store: Store::open_unlocked(dir.path()),
             selected_host: 0,
             selected_tunnel: 0,
             active: None,
@@ -972,7 +972,7 @@ mod tests {
             hosts: vec!["first".into(), "eveo".into()],
             tunnels: vec![],
             sessions: vec![],
-            store: Store::open(dir.path()).unwrap(),
+            store: Store::open_unlocked(dir.path()),
             selected_host: 1,
             selected_tunnel: 0,
             active: None,
