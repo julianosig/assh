@@ -138,6 +138,9 @@ pub fn fetch(
             found,
         });
     }
+    // What was authenticated is remembered, and never forgotten again: an
+    // accepted older copy does not lower what counts as "already seen".
+    settings.generation = settings.generation.max(found);
     Ok(opened)
 }
 
@@ -155,10 +158,15 @@ pub fn sync(
     let wanted = archive::digest_of(entries);
     let mut last_error = None;
     for _ in 0..ATTEMPTS {
+        // An older copy that was accepted is never left as it is: it is
+        // written again with a newer number, so that the next ordinary sync
+        // does not have to be told to accept it once more.
+        let mut stale = false;
         let (mut contents, mut slots, condition) = match open(settings, remote)? {
             Some(opened) => {
                 let found = opened.contents.manifest.generation;
-                if found < settings.generation && !options.accept_older {
+                stale = found < settings.generation;
+                if stale && !options.accept_older {
                     return Err(Failure::RolledBack {
                         seen: settings.generation,
                         found,
@@ -182,8 +190,8 @@ pub fn sync(
             slots.push(settings.slot.clone());
         }
         let current = contents.latest_digest(&installation) == Some(wanted);
-        if current && slots == before {
-            settings.generation = contents.manifest.generation;
+        if current && slots == before && !stale {
+            settings.generation = settings.generation.max(contents.manifest.generation);
             settings.retired_slots.clear();
             settings.last_sync = now;
             return Ok(Outcome::Unchanged);
@@ -538,6 +546,50 @@ mod tests {
         assert_eq!(laptop.generation, 4);
         let (_, contents) = stored(&remote, &laptop);
         assert_eq!(contents.manifest.generation, 4);
+    }
+
+    #[test]
+    fn what_was_seen_is_never_forgotten_even_when_an_older_copy_is_accepted() {
+        let remote = Memory::default();
+        let mut laptop = settings(1);
+        run(&mut laptop, &remote, "one", 1);
+        let old = remote.0.lock().unwrap().object.clone().unwrap();
+        run(&mut laptop, &remote, "two", 2);
+        run(&mut laptop, &remote, "three", 3);
+        assert_eq!(laptop.generation, 3);
+        // Reading with the older copy accepted keeps the mark where it was.
+        remote.0.lock().unwrap().store(old.clone());
+        assert!(fetch(&mut laptop, &remote, true).is_ok());
+        assert_eq!(laptop.generation, 3);
+        assert!(matches!(
+            fetch(&mut laptop, &remote, false),
+            Err(Failure::RolledBack { seen: 3, found: 1 })
+        ));
+        // Accepting it in a sync that has nothing new to add still writes,
+        // above the mark: the copy is no longer "older" for anyone.
+        let mut first = settings(1);
+        first.generation = 3;
+        let accepted = Options {
+            accept_older: true,
+            ..Options::default()
+        };
+        let outcome = sync(&mut first, &remote, &files("one"), 4, accepted).unwrap();
+        assert_eq!(outcome, Outcome::Pushed);
+        assert_eq!(first.generation, 4);
+        assert_eq!(stored(&remote, &first).1.manifest.generation, 4);
+        assert_eq!(run(&mut first, &remote, "one", 5), Outcome::Unchanged);
+        // An authenticated read of something newer raises the mark, so the
+        // installation that only looked refuses the old copy afterwards.
+        let mut reader = settings(1);
+        assert_eq!(reader.generation, 0);
+        fetch(&mut reader, &remote, false).unwrap();
+        assert_eq!(reader.generation, 4);
+        remote.0.lock().unwrap().store(old);
+        let result = sync(&mut reader, &remote, &files("x"), 6, Options::default());
+        assert!(matches!(
+            result,
+            Err(Failure::RolledBack { seen: 4, found: 1 })
+        ));
     }
 
     #[test]

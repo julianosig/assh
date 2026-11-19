@@ -295,14 +295,15 @@ async fn status(store: &Store, local: Key) -> Result<()> {
             (text.status_last_sync)(&when(settings.last_sync))
         }
     );
-    let lines = tokio::task::spawn_blocking(move || -> Result<Vec<String>> {
+    let vault = vault(store)?;
+    let (lines, sealed) = tokio::task::spawn_blocking(move || -> Result<_> {
         let text = &i18n::t().backup;
         let seen = settings.generation;
         // Showing an old copy is harmless and useful; it is said to be one.
         let remote = settings.remote()?;
         let opened = match sync::fetch(&mut settings, &remote, true) {
             Ok(opened) => opened,
-            Err(sync::Failure::Missing) => return Ok(vec![text.status_absent.into()]),
+            Err(sync::Failure::Missing) => return Ok((vec![text.status_absent.into()], None)),
             Err(failure) => return Err(failure.into()),
         };
         let (archive, contents) = (opened.archive, opened.contents);
@@ -323,9 +324,14 @@ async fn status(store: &Store, local: Key) -> Result<()> {
         if contents.manifest.generation < seen {
             lines.push((text.rolled_back)(contents.manifest.generation, seen));
         }
-        Ok(lines)
+        // Looking also learns: what was authenticated here is what the
+        // next sync compares against.
+        Ok((lines, Some(settings.sealed(&vault, &local)?)))
     })
     .await??;
+    if let Some(sealed) = sealed {
+        store.set_remote(sealed)?;
+    }
     for line in lines {
         println!("{line}");
     }
@@ -381,18 +387,21 @@ async fn restore(store: &Store, local: Key, choice: Choice, to: PathBuf, tabs: b
         accept_older,
     } = choice;
     let directory = to.clone();
-    let (contents, snapshot, label, staged) = tokio::task::spawn_blocking(move || {
+    let vault = vault(store)?;
+    let (contents, snapshot, label, staged, sealed) = tokio::task::spawn_blocking(move || {
         // An old copy put back is not restored from by accident either.
         let remote = settings.remote()?;
         let contents = sync::fetch(&mut settings, &remote, accept_older)
             .map_err(anyhow::Error::from)?
             .contents;
+        let sealed = settings.sealed(&vault, &local)?;
         let (label, snapshot) = super::restore::select(&contents, from.as_deref(), back)?;
         let (label, snapshot) = (label.to_string(), snapshot.clone());
         let staged = super::restore::stage(&contents, &snapshot, &directory)?;
-        Ok::<_, anyhow::Error>((contents, snapshot, label, staged))
+        Ok::<_, anyhow::Error>((contents, snapshot, label, staged, sealed))
     })
     .await??;
+    store.set_remote(sealed)?;
     let text = &i18n::t().backup;
     println!(
         "{}",
