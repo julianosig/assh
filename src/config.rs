@@ -94,11 +94,22 @@ pub fn valid_host(host: &str) -> bool {
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
-        let mut config = if path.exists() {
-            toml::from_str::<Self>(&fs::read_to_string(path)?)
-                .with_context(|| (i18n::t().msg.config_invalid)(&path.display().to_string()))?
+        let text = if path.exists() {
+            Some(fs::read_to_string(path)?)
         } else {
-            Self::default()
+            None
+        };
+        Self::parse(text.as_deref(), path)
+    }
+
+    /// The configuration that `text`, the content of the file at `path`,
+    /// describes; the defaults when there is no file. For a caller that
+    /// must read the file its own way before trusting it.
+    pub fn parse(text: Option<&str>, path: &Path) -> Result<Self> {
+        let mut config = match text {
+            Some(text) => toml::from_str::<Self>(text)
+                .with_context(|| (i18n::t().msg.config_invalid)(&path.display().to_string()))?,
+            None => Self::default(),
         };
         config.ssh_config = expand_home(&config.ssh_config);
         if config.ssh_config.is_relative() {

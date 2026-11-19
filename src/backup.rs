@@ -274,11 +274,22 @@ pub struct Done {
 pub fn snapshot(job: &Job) -> Collected {
     // A configuration that no longer loads is still backed up as a file;
     // only what it would have said about ssh_config is unknown.
-    let config = Config::load(&job.config).unwrap_or_default();
+    // It is read the way everything else here is read: bounded, never
+    // through a link swapped in on the way, never waiting on a FIFO. A
+    // backup starts by itself, so nothing in it may be able to hang it.
+    let text = collect::read_text(&job.config);
+    let config = Config::parse(text.as_deref(), &job.config).unwrap_or_default();
+    // The default ssh_config belongs to the home directory this job was
+    // given, which is the one everything else is measured against.
+    let ssh_config = if config.ssh_config == Config::default().ssh_config {
+        job.home.join(".ssh/config")
+    } else {
+        config.ssh_config.clone()
+    };
     let mut collected = collect::collect(&Sources {
         home: &job.home,
         config: &job.config,
-        ssh_config: &config.ssh_config,
+        ssh_config: &ssh_config,
         include: &config.backup.include,
     });
     collected.add_data("assh/sessions.json", job.sessions.clone());
@@ -726,6 +737,35 @@ pub mod tests {
         for secret in [&b"PRIVATE KEY"[..], b"assh-1", b"prod_key", b"pt-BR"] {
             assert!(!bytes.windows(secret.len()).any(|window| window == secret));
         }
+    }
+
+    #[test]
+    fn a_configuration_that_is_a_fifo_cannot_hang_a_backup() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".config/assh")).unwrap();
+        std::fs::create_dir_all(home.path().join(".ssh")).unwrap();
+        std::fs::write(home.path().join(".ssh/config"), "Host prod\n").unwrap();
+        let fifo = home.path().join(".config/assh/config.toml");
+        let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: `name` is a valid NUL-terminated string that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let job = job(home.path(), "[]");
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let paths: Vec<String> = snapshot(&job)
+                .entries
+                .iter()
+                .map(|entry| entry.path.clone())
+                .collect();
+            let _ = done.send(paths);
+        });
+        let paths = result
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the backup waited on a FIFO");
+        // The defaults stand in for the unreadable file: ssh_config is
+        // still found, and the FIFO itself is not collected.
+        assert!(paths.contains(&"~/.ssh/config".to_string()), "{paths:?}");
+        assert!(!paths.iter().any(|path| path.ends_with("config.toml")));
     }
 
     #[test]

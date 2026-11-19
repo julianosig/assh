@@ -293,6 +293,14 @@ pub fn stored_path(home: &Path, path: &Path) -> String {
     }
 }
 
+/// The text of the file at `path`, wherever it is, read under the same
+/// conditions as a collected file; `None` when it cannot be read so. For
+/// assh's own configuration, which is parsed here and not only stored.
+pub fn read_text(path: &Path) -> Option<String> {
+    let (_, bytes) = read(Path::new("/"), path, Trust::Approved).ok()??;
+    String::from_utf8(bytes.to_vec()).ok()
+}
+
 /// The permission bits and the content of a file.
 type FileData = (u32, Zeroizing<Vec<u8>>);
 
