@@ -103,6 +103,9 @@ struct Inner {
 struct Open {
     key: Key,
     image: Image,
+    /// Whether backup settings exist, as authenticated when the password
+    /// was entered: the size of a section proves nothing.
+    has_backup: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -173,7 +176,15 @@ impl Store {
             None => Image::default(),
         };
         image.validate()?;
-        inner.open = Some(Open { key, image });
+        // The backup settings are opened too, although nothing here needs
+        // them: this is the one moment their key exists, and a section that
+        // was cut or altered must stop the start, not quietly end backups.
+        let has_backup = vault.open_remote(&vault.remote_key(local))?.is_some();
+        inner.open = Some(Open {
+            key,
+            image,
+            has_backup,
+        });
         drop(inner);
         // Plaintext left by a migration that was interrupted after the vault
         // was committed; the vault already holds its content.
@@ -205,9 +216,9 @@ impl Store {
     /// themselves stay sealed; only their presence is visible.
     pub fn has_backup(&self) -> bool {
         self.inner()
-            .vault
+            .open
             .as_ref()
-            .is_some_and(VaultFile::has_remote)
+            .is_some_and(|open| open.has_backup)
     }
     /// Stores a `remote` section sealed for the current vault, leaving the
     /// saved state as it is.
@@ -218,6 +229,9 @@ impl Store {
         next.set_sealed_remote(sealed);
         let synced = self.commit(&next)?;
         *vault = next;
+        if let Some(open) = &mut inner.open {
+            open.has_backup = true;
+        }
         synced.into_result()
     }
     pub fn load(&self) -> Result<Vec<SavedSession>> {
@@ -791,6 +805,50 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert_eq!(fs::read(&path).unwrap().len(), original.len() / 2);
+    }
+    #[test]
+    fn backup_settings_that_were_cut_or_altered_stop_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_unlocked(dir.path());
+        assert!(!store.has_backup());
+        let (vault, local) = test_vault();
+        let sealed = vault
+            .sealed_remote(&vault.remote_key(&local), b"{\"bucket\":\"b\"}")
+            .unwrap();
+        let length = sealed.len();
+        store.set_remote(sealed).unwrap();
+        assert!(store.has_backup());
+        drop(store);
+        let path = dir.path().join(VAULT_FILE);
+        let original = fs::read(&path).unwrap();
+        // The remote section is the end of the file, after its length.
+        let start = original.len() - length;
+        let with_remote = |remote: &[u8]| {
+            let mut bytes = original[..start - 4].to_vec();
+            bytes.extend_from_slice(&(remote.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(remote);
+            bytes
+        };
+        // Intact, the settings are there after a restart.
+        let store = wait_for_lock(dir.path());
+        assert!(!store.has_backup(), "nothing is known before the password");
+        store.unlock(&local).unwrap();
+        assert!(store.has_backup());
+        drop(store);
+        // Cut out, shortened to the size of an empty section, or altered:
+        // the password no longer opens a store that would not back up.
+        let empty = with_remote(&[]);
+        let shortened = with_remote(&original[start..start + 40]);
+        let mut altered = original.clone();
+        *altered.last_mut().unwrap() ^= 1;
+        for damaged in [empty, shortened, altered] {
+            fs::write(&path, &damaged).unwrap();
+            let store = wait_for_lock(dir.path());
+            assert!(store.unlock(&local).is_err());
+            assert!(store.load().is_err());
+            assert!(!store.has_backup());
+            drop(store);
+        }
     }
     #[test]
     fn a_failed_save_changes_neither_the_file_nor_what_is_loaded() {

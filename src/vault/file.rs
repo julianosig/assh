@@ -145,13 +145,6 @@ impl VaultFile {
         remote_key.seal(&self.aad("remote"), plaintext)
     }
 
-    /// Whether the `remote` section holds anything, judged by its size
-    /// alone: an empty message seals to a nonce and a tag. Only a hint for
-    /// the interface; opening the section is what decides.
-    pub fn has_remote(&self) -> bool {
-        self.remote.len() > super::NONCE + super::TAG
-    }
-
     /// Installs a `remote` section that [`VaultFile::sealed_remote`] made
     /// for this same vault.
     pub fn set_sealed_remote(&mut self, sealed: Vec<u8>) {
@@ -325,15 +318,12 @@ mod tests {
             let remote = parsed.open_remote(&parsed.remote_key(&local));
             assert_eq!(state.is_err(), strip_state);
             assert_eq!(remote.is_err(), !strip_state);
-            assert!(!parsed.has_remote() || strip_state);
         }
         // An empty section of one vault does not pass for the other's.
         let (empty, empty_local) = VaultFile::create(PASSWORD).unwrap();
         let mut swapped = vault.clone();
         swapped.remote = empty.remote.clone();
         assert!(swapped.open_remote(&swapped.remote_key(&local)).is_err());
-        assert!(!empty.has_remote());
-        assert!(vault.has_remote());
         assert!(
             empty
                 .open_remote(&empty.remote_key(&empty_local))
