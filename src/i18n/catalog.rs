@@ -12,6 +12,7 @@ pub struct Text {
     pub term: Term,
     pub msg: Messages,
     pub access: Access,
+    pub lock: Lock,
     pub os: OsMessages,
     pub cli: Cli,
 }
@@ -30,6 +31,7 @@ pub struct Keys {
     pub next: &'static str,
     pub reconnect: &'static str,
     pub quit: &'static str,
+    pub unlock: &'static str,
     pub cancel: &'static str,
     pub dashboard: &'static str,
     pub new_session: &'static str,
@@ -214,6 +216,13 @@ pub struct Messages {
     pub vault_kdf_failed: &'static str,
     pub random_unavailable: &'static str,
     pub state_file_unreadable: fn(&str) -> String,
+}
+
+/// The view that replaces the interface while it is locked.
+pub struct Lock {
+    pub title: &'static str,
+    pub still_running: &'static str,
+    pub checking: &'static str,
 }
 
 /// Asking for the access password on the terminal.

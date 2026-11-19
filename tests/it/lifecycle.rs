@@ -667,3 +667,63 @@ fn three_wrong_passwords_end_the_program_without_opening_anything() {
     // Not even a tunnel from config.toml started before the password.
     assert!(!dir.path().join("ssh-ran").exists());
 }
+
+fn lock_after(dir: &Path, seconds: u32) {
+    let config = dir.join("config.toml");
+    let mut text = fs::read_to_string(&config).unwrap();
+    text.push_str(&format!("auto_lock_seconds = {seconds}\n"));
+    fs::write(config, text).unwrap();
+}
+
+#[test]
+fn an_idle_dashboard_locks_and_only_the_password_brings_it_back() {
+    let dir = fixture("#!/bin/sh\nexec sleep 30\n", false);
+    lock_after(dir.path(), 1);
+    let mut workspace = Workspace::start(dir.path());
+    workspace.wait_text("dashboard");
+    workspace.wait_text("LOCKED");
+    // `q` leaves an unlocked dashboard; here it is only a wrong password.
+    workspace.send(b"q");
+    thread::sleep(Duration::from_millis(300));
+    assert!(workspace.child.try_wait().unwrap().is_none(), "q quit");
+    workspace.send(b"\r");
+    workspace.wait_text("Wrong password");
+    workspace.send(format!("{PASSWORD}\r").as_bytes());
+    workspace.wait_text("dashboard");
+    // Unlocking starts the clock again, and Ctrl+C leaves from the lock.
+    workspace.wait_text("LOCKED");
+    workspace.send(b"\x03");
+    wait_until(|| workspace.child.try_wait().unwrap().is_some());
+}
+
+#[test]
+fn an_idle_terminal_locks_and_nothing_typed_at_the_lock_reaches_the_server() {
+    let dir = fixture(
+        "#!/bin/sh\nprintf 'x\\n' >> \"$ASSH_TEST_DIR/starts\"\nprintf 'READY\\r\\n'\n( while :; do printf '.'; sleep 0.2; done ) &\nwhile read line; do printf '%s\\n' \"$line\" >> \"$ASSH_TEST_DIR/input\"; done\n",
+        false,
+    );
+    lock_after(dir.path(), 2);
+    let input = dir.path().join("input");
+    let received = || fs::read_to_string(&input).unwrap_or_default();
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text("Tab 1 of 1");
+    workspace.send(b"before\r");
+    wait_until(|| received().contains("before"));
+    // The server keeps printing; only the keyboard counts as activity.
+    workspace.wait_text("LOCKED");
+    workspace.send(b"typed at the lock\r");
+    workspace.wait_text("Wrong password");
+    workspace.send(format!("{PASSWORD}\r").as_bytes());
+    // The same tab comes back on the same connection.
+    workspace.wait_text("Tab 1 of 1");
+    workspace.send(b"after\r");
+    wait_until(|| received().contains("after"));
+    assert_eq!(lines(&dir.path().join("starts")), 1, "the lock reconnected");
+    let received = received();
+    assert!(!received.contains("typed at the lock"), "{received}");
+    assert!(!received.contains(PASSWORD), "{received}");
+    assert_eq!(received.lines().collect::<Vec<_>>(), ["before", "after"]);
+    workspace.wait_text("LOCKED");
+    workspace.send(b"\x03");
+    wait_until(|| workspace.child.try_wait().unwrap().is_some());
+}

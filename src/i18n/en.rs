@@ -1,5 +1,5 @@
 use super::Lang;
-use super::catalog::{Access, Cli, Keys, Messages, OsMessages, Status, Term, Text, Ui};
+use super::catalog::{Access, Cli, Keys, Lock, Messages, OsMessages, Status, Term, Text, Ui};
 
 pub static TEXT: Text = Text {
     lang: Lang::En,
@@ -16,6 +16,7 @@ pub static TEXT: Text = Text {
         next: "next",
         reconnect: "reconnect",
         quit: "quit",
+        unlock: "unlock",
         cancel: "cancel",
         dashboard: "dashboard",
         new_session: "new session",
@@ -158,7 +159,7 @@ pub static TEXT: Text = Text {
         name_invalid: "Invalid name",
         input_frame_invalid: "Invalid input frame",
         agent_running: "The agent is already running",
-        timing_not_positive: "Keep-alive, timeout and the reconnection limit must be greater than zero",
+        timing_not_positive: "Keep-alive, timeout, the reconnection limit and the auto-lock time must be greater than zero",
         too_many_includes: "More than 256 SSH Include files",
         mirror_invalid: "Invalid port mirror",
         name_control_chars: "The name cannot contain control characters",
@@ -234,6 +235,11 @@ pub static TEXT: Text = Text {
         cancelled: "Cancelled",
         too_many_attempts: "Too many wrong passwords",
         changed: "Password changed",
+    },
+    lock: Lock {
+        title: "LOCKED",
+        still_running: "Tunnels and sessions keep running.",
+        checking: "Checking…",
     },
     os: OsMessages {
         clipboard_no_files: "No files on the clipboard",

@@ -3,7 +3,7 @@ use crate::terminal::status::SessionStatus;
 use crate::{
     config::Config,
     state::{SavedSession, Store},
-    terminal::session::Session,
+    terminal::{idle::Idle, session::Session},
     tunnel::ManagedTunnel,
 };
 use anyhow::Result;
@@ -18,6 +18,7 @@ use ratatui::{
     text::Span,
 };
 mod dashboard;
+mod lock;
 use std::{
     io,
     path::{Path, PathBuf},
@@ -46,6 +47,10 @@ struct App {
     /// A language chosen with `l` that the main loop still has to hand to
     /// its [`LanguageSaver`].
     unsaved_language: Option<Lang>,
+    /// The lock view, while the interface is locked.
+    lock: Option<lock::Lock>,
+    /// When the interface locks unless someone types.
+    idle: Idle,
 }
 struct PortPrompt {
     host: String,
@@ -423,7 +428,57 @@ impl App {
         Ok(true)
     }
     fn draw(&mut self, frame: &mut Frame) {
-        dashboard::draw(self, frame);
+        match &self.lock {
+            Some(lock) => lock.draw(self.text, frame),
+            None => dashboard::draw(self, frame),
+        }
+    }
+    /// Locks the interface. Whatever was half typed is abandoned: a prefix
+    /// key or a port being entered must not be waiting behind the lock.
+    fn engage_lock(&mut self) {
+        self.lock = Some(lock::Lock::default());
+        self.prefix = false;
+        self.port_prompt = None;
+    }
+    /// Routes one terminal event. While locked, everything goes to the lock
+    /// view and nothing else sees it. Returns `false` to leave assh.
+    fn event(&mut self, event: Event) -> Result<bool> {
+        if let Some(lock) = &mut self.lock {
+            match event {
+                Event::Key(key) => {
+                    let store = &self.store;
+                    if lock.key(key, || store.vault()) == lock::Pressed::Quit {
+                        return Ok(false);
+                    }
+                }
+                Event::Paste(text) => lock.paste(&text),
+                _ => {}
+            }
+            return Ok(true);
+        }
+        match event {
+            Event::Key(key) => {
+                self.idle.touch();
+                return self.key(key);
+            }
+            Event::Paste(text) => {
+                self.idle.touch();
+                if let Some(i) = self.active {
+                    let bracketed = self.sessions[i].parser.screen().bracketed_paste();
+                    let text = if bracketed {
+                        format!("\x1b[200~{text}\x1b[201~")
+                    } else {
+                        text
+                    };
+                    if let Err(error) = self.sessions[i].write(text.as_bytes()) {
+                        self.message = error.to_string();
+                    }
+                }
+            }
+            Event::Mouse(_) => self.idle.touch(),
+            _ => {}
+        }
+        Ok(true)
     }
 }
 
@@ -540,6 +595,15 @@ impl Drop for TerminalGuard {
     }
 }
 
+/// Throws away terminal input that has arrived but was not read yet, at
+/// the moment the interface changes hands between a person and the lock.
+fn discard_pending_input() -> Result<()> {
+    while event::poll(Duration::ZERO)? {
+        event::read()?;
+    }
+    Ok(())
+}
+
 pub async fn run(
     config: Config,
     hosts: Vec<String>,
@@ -587,6 +651,7 @@ pub async fn run(
         .position(|t| t.mirror.is_some() && t.enabled)
         .or_else(|| tunnels.iter().position(|t| t.mirror.is_some()))
         .unwrap_or(0);
+    let auto_lock_seconds = config.auto_lock_seconds;
     let mut app = App {
         config,
         hosts,
@@ -602,6 +667,8 @@ pub async fn run(
         message: text.ui.welcome.into(),
         text,
         unsaved_language: None,
+        lock: None,
+        idle: Idle::new(Duration::from_secs(auto_lock_seconds)),
     };
     app.save()?;
     let mut terminal = ratatui::init();
@@ -622,7 +689,21 @@ pub async fn run(
         if let Some(error) = saver.poll().await {
             app.message = (app.text.ui.language_not_saved)(&error.to_string());
         }
-        let direct_ready = if app.direct_requested {
+        if app.lock.is_none() && app.idle.expired() {
+            app.engage_lock();
+            discard_pending_input()?;
+        }
+        if let Some(lock) = &mut app.lock
+            && let Some(_local) = lock.poll(app.text)
+        {
+            app.lock = None;
+            app.idle.touch();
+            // Keys pressed while the password was being checked belong to
+            // nobody: they must not act on the dashboard that reappears.
+            discard_pending_input()?;
+        }
+        // A locked interface attaches to nothing; the request waits.
+        let direct_ready = if app.direct_requested && app.lock.is_none() {
             if let Some(i) = app.active {
                 match app.sessions[i].prepare(&app.config) {
                     Ok(ready) => {
@@ -674,6 +755,7 @@ pub async fn run(
                 let config = &app.config;
                 let store = &app.store;
                 let text = app.text;
+                let idle = &mut app.idle;
                 let mut save_error = None;
                 let supervisor = async {
                     let mut timer = tokio::time::interval(Duration::from_millis(100));
@@ -701,9 +783,9 @@ pub async fn run(
                         config,
                         session,
                         &running,
-                        i,
-                        titles,
+                        crate::terminal::direct::Tabs { current: i, titles },
                         text,
+                        idle,
                         |title| {
                             let previous = metadata[i].clone();
                             metadata[i].set_title(title)?;
@@ -742,6 +824,13 @@ pub async fn run(
                         app.active = None;
                         app.message =
                             (app.text.ui.resume_failed_tab)(i + 1, code, diagnostic.trim());
+                    }
+                    Ok(crate::terminal::direct::Exit::Locked) => {
+                        // The tab stays selected and is attached again once
+                        // the password has been entered.
+                        app.engage_lock();
+                        app.direct_requested = true;
+                        discard_pending_input()?;
                     }
                     Ok(crate::terminal::direct::Exit::Quit) => {
                         running.store(false, Ordering::Relaxed)
@@ -792,28 +881,10 @@ pub async fn run(
                 _ = refresh.tick() => None,
             }
         };
-        if let Some(event) = event {
-            match event {
-                Event::Key(key) => {
-                    if !app.key(key)? {
-                        break;
-                    }
-                }
-                Event::Paste(text) => {
-                    if let Some(i) = app.active {
-                        let bracketed = app.sessions[i].parser.screen().bracketed_paste();
-                        let text = if bracketed {
-                            format!("\x1b[200~{text}\x1b[201~")
-                        } else {
-                            text
-                        };
-                        if let Err(error) = app.sessions[i].write(text.as_bytes()) {
-                            app.message = error.to_string();
-                        }
-                    }
-                }
-                _ => {}
-            }
+        if let Some(event) = event
+            && !app.event(event)?
+        {
+            break;
         }
     }
     Ok(())
@@ -906,6 +977,107 @@ mod tests {
         assert_eq!(*written.lock().unwrap(), [Lang::PtBr, Lang::En]);
     }
 
+    fn locked_app(dir: &Path) -> App {
+        let mut session = Session::new(SavedSession {
+            host: "dev".into(),
+            name: "assh-1".into(),
+            title: None,
+        });
+        // Anything written to the session while it has no process would be
+        // silently dropped; a deferred buffer makes every write visible.
+        session.deferred_input = Some(vec![]);
+        let mut app = App {
+            config: Config::default(),
+            hosts: vec!["dev".into(), "prod".into()],
+            tunnels: vec![],
+            sessions: vec![session],
+            store: Store::open_unlocked(dir),
+            selected_host: 0,
+            selected_tunnel: 0,
+            active: Some(0),
+            prefix: true,
+            direct_requested: false,
+            message: "a notice".into(),
+            text: Lang::En.text(),
+            unsaved_language: None,
+            port_prompt: Some(PortPrompt {
+                host: "dev".into(),
+                input: "54".into(),
+                error: String::new(),
+            }),
+            lock: None,
+            idle: Idle::new(Duration::from_secs(300)),
+        };
+        app.engage_lock();
+        app
+    }
+
+    #[test]
+    fn locking_abandons_whatever_was_half_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = locked_app(dir.path());
+        assert!(app.lock.is_some());
+        assert!(!app.prefix);
+        assert!(app.port_prompt.is_none());
+    }
+
+    #[test]
+    fn nothing_typed_or_pasted_while_locked_reaches_the_dashboard_or_a_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = locked_app(dir.path());
+        let before = app.store.load().unwrap().len();
+        let keys = [
+            KeyCode::Char('q'),
+            KeyCode::Char('l'),
+            KeyCode::Char('t'),
+            KeyCode::Char('1'),
+            KeyCode::Char('x'),
+            KeyCode::Char(' '),
+            KeyCode::Down,
+            KeyCode::Right,
+            KeyCode::Tab,
+            KeyCode::Esc,
+            KeyCode::Delete,
+        ];
+        for code in keys {
+            let key = KeyEvent::new(code, KeyModifiers::NONE);
+            assert!(app.event(Event::Key(key)).unwrap(), "{code:?} left assh");
+        }
+        let prefix = KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL);
+        assert!(app.event(Event::Key(prefix)).unwrap());
+        assert!(app.event(Event::Paste("rm -rf ~\n".into())).unwrap());
+        assert!(app.lock.is_some());
+        assert_eq!(app.selected_host, 0);
+        assert_eq!(app.active, Some(0));
+        assert!(!app.prefix);
+        assert!(!app.direct_requested);
+        assert!(app.port_prompt.is_none());
+        assert_eq!(app.unsaved_language, None);
+        assert_eq!(app.text.lang, Lang::En);
+        assert_eq!(app.message, "a notice");
+        assert_eq!(app.store.load().unwrap().len(), before);
+        assert_eq!(app.sessions[0].deferred_input.as_deref(), Some(&[][..]));
+        // Leaving is the one thing the lock view allows besides a password.
+        let quit = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert!(!app.event(Event::Key(quit)).unwrap());
+    }
+
+    #[test]
+    fn only_an_unlocked_interface_counts_input_as_activity() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = locked_app(dir.path());
+        app.idle = Idle::new(Duration::from_millis(30));
+        std::thread::sleep(Duration::from_millis(40));
+        let key = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+        app.event(Event::Key(key)).unwrap();
+        assert!(app.idle.expired(), "typing a password postponed the lock");
+        app.lock = None;
+        app.active = None;
+        app.event(Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)))
+            .unwrap();
+        assert!(!app.idle.expired());
+    }
+
     #[test]
     fn language_key_works_only_in_the_idle_dashboard() {
         let dir = tempfile::tempdir().unwrap();
@@ -928,6 +1100,8 @@ mod tests {
             text: Lang::En.text(),
             unsaved_language: None,
             port_prompt: None,
+            lock: None,
+            idle: Idle::new(Duration::from_secs(300)),
         };
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         let l = key(KeyCode::Char('l'));
@@ -982,6 +1156,8 @@ mod tests {
             text: Lang::En.text(),
             unsaved_language: None,
             port_prompt: None,
+            lock: None,
+            idle: Idle::new(Duration::from_secs(300)),
         };
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         app.key(key(KeyCode::Char('t'))).unwrap();

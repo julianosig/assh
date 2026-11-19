@@ -4,6 +4,7 @@ use crate::{
     i18n::Text,
     remote::{ssh::Backoff, transfer},
     terminal::{
+        idle::{Activity, Idle},
         session::Session,
         status::{Notice, SessionStatus},
     },
@@ -28,6 +29,9 @@ pub enum Exit {
     SessionEnded,
     Failed(u32, String),
     Quit,
+    /// Nobody typed for the configured time: the caller locks the
+    /// interface and attaches this tab again after the password.
+    Locked,
     Next,
     Previous,
     Select(usize),
@@ -53,21 +57,32 @@ fn operation(future: impl Future<Output = Result<OperationResult>> + Send + 'sta
     }
 }
 
+/// The open tabs as the top frame lists them, and which one this is.
+pub struct Tabs {
+    pub current: usize,
+    pub titles: Vec<String>,
+}
+
 pub async fn run(
     config: &Config,
     session: &mut Session,
     running: &std::sync::atomic::AtomicBool,
-    tab_index: usize,
-    titles: Vec<String>,
+    tabs: Tabs,
     text: &'static Text,
+    idle: &mut Idle,
     rename: impl FnMut(&str) -> Result<String>,
 ) -> Result<Exit> {
-    let result = run_inner(config, session, running, tab_index, titles, text, rename).await;
+    let result = run_inner(config, session, running, tabs, text, idle, rename).await;
     // Cancelling a transfer must not leave subsequent keyboard input deferred.
     session.deferred_input = None;
     if matches!(
         result,
-        Ok(Exit::Dashboard | Exit::Tunnel | Exit::Next | Exit::Previous | Exit::Select(_))
+        Ok(Exit::Dashboard
+            | Exit::Tunnel
+            | Exit::Next
+            | Exit::Previous
+            | Exit::Select(_)
+            | Exit::Locked)
     ) {
         session.status = SessionStatus::SavedConnected;
     }
@@ -78,9 +93,9 @@ async fn run_inner(
     config: &Config,
     session: &mut Session,
     running: &std::sync::atomic::AtomicBool,
-    tab_index: usize,
-    titles: Vec<String>,
+    tabs: Tabs,
     text: &'static Text,
+    idle: &mut Idle,
     mut rename: impl FnMut(&str) -> Result<String>,
 ) -> Result<Exit> {
     let t = &text.term;
@@ -89,6 +104,10 @@ async fn run_inner(
     let restoring = session.process.is_some();
     let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
     let mut footer = crate::terminal::footer::Footer::new(cols, rows, text);
+    let Tabs {
+        current: tab_index,
+        titles,
+    } = tabs;
     let mut current_title = titles
         .get(tab_index)
         .cloned()
@@ -131,6 +150,7 @@ async fn run_inner(
     let mut prefix = false;
     let mut prefix_byte = 0u8;
     let mut paste = PasteRouter::default();
+    let mut activity = Activity::default();
     let mut backoff = Backoff::default();
     let mut retry_at = Instant::now();
     let mut started = Instant::now();
@@ -140,6 +160,9 @@ async fn run_inner(
     let mut pending: Option<Operation> = None;
     let mut refresh = tokio::time::interval(std::time::Duration::from_millis(100));
     while running.load(std::sync::atomic::Ordering::Relaxed) {
+        if idle.expired() {
+            return Ok(Exit::Locked);
+        }
         if let Some(job) = &mut pending
             && let Ok(result) = job.result.try_recv()
         {
@@ -268,7 +291,12 @@ async fn run_inner(
                 &mut output,
             )?;
         }
-        display.write_all(&output).await?;
+        // Every wait below races the lock deadline, so neither a terminal
+        // that stopped reading nor a silent keyboard can postpone the lock.
+        tokio::select! {
+            written = display.write_all(&output) => written?,
+            () = idle.wait() => return Ok(Exit::Locked),
+        }
         output.clear();
         let mut bytes = [0; 8192];
         let escape_deadline = paste
@@ -279,6 +307,7 @@ async fn run_inner(
             });
         let n = tokio::select! {
             n = input.read(&mut bytes) => n?,
+            () = idle.wait() => return Ok(Exit::Locked),
             _ = refresh.tick() => { continue; },
             _ = crate::terminal::async_io::CHANGED.notified() => { continue; },
             _ = async { if let Some(deadline) = escape_deadline { tokio::time::sleep_until(deadline).await; } else { std::future::pending::<()>().await; } } => {
@@ -289,14 +318,21 @@ async fn run_inner(
         if n == 0 {
             return Ok(Exit::Dashboard);
         }
+        // Input that arrives past the deadline is dropped unread: it may be
+        // the first keys of whoever found the terminal unattended.
+        if idle.expired() {
+            return Ok(Exit::Locked);
+        }
         for &byte in &bytes[..n] {
             if paste.is_idle() && matches!(byte, 0 | 2) && !prefix {
+                idle.touch();
                 prefix = true;
                 prefix_byte = byte;
                 footer.invalidate();
                 continue;
             }
             if prefix {
+                idle.touch();
                 prefix = false;
                 footer.invalidate();
                 if byte == prefix_byte {
@@ -327,14 +363,18 @@ async fn run_inner(
                         }
                     }
                     b',' => {
-                        let title = prompt(
+                        let Some(title) = prompt(
                             &(t.tab_name_prompt)(&current_title),
                             &mut footer,
                             session.parser.screen(),
                             &input,
                             &display,
+                            idle,
                         )
-                        .await?;
+                        .await?
+                        else {
+                            return Ok(Exit::Locked);
+                        };
                         if !title.trim().is_empty() {
                             match rename(&title) {
                                 Ok(title) => {
@@ -370,14 +410,18 @@ async fn run_inner(
                         }
                     }
                     b'g' => {
-                        let path = prompt(
+                        let Some(path) = prompt(
                             t.download_prompt,
                             &mut footer,
                             session.parser.screen(),
                             &input,
                             &display,
+                            idle,
                         )
-                        .await?;
+                        .await?
+                        else {
+                            return Ok(Exit::Locked);
+                        };
                         if !path.is_empty() && pending.is_none() {
                             let config = config.clone();
                             let host = saved.host.clone();
@@ -397,6 +441,12 @@ async fn run_inner(
                 continue;
             }
             if let Some(event) = paste.push(byte) {
+                // Only what a person did moves the deadline; what the
+                // terminal answers by itself does not.
+                match &event {
+                    PasteEvent::Bytes(bytes) if !activity.is_user(bytes) => {}
+                    _ => idle.touch(),
+                }
                 if session.process.is_none() {
                     continue;
                 }
@@ -477,20 +527,31 @@ async fn prompt(
     screen: &vt100::Screen,
     input: &crate::terminal::async_io::TerminalFd,
     display: &crate::terminal::async_io::TerminalFd,
-) -> Result<String> {
+    idle: &mut Idle,
+) -> Result<Option<String>> {
     let mut output = Vec::new();
     footer.prompt_line(screen, label, "", &mut output)?;
     let mut bytes = vec![];
     loop {
         let mut byte = [0];
-        display.write_all(&output).await?;
+        let read = tokio::select! {
+            read = async {
+                display.write_all(&output).await?;
+                input.read(&mut byte).await
+            } => read?,
+            () = idle.wait() => return Ok(None),
+        };
         output.clear();
-        if input.read(&mut byte).await? == 0 {
-            return Ok(String::new());
+        if read == 0 {
+            return Ok(Some(String::new()));
         }
+        if idle.expired() {
+            return Ok(None);
+        }
+        idle.touch();
         match byte[0] {
             b'\r' | b'\n' => break,
-            3 | 27 => return Ok(String::new()),
+            3 | 27 => return Ok(Some(String::new())),
             127 | 8 => {
                 bytes.pop();
                 while !bytes.is_empty() && std::str::from_utf8(&bytes).is_err() {
@@ -504,7 +565,7 @@ async fn prompt(
         }
         footer.prompt_line(screen, label, &String::from_utf8_lossy(&bytes), &mut output)?;
     }
-    Ok(String::from_utf8(bytes)?)
+    Ok(Some(String::from_utf8(bytes)?))
 }
 fn write_input(session: &mut Session, bytes: &[u8]) -> Result<()> {
     if session.write(bytes).is_err() {

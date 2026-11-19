@@ -8,6 +8,8 @@ keep_alive_seconds = 15
 keep_alive_count = 3
 connect_timeout_seconds = 10
 reconnect_max_seconds = 60
+# The interface asks for the password again after this long without input.
+auto_lock_seconds = 300
 
 # Tunnels authenticate with keys/ssh-agent (BatchMode=yes).
 # Disabled examples: enable only the ones you need.

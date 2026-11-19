@@ -1,5 +1,5 @@
 use super::Lang;
-use super::catalog::{Access, Cli, Keys, Messages, OsMessages, Status, Term, Text, Ui};
+use super::catalog::{Access, Cli, Keys, Lock, Messages, OsMessages, Status, Term, Text, Ui};
 
 pub static TEXT: Text = Text {
     lang: Lang::PtBr,
@@ -16,6 +16,7 @@ pub static TEXT: Text = Text {
         next: "próxima",
         reconnect: "reconectar",
         quit: "sair",
+        unlock: "desbloquear",
         cancel: "cancelar",
         dashboard: "painel",
         new_session: "nova sessão",
@@ -164,7 +165,7 @@ pub static TEXT: Text = Text {
         name_invalid: "Nome inválido",
         input_frame_invalid: "Frame de entrada inválido",
         agent_running: "Agente já está rodando",
-        timing_not_positive: "Keep-alive, timeout e limite de reconexão devem ser maiores que zero",
+        timing_not_positive: "Keep-alive, timeout, limite de reconexão e tempo de bloqueio automático devem ser maiores que zero",
         too_many_includes: "Mais de 256 arquivos Include SSH",
         mirror_invalid: "Espelhamento de porta inválido",
         name_control_chars: "Nome não pode conter caracteres de controle",
@@ -240,6 +241,11 @@ pub static TEXT: Text = Text {
         cancelled: "Cancelado",
         too_many_attempts: "Muitas senhas incorretas",
         changed: "Senha alterada",
+    },
+    lock: Lock {
+        title: "BLOQUEADO",
+        still_running: "Túneis e sessões continuam rodando.",
+        checking: "Verificando…",
     },
     os: OsMessages {
         clipboard_no_files: "Clipboard sem arquivos",

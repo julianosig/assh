@@ -19,6 +19,8 @@ pub struct Config {
     pub keep_alive_count: u32,
     pub connect_timeout_seconds: u32,
     pub reconnect_max_seconds: u64,
+    /// Seconds without input after which the interface locks.
+    pub auto_lock_seconds: u64,
     pub tunnels: Vec<Tunnel>,
 }
 
@@ -34,6 +36,7 @@ impl Default for Config {
             keep_alive_count: 3,
             connect_timeout_seconds: 10,
             reconnect_max_seconds: 60,
+            auto_lock_seconds: 300,
             tunnels: vec![],
         }
     }
@@ -101,6 +104,7 @@ impl Config {
             || config.keep_alive_count == 0
             || config.connect_timeout_seconds == 0
             || config.reconnect_max_seconds == 0
+            || config.auto_lock_seconds == 0
         {
             bail!(i18n::t().msg.timing_not_positive);
         }

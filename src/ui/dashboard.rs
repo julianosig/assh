@@ -761,6 +761,8 @@ mod tests {
             message: "NOTICE".into(),
             text: Lang::En.text(),
             unsaved_language: None,
+            lock: None,
+            idle: crate::terminal::idle::Idle::new(std::time::Duration::from_secs(300)),
             port_prompt: None,
         };
         // Full layout: every key, grouped, above the notice.
@@ -840,6 +842,8 @@ mod tests {
             message: String::new(),
             text: Lang::En.text(),
             unsaved_language: None,
+            lock: None,
+            idle: crate::terminal::idle::Idle::new(std::time::Duration::from_secs(300)),
             port_prompt: Some(PortPrompt {
                 host: "dev".into(),
                 input: String::new(),
@@ -887,6 +891,8 @@ mod tests {
             message: String::new(),
             text: Lang::En.text(),
             unsaved_language: None,
+            lock: None,
+            idle: crate::terminal::idle::Idle::new(std::time::Duration::from_secs(300)),
             port_prompt: None,
         };
         for lang in Lang::ALL {
@@ -962,6 +968,8 @@ mod tests {
             message: "Mirror saved.".into(),
             text: Lang::En.text(),
             unsaved_language: None,
+            lock: None,
+            idle: crate::terminal::idle::Idle::new(std::time::Duration::from_secs(300)),
             port_prompt: None,
         };
         let english = screen(&mut app, 120, 40).join("\n");
@@ -1031,6 +1039,8 @@ mod tests {
             message: String::new(),
             text: Lang::En.text(),
             unsaved_language: None,
+            lock: None,
+            idle: crate::terminal::idle::Idle::new(std::time::Duration::from_secs(300)),
             port_prompt: None,
         };
         for (port, enabled, state) in [
@@ -1169,6 +1179,8 @@ mod tests {
             message: String::new(),
             text: Lang::En.text(),
             unsaved_language: None,
+            lock: None,
+            idle: crate::terminal::idle::Idle::new(std::time::Duration::from_secs(300)),
             port_prompt: None,
         };
         for (name, failed) in [
