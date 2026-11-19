@@ -1,5 +1,7 @@
 use super::Lang;
-use super::catalog::{Access, Cli, Keys, Lock, Messages, OsMessages, Status, Term, Text, Ui};
+use super::catalog::{
+    Access, Backup, Cli, Keys, Lock, Messages, OsMessages, Status, Term, Text, Ui,
+};
 
 pub static TEXT: Text = Text {
     lang: Lang::En,
@@ -235,11 +237,93 @@ pub static TEXT: Text = Text {
         cancelled: "Cancelled",
         too_many_attempts: "Too many wrong passwords",
         changed: "Password changed",
+        yes: &["y", "yes"],
     },
     lock: Lock {
         title: "LOCKED",
         still_running: "Tunnels and sessions keep running.",
         checking: "Checking…",
+    },
+    backup: Backup {
+        damaged: "The backup object is damaged or is not an assh backup; it was left as it is",
+        compress_failed: "Could not compress the backup",
+        endpoint_invalid: "Give a Cloudflare account id (32 hexadecimal digits) or an https:// endpoint URL without a path",
+        bucket_invalid: "Invalid bucket name",
+        account_invalid: "The bucket, object name, access key, secret and installation name must be filled in, without control characters",
+        server_refused: |status| {
+            format!(
+                "The storage refused the request (HTTP {status}); check the bucket and the access key"
+            )
+        },
+        server_no_version: "The storage sent the object without a version (ETag)",
+        connection_failed: |a: &str| format!("Could not reach the storage: {a}"),
+        missing: "The backup object this installation used is gone from the bucket. Run `assh backup sync --recreate` to start it again",
+        rolled_back: |found, seen| {
+            format!(
+                "The backup in the bucket is version {found}, older than version {seen} this installation already saw: an old copy was put back. Run `assh backup sync --accept-older` to continue from it"
+            )
+        },
+        not_ours: "The object in the bucket does not open with this installation's backup key: it is another backup, or it was re-keyed elsewhere. Run `assh backup setup` to join it with a password that opens it",
+        contended: "Other installations kept writing to the backup; try again in a moment",
+        not_configured: "No backup is configured. Run `assh backup setup`",
+        interrupted: "The operation was interrupted",
+        tls_refused: "This endpoint did not accept the post-quantum key exchange (X25519MLKEM768). The backup is sealed before it leaves this machine, so its content stays protected either way; classical TLS would expose only object names and sizes to someone recording the traffic for a future quantum computer.",
+        setup_intro: "The backup is sealed on this machine and stored as one object in a Cloudflare R2 bucket. Create an R2 API token with read and write access to that bucket.",
+        ask_endpoint: "Cloudflare account id (or endpoint URL): ",
+        ask_bucket: "Bucket: ",
+        ask_object: |default| format!("Object name [{default}]: "),
+        ask_access_key: "Access key id: ",
+        ask_secret: "Secret access key: ",
+        ask_label: |default| format!("Name of this installation [{default}]: "),
+        ask_existing_password: "A backup already exists there. Password of an installation that opens it: ",
+        ask_allow_classical: "Allow classical TLS for this endpoint? [y/N] ",
+        enrolled_new: "No backup existed there: this installation starts it.",
+        enrolled_joined: "Joined the existing backup: this installation's password now opens it too.",
+        created: |files| format!("Backup created with {files} files"),
+        pushed: |files| format!("Backup updated: {files} files in this installation's snapshot"),
+        unchanged: "Backup already up to date",
+        skipped: |path, reason| format!("  not included: {path} ({reason})"),
+        skipped_outside_home: "outside the home directory; list it under [backup] include to allow it",
+        skipped_not_regular: "not a regular file",
+        skipped_too_large: "larger than 1 MiB",
+        skipped_limit: "the snapshot limit was reached",
+        skipped_unresolvable: "only OpenSSH can tell where this IdentityFile points",
+        skipped_unreadable: "missing or unreadable",
+        status_place: |endpoint, bucket, object| format!("Backup: {bucket}/{object} at {endpoint}"),
+        status_installation: |label| format!("This installation: {label}"),
+        status_tls_post_quantum: "Transport: TLS 1.3, post-quantum key exchange only",
+        status_tls_classical: "Transport: TLS 1.3, classical key exchange allowed",
+        status_never: "Last backup: never",
+        status_last_sync: |when| format!("Last backup: {when}"),
+        status_absent: "The bucket holds no backup object yet",
+        status_object: |bytes, generation, passwords| {
+            format!(
+                "In the bucket: {bytes} bytes, version {generation}, {passwords} enrolled passwords"
+            )
+        },
+        status_row: |label, snapshots, files, when| {
+            format!("  {label}: {snapshots} snapshots, latest {when} with {files} files")
+        },
+        rekeyed: "The backup has a new key. Only this installation's password opens it; run `assh backup setup` on the others to join again",
+        password_changed_note: "The next backup replaces this installation's password in the backup too. If the old password may be known to someone else, also run `assh backup rekey`.",
+        no_snapshot: "The backup has no such snapshot",
+        installation_unknown: |name| format!("No installation in the backup is called {name}"),
+        installation_ambiguous: |name| {
+            format!("More than one installation matches {name}; use its full name")
+        },
+        restore_dir_exists: |dir| {
+            format!(
+                "Could not create {dir}: a restore only writes into a directory that does not exist yet"
+            )
+        },
+        restored: |label, when, files, dir| {
+            format!("Snapshot of {label} from {when}: {files} files extracted to {dir}")
+        },
+        restored_file: |staged, original| format!("  {staged}  (was {original})"),
+        restore_note: "Nothing outside that directory was changed. Move the files you want into place yourself; private keys need mode 600.",
+        restored_tabs: |tabs, mirrors| {
+            format!("Added {tabs} tabs and {mirrors} mirrors to this installation")
+        },
     },
     os: OsMessages {
         clipboard_no_files: "No files on the clipboard",
@@ -277,6 +361,19 @@ pub static TEXT: Text = Text {
         init: "Creates an example configuration; never overwrites files",
         supervise: "Supervises tunnels only, without the TUI. Use it with a service manager",
         password: "Changes the access password",
+        backup: "Encrypted backup of this installation to Cloudflare R2",
+        backup_setup: "Connects this installation to a backup: starts a new one, or joins the one already stored there with a password that opens it",
+        backup_sync: "Backs up now",
+        backup_status: "Shows where the backup is and what it holds",
+        backup_rekey: "Replaces the backup key; only this installation's password stays enrolled until the others join again",
+        allow_classical_tls: "Accepts classical TLS when the endpoint lacks the post-quantum key exchange, without asking",
+        recreate: "Starts a new backup object when the previous one is gone",
+        accept_older: "Accepts a backup object older than the last one seen",
+        backup_restore: "Extracts a snapshot into a new directory, without replacing anything",
+        restore_from: "The installation to restore, by its name (default: the one that backed up last)",
+        restore_snapshot: "How far back: 1 is the newest snapshot",
+        restore_to: "The directory to create (default: ~/assh-restore-<time>)",
+        restore_tabs: "Also adds the snapshot's tabs and mirrors to this installation",
         help_command: "Print this message or the help of the given subcommand(s)",
         help_flag: "Print help",
         version_flag: "Print version",

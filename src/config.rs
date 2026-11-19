@@ -21,7 +21,18 @@ pub struct Config {
     pub reconnect_max_seconds: u64,
     /// Seconds without input after which the interface locks.
     pub auto_lock_seconds: u64,
+    pub backup: Backup,
     pub tunnels: Vec<Tunnel>,
+}
+
+/// Options of the encrypted backup that are safe to keep in plain text.
+/// Where the backup lives and its credentials are not here: they rest
+/// sealed in the vault.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Backup {
+    /// Files outside the home directory that the backup may include.
+    pub include: Vec<PathBuf>,
 }
 
 impl Default for Config {
@@ -37,6 +48,7 @@ impl Default for Config {
             connect_timeout_seconds: 10,
             reconnect_max_seconds: 60,
             auto_lock_seconds: 300,
+            backup: Backup::default(),
             tunnels: vec![],
         }
     }

@@ -27,12 +27,24 @@ const ATTEMPTS: usize = 3;
 /// first time. Returns the local key for work that needs more than the
 /// saved state.
 pub async fn unlock(store: &Store) -> Result<Key> {
+    Ok(unlock_with_password(store).await?.1)
+}
+
+/// Like [`unlock`], also returning the password itself, for the one thing
+/// that needs it: wrapping another key under it.
+pub async fn unlock_with_password(store: &Store) -> Result<(Zeroizing<String>, Key)> {
     let existing = store.vault();
-    let (created, local) = tokio::task::spawn_blocking(move || match existing {
-        Some(vault) => Ok::<_, anyhow::Error>((None, ask(&vault)?)),
+    let (password, created, local) = tokio::task::spawn_blocking(move || match existing {
+        Some(vault) => {
+            let (password, local) = ask_password(&vault)?;
+            Ok::<_, anyhow::Error>((password, None, local))
+        }
         None => {
-            let (vault, local) = create()?;
-            Ok((Some(vault), local))
+            let text = &i18n::t().access;
+            eprintln!("{}", (text.intro)(vault::MIN_PASSWORD_CHARS));
+            let password = choose()?;
+            let (vault, local) = VaultFile::create(&password)?;
+            Ok((password, Some(vault), local))
         }
     })
     .await??;
@@ -40,7 +52,7 @@ pub async fn unlock(store: &Store) -> Result<Key> {
         Some(vault) => store.install(vault, &local)?,
         None => store.unlock(&local)?,
     }
-    Ok(local)
+    Ok((password, local))
 }
 
 /// Replaces the password of `store`: asks for the current one, then for
@@ -55,44 +67,47 @@ pub async fn change(store: &Store) -> Result<()> {
     let (vault, local) = tokio::task::spawn_blocking(move || {
         let local = ask(&vault)?;
         let password = choose()?;
-        vault.rekeyed(&local, &password)
+        let (mut vault, local) = vault.rekeyed(&local, &password)?;
+        // The backup must keep opening with this installation's password.
+        crate::backup::password_changed(&mut vault, &local, &password)?;
+        Ok::<_, anyhow::Error>((vault, local))
     })
     .await??;
     store.install(vault, &local)?;
     println!("{}", i18n::t().access.changed);
+    if store.has_backup() {
+        println!("{}", i18n::t().backup.password_changed_note);
+    }
     Ok(())
 }
 
 /// Asks for the password of an existing vault until it opens.
 pub fn ask(vault: &VaultFile) -> Result<Key> {
+    Ok(ask_password(vault)?.1)
+}
+
+fn ask_password(vault: &VaultFile) -> Result<(Zeroizing<String>, Key)> {
     let text = &i18n::t().access;
     for _ in 0..attempts() {
-        let password = read(text.password)?;
+        let password = secret(text.password)?;
         if let Some(local) = vault.unlock(&password)? {
-            return Ok(local);
+            return Ok((password, local));
         }
         eprintln!("{}", text.wrong);
     }
     bail!(text.too_many_attempts)
 }
 
-/// Asks for a new password twice and builds a vault under it.
-pub fn create() -> Result<(VaultFile, Key)> {
-    let text = &i18n::t().access;
-    eprintln!("{}", (text.intro)(vault::MIN_PASSWORD_CHARS));
-    VaultFile::create(&choose()?)
-}
-
 /// Asks for a new password until one is acceptable and typed twice alike.
 pub fn choose() -> Result<Zeroizing<String>> {
     let text = &i18n::t().access;
     for _ in 0..attempts() {
-        let password = read(text.new_password)?;
+        let password = secret(text.new_password)?;
         if let Err(weak) = vault::check_new_password(&password) {
             eprintln!("{}", weak_text(weak));
             continue;
         }
-        if *read(text.repeat_password)? == *password {
+        if *secret(text.repeat_password)? == *password {
             return Ok(password);
         }
         eprintln!("{}", text.mismatch);
@@ -119,13 +134,38 @@ fn attempts() -> usize {
     }
 }
 
-/// Reads one password, showing `label` when someone is there to see it.
-fn read(label: &str) -> Result<Zeroizing<String>> {
+/// How many tries an interactive question gets.
+pub fn attempts_allowed() -> usize {
+    attempts()
+}
+
+/// Reads one secret without showing it; `label` is shown when someone is
+/// there to see it.
+pub fn secret(label: &str) -> Result<Zeroizing<String>> {
     if std::io::stdin().is_terminal() {
         read_terminal(label)
     } else {
         read_line(std::io::stdin().lock())
     }
+}
+
+/// Reads one line that is not secret, such as a bucket name.
+pub fn line(label: &str) -> Result<String> {
+    if std::io::stdin().is_terminal() {
+        eprint!("{label}");
+        std::io::stderr().flush()?;
+    }
+    Ok(read_line(std::io::stdin().lock())?.trim().to_string())
+}
+
+/// Asks a yes-or-no question; anything but a clear yes is no. Without a
+/// terminal nobody can answer, so the answer is no.
+pub fn confirm(question: &str) -> Result<bool> {
+    if !std::io::stdin().is_terminal() {
+        return Ok(false);
+    }
+    let answer = line(question)?.to_lowercase();
+    Ok(i18n::t().access.yes.contains(&answer.as_str()))
 }
 
 /// One line of `input` without its line ending. An input that ends before

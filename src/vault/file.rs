@@ -130,8 +130,24 @@ impl VaultFile {
     }
 
     pub fn seal_remote(&mut self, remote_key: &Key, plaintext: &[u8]) -> Result<()> {
-        self.remote = remote_key.seal(&self.aad("remote"), plaintext)?;
+        self.remote = self.sealed_remote(remote_key, plaintext)?;
         Ok(())
+    }
+
+    /// A `remote` section for this vault, sealed but not installed: what a
+    /// backup job hands back to the store that owns the file.
+    pub fn sealed_remote(&self, remote_key: &Key, plaintext: &[u8]) -> Result<Vec<u8>> {
+        remote_key.seal(&self.aad("remote"), plaintext)
+    }
+
+    pub fn has_remote(&self) -> bool {
+        !self.remote.is_empty()
+    }
+
+    /// Installs a `remote` section that [`VaultFile::sealed_remote`] made
+    /// for this same vault.
+    pub fn set_sealed_remote(&mut self, sealed: Vec<u8>) {
+        self.remote = sealed;
     }
 
     /// The same data under a new local key and a new password: what a

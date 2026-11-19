@@ -1,6 +1,6 @@
 //! Command-line interface: argument definitions and dispatch to each mode.
 use crate::{
-    access, agent,
+    access, agent, backup,
     config::{self, Config},
     i18n::{self, Lang, Text},
     remote::{ssh, transfer},
@@ -87,6 +87,11 @@ enum Action {
     Supervise,
     /// Changes the access password.
     Password,
+    /// Encrypted backup of this installation to Cloudflare R2.
+    Backup {
+        #[command(subcommand)]
+        action: backup::command::Action,
+    },
 }
 
 #[derive(Subcommand)]
@@ -171,6 +176,27 @@ fn localized(text: &'static Text) -> Command {
         .mut_subcommand("init", |sub| sub.about(c.init))
         .mut_subcommand("supervise", |sub| sub.about(c.supervise))
         .mut_subcommand("password", |sub| sub.about(c.password))
+        .mut_subcommand("backup", |sub| {
+            sub.about(c.backup)
+                .mut_subcommand("setup", |sub| {
+                    sub.about(c.backup_setup)
+                        .mut_arg("allow_classical_tls", |arg| arg.help(c.allow_classical_tls))
+                })
+                .mut_subcommand("sync", |sub| {
+                    sub.about(c.backup_sync)
+                        .mut_arg("recreate", |arg| arg.help(c.recreate))
+                        .mut_arg("accept_older", |arg| arg.help(c.accept_older))
+                })
+                .mut_subcommand("status", |sub| sub.about(c.backup_status))
+                .mut_subcommand("rekey", |sub| sub.about(c.backup_rekey))
+                .mut_subcommand("restore", |sub| {
+                    sub.about(c.backup_restore)
+                        .mut_arg("from", |arg| arg.help(c.restore_from))
+                        .mut_arg("snapshot", |arg| arg.help(c.restore_snapshot))
+                        .mut_arg("to", |arg| arg.help(c.restore_to))
+                        .mut_arg("tabs", |arg| arg.help(c.restore_tabs))
+                })
+        })
         .subcommand(help_subcommand().about(c.help_command))
         .arg(
             Arg::new("help")
@@ -412,6 +438,16 @@ pub async fn run() -> Result<()> {
         let state_dir = cli.state_dir.unwrap_or_else(|| default_state_dir(&home));
         return access::change(&state::Store::open(&state_dir)?).await;
     }
+    // The backup is what restores a machine whose configuration is gone,
+    // so its commands do not depend on that configuration loading.
+    let command = match command {
+        Some(Action::Backup { action }) => {
+            let state_dir = cli.state_dir.unwrap_or_else(|| default_state_dir(&home));
+            let paths = backup::command::context(&home, state_dir, Some(&path));
+            return backup::command::run(action, paths).await;
+        }
+        command => command,
+    };
     if explicit_config && !path.is_file() {
         bail!((text.cli.config_not_found)(&path.display().to_string()));
     }

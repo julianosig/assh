@@ -1,0 +1,650 @@
+//! Bringing the backup object up to date: read it, merge this
+//! installation's snapshot and password slot into it, and write it back
+//! only if nobody else wrote in between.
+//!
+//! Nothing here touches the disk or asks anyone anything. The caller owns
+//! the settings and saves them when they change; [`rekey`] says exactly
+//! when, because a crash between the two halves of a re-keying must leave
+//! enough behind to tell which key the stored object is under.
+
+use super::{
+    Settings,
+    archive::{self, Archive, Contents, Entry},
+    remote::{Condition, Put, Remote},
+};
+use crate::{
+    i18n,
+    vault::{Key, Slot, hex},
+};
+use anyhow::Result;
+use zeroize::Zeroizing;
+
+/// How many times a write that lost a race is tried again.
+const ATTEMPTS: usize = 5;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options {
+    /// Start a new object when the one seen before is gone.
+    pub recreate: bool,
+    /// Accept an object older than the last one seen.
+    pub accept_older: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// The object did not exist and now holds this installation's snapshot.
+    Created,
+    /// The object was updated.
+    Pushed,
+    /// The object already held this snapshot and slot.
+    Unchanged,
+}
+
+/// Why a synchronisation stopped without changing anything remote.
+#[derive(Debug)]
+pub enum Failure {
+    /// The object this installation has seen before no longer exists.
+    Missing,
+    /// The object is older than the last one seen: an old copy put back.
+    RolledBack {
+        seen: u64,
+        found: u64,
+    },
+    /// The object is another backup, or this installation's key no longer
+    /// opens it (it was re-keyed elsewhere): enrol again.
+    NotOurs,
+    /// Other writers won every attempt.
+    Contended,
+    Other(anyhow::Error),
+}
+
+impl Failure {
+    pub fn text(&self) -> String {
+        let text = &i18n::t().backup;
+        match self {
+            Failure::Missing => text.missing.into(),
+            Failure::RolledBack { seen, found } => (text.rolled_back)(*found, *seen),
+            Failure::NotOurs => text.not_ours.into(),
+            Failure::Contended => text.contended.into(),
+            Failure::Other(error) => format!("{error:#}"),
+        }
+    }
+}
+impl From<anyhow::Error> for Failure {
+    fn from(error: anyhow::Error) -> Self {
+        Failure::Other(error)
+    }
+}
+impl From<Failure> for anyhow::Error {
+    fn from(failure: Failure) -> Self {
+        anyhow::anyhow!(failure.text())
+    }
+}
+
+/// The object as this installation can read it.
+struct Opened {
+    archive: Archive,
+    contents: Contents,
+    etag: String,
+}
+
+/// Reads the object and opens it with the settings' key. A re-keying that
+/// was interrupted is settled here: whichever of the two keys opens the
+/// object is the one that was committed.
+fn open(settings: &mut Settings, remote: &dyn Remote) -> Result<Option<Opened>, Failure> {
+    let Some(object) = remote.get()? else {
+        return Ok(None);
+    };
+    let archive = Archive::parse(&object.bytes)?;
+    if archive.backup_id() != settings.backup_id {
+        return Err(Failure::NotOurs);
+    }
+    let mut contents = archive.open(&Key::from_slice(&settings.backup_key)?)?;
+    // Whatever happens next, the candidate key stops being pending: it is
+    // either the key now, or it never landed and is abandoned.
+    if let Some(pending) = settings.pending.take()
+        && contents.is_none()
+        && let Some(opened) = archive.open(&Key::from_slice(&pending.key)?)?
+    {
+        settings.backup_key = pending.key.clone();
+        settings.slot = pending.slot.clone();
+        contents = Some(opened);
+    }
+    let contents = contents.ok_or(Failure::NotOurs)?;
+    settings.epoch = archive.epoch();
+    Ok(Some(Opened {
+        archive,
+        contents,
+        etag: object.etag,
+    }))
+}
+
+/// Puts `entries` in the backup as this installation's newest snapshot and
+/// makes sure its password slot is enrolled. `settings` is updated with
+/// what was learned and must be saved afterwards, also after a failure.
+pub fn sync(
+    settings: &mut Settings,
+    remote: &dyn Remote,
+    entries: &[Entry],
+    now: u64,
+    options: Options,
+) -> Result<Outcome, Failure> {
+    let installation = hex::encode(&settings.installation);
+    let wanted = archive::digest_of(entries);
+    for _ in 0..ATTEMPTS {
+        let (mut contents, mut slots, condition) = match open(settings, remote)? {
+            Some(opened) => {
+                let found = opened.contents.manifest.generation;
+                if found < settings.generation && !options.accept_older {
+                    return Err(Failure::RolledBack {
+                        seen: settings.generation,
+                        found,
+                    });
+                }
+                (
+                    opened.contents,
+                    opened.archive.slots().to_vec(),
+                    Condition::Unchanged(opened.etag),
+                )
+            }
+            None if settings.generation > 0 && !options.recreate => {
+                return Err(Failure::Missing);
+            }
+            None => (Contents::default(), vec![], Condition::Absent),
+        };
+        let before = slots.clone();
+        slots.retain(|slot| !settings.retired_slots.contains(&hex::encode(&slot.id)));
+        if !slots.contains(&settings.slot) {
+            slots.retain(|slot| slot.id != settings.slot.id);
+            slots.push(settings.slot.clone());
+        }
+        let current = contents.latest_digest(&installation) == Some(wanted);
+        if current && slots == before {
+            settings.generation = contents.manifest.generation;
+            settings.retired_slots.clear();
+            settings.last_sync = now;
+            return Ok(Outcome::Unchanged);
+        }
+        if !current {
+            contents.add_snapshot(&installation, &settings.label, now, entries);
+        }
+        // Never below what was seen, so an accepted older copy moves forward.
+        let generation = contents.manifest.generation.max(settings.generation) + 1;
+        contents.manifest.generation = generation;
+        let key = Key::from_slice(&settings.backup_key)?;
+        let archive = Archive::seal(&settings.backup_id, settings.epoch, slots, &key, &contents)?;
+        match remote.put(&archive.to_bytes(), &condition) {
+            Ok(Put::Stored) => {
+                settings.generation = generation;
+                settings.retired_slots.clear();
+                settings.last_sync = now;
+                return Ok(match condition {
+                    Condition::Absent => Outcome::Created,
+                    Condition::Unchanged(_) => Outcome::Pushed,
+                });
+            }
+            // Someone else wrote first: read their version and merge again.
+            Ok(Put::Conflict) => {}
+            // The write may or may not have landed. The next read tells:
+            // if it did, the object already holds this snapshot.
+            Err(_) => {}
+        }
+    }
+    Err(Failure::Contended)
+}
+
+/// Replaces the backup key, so that nobody holding an older copy of the
+/// object's slots, or a password that was removed, can open what is written
+/// from now on. Only this installation's password remains enrolled; the
+/// others enrol again with it.
+///
+/// `save` is called with the settings before the object is touched and
+/// again after it was replaced. The first save is what makes a crash in
+/// between recoverable: the next [`sync`] finds the candidate key there.
+pub fn rekey(
+    settings: &mut Settings,
+    remote: &dyn Remote,
+    password: &str,
+    save: &mut dyn FnMut(&Settings) -> Result<()>,
+) -> Result<(), Failure> {
+    let candidate = Key::random()?;
+    let slot = Slot::wrap(
+        password,
+        &candidate,
+        &archive::slot_context(&settings.backup_id),
+    )?;
+    for _ in 0..ATTEMPTS {
+        // Reading first also settles an earlier turn of this loop whose
+        // reply was lost: if that write landed, the candidate is the key.
+        let opened = open(settings, remote)?.ok_or(Failure::Missing)?;
+        if settings.backup_key.as_slice() == candidate.expose() {
+            settings.generation = opened.contents.manifest.generation;
+            settings.retired_slots.clear();
+            save(settings)?;
+            return Ok(());
+        }
+        settings.pending = Some(super::Pending {
+            key: Zeroizing::new(candidate.expose().to_vec()),
+            slot: slot.clone(),
+        });
+        save(settings)?;
+        let mut contents = opened.contents;
+        contents.manifest.generation = contents.manifest.generation.max(settings.generation) + 1;
+        let archive = Archive::seal(
+            &settings.backup_id,
+            opened.archive.epoch() + 1,
+            vec![slot.clone()],
+            &candidate,
+            &contents,
+        )?;
+        if let Ok(Put::Stored) = remote.put(&archive.to_bytes(), &Condition::Unchanged(opened.etag))
+        {
+            settings.backup_key = Zeroizing::new(candidate.expose().to_vec());
+            settings.slot = slot;
+            settings.pending = None;
+            settings.retired_slots.clear();
+            settings.epoch = opened.archive.epoch() + 1;
+            settings.generation = contents.manifest.generation;
+            save(settings)?;
+            return Ok(());
+        }
+        // Lost a race, or the reply was lost: the next read tells which.
+    }
+    Err(Failure::Contended)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backup::{
+        archive::tests::{dummy_slot, entry},
+        remote::fake::Memory,
+        tests::settings,
+    };
+
+    fn files(tab: &str) -> Vec<Entry> {
+        vec![
+            entry("~/.ssh/config", b"Host prod\n"),
+            entry("assh/sessions.json", tab.as_bytes()),
+        ]
+    }
+    fn stored(remote: &Memory, settings: &Settings) -> (Archive, Contents) {
+        let bytes = remote.0.lock().unwrap().object.clone().unwrap();
+        let archive = Archive::parse(&bytes).unwrap();
+        let contents = archive
+            .open(&Key::from_slice(&settings.backup_key).unwrap())
+            .unwrap()
+            .expect("the stored object does not open with the settings' key");
+        (archive, contents)
+    }
+    fn run(settings: &mut Settings, remote: &Memory, tab: &str, now: u64) -> Outcome {
+        sync(settings, remote, &files(tab), now, Options::default()).unwrap()
+    }
+
+    #[test]
+    fn the_first_sync_creates_the_object_and_the_next_one_changes_nothing() {
+        let remote = Memory::default();
+        let mut laptop = settings(1);
+        assert_eq!(run(&mut laptop, &remote, "[]", 100), Outcome::Created);
+        assert_eq!(laptop.generation, 1);
+        assert_eq!(laptop.last_sync, 100);
+        let (archive, contents) = stored(&remote, &laptop);
+        assert_eq!(archive.slots(), [laptop.slot.clone()]);
+        assert_eq!(contents.manifest.installations.len(), 1);
+
+        assert_eq!(run(&mut laptop, &remote, "[]", 200), Outcome::Unchanged);
+        assert_eq!(
+            remote.0.lock().unwrap().puts,
+            1,
+            "nothing changed, yet it wrote"
+        );
+        assert_eq!(laptop.last_sync, 200);
+
+        assert_eq!(run(&mut laptop, &remote, "[1]", 300), Outcome::Pushed);
+        assert_eq!(laptop.generation, 2);
+        let (_, contents) = stored(&remote, &laptop);
+        let installation = contents.manifest.installations.values().next().unwrap();
+        assert_eq!(installation.label, "installation 1");
+        assert_eq!(installation.snapshots.len(), 2);
+        assert_eq!(installation.snapshots[1].time, 300);
+    }
+
+    #[test]
+    fn two_installations_share_one_object_without_undoing_each_other() {
+        let remote = Memory::default();
+        let mut laptop = settings(1);
+        let mut desktop = settings(2);
+        desktop.backup_id = laptop.backup_id.clone();
+        desktop.backup_key = laptop.backup_key.clone();
+        run(&mut laptop, &remote, "laptop tabs", 1);
+        assert_eq!(
+            run(&mut desktop, &remote, "desktop tabs", 2),
+            Outcome::Pushed
+        );
+        assert_eq!(
+            run(&mut laptop, &remote, "laptop tabs, more", 3),
+            Outcome::Pushed
+        );
+        let (archive, contents) = stored(&remote, &laptop);
+        // Both passwords are enrolled, both histories are there.
+        assert_eq!(archive.slots().len(), 2);
+        assert!(archive.slots().contains(&laptop.slot));
+        assert!(archive.slots().contains(&desktop.slot));
+        let ids: Vec<_> = contents.manifest.installations.keys().cloned().collect();
+        assert_eq!(ids, [hex::encode(&[1; 8]), hex::encode(&[2; 8])]);
+        assert_eq!(contents.manifest.installations[&ids[0]].snapshots.len(), 2);
+        assert_eq!(contents.manifest.installations[&ids[1]].snapshots.len(), 1);
+        assert_eq!(contents.manifest.generation, 3);
+    }
+
+    #[test]
+    fn a_writer_that_gets_in_between_is_merged_not_overwritten() {
+        let remote = Memory::default();
+        let mut laptop = settings(1);
+        let mut desktop = settings(2);
+        desktop.backup_id = laptop.backup_id.clone();
+        desktop.backup_key = laptop.backup_key.clone();
+        run(&mut laptop, &remote, "laptop", 1);
+        // The desktop's write lands after the laptop read and before it writes.
+        let racing = {
+            let mut desktop = desktop.clone();
+            let before = Memory::default();
+            before.0.lock().unwrap().object = remote.0.lock().unwrap().object.clone();
+            run(&mut desktop, &before, "desktop", 2);
+            before.0.lock().unwrap().object.clone().unwrap()
+        };
+        remote.0.lock().unwrap().before_put = Some(Box::new(move |state| state.store(racing)));
+        assert_eq!(
+            run(&mut laptop, &remote, "laptop again", 3),
+            Outcome::Pushed
+        );
+        let (archive, contents) = stored(&remote, &laptop);
+        assert_eq!(
+            archive.slots().len(),
+            2,
+            "the racing writer's slot was lost"
+        );
+        assert_eq!(contents.manifest.installations.len(), 2);
+        let state = remote.0.lock().unwrap();
+        assert_eq!(state.puts, 3, "one lost write, then one that won");
+        drop(state);
+        desktop.generation = 0;
+        assert_eq!(run(&mut desktop, &remote, "desktop", 4), Outcome::Unchanged);
+    }
+
+    #[test]
+    fn writers_that_always_win_end_the_attempt_instead_of_looping() {
+        let remote = Memory::default();
+        let mut laptop = settings(1);
+        run(&mut laptop, &remote, "one", 1);
+        // Every read is followed by someone else's write.
+        struct Busy<'a>(&'a Memory);
+        impl Remote for Busy<'_> {
+            fn get(&self) -> Result<Option<super::super::remote::Object>> {
+                self.0.get()
+            }
+            fn put(&self, _: &[u8], _: &Condition) -> Result<Put> {
+                self.0.0.lock().unwrap().puts += 1;
+                Ok(Put::Conflict)
+            }
+        }
+        let result = sync(
+            &mut laptop,
+            &Busy(&remote),
+            &files("two"),
+            2,
+            Options::default(),
+        );
+        assert!(matches!(result, Err(Failure::Contended)));
+        assert_eq!(remote.0.lock().unwrap().puts, 1 + ATTEMPTS);
+        assert_eq!(laptop.generation, 1);
+    }
+
+    #[test]
+    fn a_write_whose_reply_was_lost_is_not_repeated() {
+        let remote = Memory::default();
+        let mut laptop = settings(1);
+        run(&mut laptop, &remote, "one", 1);
+        remote.0.lock().unwrap().lose_reply = true;
+        // The write landed although it reported failure: reading again
+        // finds the snapshot already there.
+        assert_eq!(run(&mut laptop, &remote, "two", 2), Outcome::Unchanged);
+        let state = remote.0.lock().unwrap();
+        assert_eq!(state.puts, 2);
+        drop(state);
+        let (_, contents) = stored(&remote, &laptop);
+        assert_eq!(
+            contents
+                .manifest
+                .installations
+                .values()
+                .next()
+                .unwrap()
+                .snapshots
+                .len(),
+            2
+        );
+        assert_eq!(laptop.generation, 2);
+    }
+
+    #[test]
+    fn a_failed_read_changes_nothing() {
+        let remote = Memory::default();
+        let mut laptop = settings(1);
+        run(&mut laptop, &remote, "one", 1);
+        remote.0.lock().unwrap().fail_gets = 1;
+        let result = sync(&mut laptop, &remote, &files("two"), 2, Options::default());
+        assert!(matches!(result, Err(Failure::Other(_))));
+        assert_eq!(remote.0.lock().unwrap().puts, 1);
+        assert_eq!(laptop.last_sync, 1);
+    }
+
+    #[test]
+    fn an_object_that_vanished_is_recreated_only_when_asked() {
+        let remote = Memory::default();
+        let mut laptop = settings(1);
+        run(&mut laptop, &remote, "one", 1);
+        remote.0.lock().unwrap().object = None;
+        let result = sync(&mut laptop, &remote, &files("one"), 2, Options::default());
+        assert!(matches!(result, Err(Failure::Missing)));
+        assert!(remote.0.lock().unwrap().object.is_none());
+        let options = Options {
+            recreate: true,
+            ..Options::default()
+        };
+        let outcome = sync(&mut laptop, &remote, &files("one"), 3, options).unwrap();
+        assert_eq!(outcome, Outcome::Created);
+        // The count never goes back, so other installations see it as newer.
+        assert_eq!(laptop.generation, 2);
+    }
+
+    #[test]
+    fn an_older_copy_put_back_is_refused_unless_accepted() {
+        let remote = Memory::default();
+        let mut laptop = settings(1);
+        run(&mut laptop, &remote, "one", 1);
+        let old = remote.0.lock().unwrap().object.clone().unwrap();
+        run(&mut laptop, &remote, "two", 2);
+        run(&mut laptop, &remote, "three", 3);
+        remote.0.lock().unwrap().store(old.clone());
+        let result = sync(&mut laptop, &remote, &files("four"), 4, Options::default());
+        assert!(
+            matches!(result, Err(Failure::RolledBack { seen: 3, found: 1 })),
+            "{result:?}"
+        );
+        assert_eq!(remote.0.lock().unwrap().object.as_ref(), Some(&old));
+        let options = Options {
+            accept_older: true,
+            ..Options::default()
+        };
+        assert_eq!(
+            sync(&mut laptop, &remote, &files("four"), 5, options).unwrap(),
+            Outcome::Pushed
+        );
+        assert_eq!(laptop.generation, 4);
+        let (_, contents) = stored(&remote, &laptop);
+        assert_eq!(contents.manifest.generation, 4);
+    }
+
+    #[test]
+    fn another_backup_or_another_key_is_never_overwritten() {
+        let remote = Memory::default();
+        let mut laptop = settings(1);
+        run(&mut laptop, &remote, "one", 1);
+        let before = remote.0.lock().unwrap().object.clone();
+        // Same place, a different backup altogether.
+        let mut stranger = settings(2);
+        let result = sync(&mut stranger, &remote, &files("x"), 2, Options::default());
+        assert!(matches!(result, Err(Failure::NotOurs)));
+        // The same backup, but a key that does not open it.
+        let mut stale = settings(3);
+        stale.backup_id = laptop.backup_id.clone();
+        let result = sync(&mut stale, &remote, &files("x"), 3, Options::default());
+        assert!(matches!(result, Err(Failure::NotOurs)));
+        // Not a backup at all.
+        assert_eq!(remote.0.lock().unwrap().object, before);
+        remote
+            .0
+            .lock()
+            .unwrap()
+            .store(b"<html>not found</html>".to_vec());
+        let result = sync(&mut laptop, &remote, &files("x"), 4, Options::default());
+        assert!(matches!(result, Err(Failure::Other(_))));
+        assert_eq!(remote.0.lock().unwrap().puts, 1);
+    }
+
+    #[test]
+    fn a_changed_password_replaces_this_installations_slot_and_keeps_others() {
+        let remote = Memory::default();
+        let mut laptop = settings(1);
+        let mut desktop = settings(2);
+        desktop.backup_id = laptop.backup_id.clone();
+        desktop.backup_key = laptop.backup_key.clone();
+        run(&mut laptop, &remote, "laptop", 1);
+        run(&mut desktop, &remote, "desktop", 2);
+        let old = laptop.slot.clone();
+        laptop.retired_slots.push(hex::encode(&old.id));
+        laptop.slot = dummy_slot(9);
+        assert_eq!(run(&mut laptop, &remote, "laptop", 3), Outcome::Pushed);
+        let (archive, _) = stored(&remote, &laptop);
+        assert_eq!(archive.slots(), [desktop.slot.clone(), dummy_slot(9)]);
+        assert!(laptop.retired_slots.is_empty());
+        assert_eq!(run(&mut laptop, &remote, "laptop", 4), Outcome::Unchanged);
+    }
+
+    #[test]
+    fn rekeying_leaves_one_password_and_shuts_out_the_old_key() {
+        let remote = Memory::default();
+        let mut laptop = settings(1);
+        let mut desktop = settings(2);
+        desktop.backup_id = laptop.backup_id.clone();
+        desktop.backup_key = laptop.backup_key.clone();
+        run(&mut laptop, &remote, "laptop", 1);
+        run(&mut desktop, &remote, "desktop", 2);
+        let old_key = laptop.backup_key.clone();
+        let mut saves = vec![];
+        rekey(
+            &mut laptop,
+            &remote,
+            "the laptop password!",
+            &mut |settings| {
+                saves.push((settings.pending.is_some(), settings.backup_key.clone()));
+                Ok(())
+            },
+        )
+        .unwrap();
+        // Saved first with the candidate beside the old key, then committed.
+        assert_eq!(saves.len(), 2);
+        assert!(saves[0].0 && saves[0].1 == old_key);
+        assert!(!saves[1].0 && saves[1].1 != old_key);
+        let (archive, contents) = stored(&remote, &laptop);
+        assert_eq!(archive.epoch(), 1);
+        assert_eq!(archive.slots().len(), 1);
+        assert_eq!(contents.manifest.installations.len(), 2, "history was lost");
+        assert!(
+            archive
+                .open(&Key::from_slice(&old_key).unwrap())
+                .unwrap()
+                .is_none()
+        );
+        let key = archive.unlock("the laptop password!").unwrap().unwrap();
+        assert_eq!(key.expose().as_slice(), laptop.backup_key.as_slice());
+        // The installation still holding the old key is told to enrol again
+        // and cannot write.
+        let result = sync(
+            &mut desktop,
+            &remote,
+            &files("desktop"),
+            3,
+            Options::default(),
+        );
+        assert!(matches!(result, Err(Failure::NotOurs)));
+        assert_eq!(run(&mut laptop, &remote, "laptop", 4), Outcome::Unchanged);
+    }
+
+    #[test]
+    fn an_interrupted_rekeying_is_settled_by_whichever_key_opens_the_object() {
+        // The crash happens after the object was replaced and before the
+        // settings were committed: only the first save reached the disk.
+        let remote = Memory::default();
+        let mut laptop = settings(1);
+        run(&mut laptop, &remote, "laptop", 1);
+        let mut on_disk = None;
+        let result = rekey(
+            &mut laptop,
+            &remote,
+            "the laptop password!",
+            &mut |settings| {
+                if on_disk.is_some() {
+                    anyhow::bail!("the power went out");
+                }
+                on_disk = Some(settings.clone());
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        let mut restarted = on_disk.unwrap();
+        assert!(restarted.pending.is_some());
+        assert_eq!(
+            run(&mut restarted, &remote, "laptop", 2),
+            Outcome::Unchanged
+        );
+        assert!(restarted.pending.is_none());
+        assert_eq!(restarted.epoch, 1);
+        stored(&remote, &restarted);
+
+        // The crash happens before the object was replaced: the candidate
+        // key is on disk, the object is still under the old one.
+        let remote = Memory::default();
+        let mut laptop = settings(1);
+        run(&mut laptop, &remote, "laptop", 1);
+        let old_key = laptop.backup_key.clone();
+        laptop.pending = Some(crate::backup::Pending {
+            key: Zeroizing::new(vec![5; 32]),
+            slot: dummy_slot(5),
+        });
+        assert_eq!(run(&mut laptop, &remote, "laptop", 2), Outcome::Unchanged);
+        assert!(laptop.pending.is_none());
+        assert_eq!(laptop.backup_key, old_key);
+        assert_eq!(laptop.epoch, 0);
+    }
+
+    #[test]
+    fn a_rekeying_whose_reply_was_lost_does_not_rekey_twice() {
+        let remote = Memory::default();
+        let mut laptop = settings(1);
+        run(&mut laptop, &remote, "laptop", 1);
+        remote.0.lock().unwrap().lose_reply = true;
+        rekey(
+            &mut laptop,
+            &remote,
+            "the laptop password!",
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+        let (archive, _) = stored(&remote, &laptop);
+        assert_eq!(archive.epoch(), 1);
+        assert_eq!(remote.0.lock().unwrap().puts, 2);
+        assert!(laptop.pending.is_none());
+    }
+}

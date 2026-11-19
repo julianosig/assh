@@ -1,0 +1,422 @@
+//! The `assh backup` commands.
+//!
+//! Each one holds the instance lock and asks for the password first: the
+//! backup key and the R2 credentials open only with it. Asking, hashing
+//! and every request run off the async runtime.
+
+use super::{
+    Account, Done, Enrolled, Job, Settings,
+    archive::Archive,
+    collect::Skipped,
+    remote::{self, Remote},
+    sync,
+};
+use crate::{
+    access, i18n,
+    remote::ssh::safe_text,
+    state::Store,
+    vault::{Key, file::VaultFile},
+};
+use anyhow::{Context, Result, bail};
+use clap::Subcommand;
+use std::path::{Path, PathBuf};
+use zeroize::Zeroizing;
+
+#[derive(Subcommand)]
+pub enum Action {
+    /// Connects this installation to a backup: starts a new one, or joins
+    /// the one already stored there with a password that opens it.
+    Setup {
+        /// Accepts classical TLS when the endpoint lacks the post-quantum
+        /// key exchange, without asking.
+        #[arg(long)]
+        allow_classical_tls: bool,
+    },
+    /// Backs up now.
+    Sync {
+        /// Starts a new backup object when the previous one is gone.
+        #[arg(long)]
+        recreate: bool,
+        /// Accepts a backup object older than the last one seen.
+        #[arg(long)]
+        accept_older: bool,
+    },
+    /// Shows where the backup is and what it holds.
+    Status,
+    /// Replaces the backup key; only this installation's password stays
+    /// enrolled until the others join again.
+    Rekey,
+    /// Extracts a snapshot into a new directory, without replacing anything.
+    Restore {
+        /// The installation to restore, by its name (default: the one that
+        /// backed up last).
+        #[arg(long, value_name = "NAME")]
+        from: Option<String>,
+        /// How far back: 1 is the newest snapshot.
+        #[arg(long, value_name = "N", default_value_t = 1)]
+        snapshot: usize,
+        /// The directory to create (default: ~/assh-restore-<time>).
+        #[arg(long, value_name = "DIR")]
+        to: Option<PathBuf>,
+        /// Also adds the snapshot's tabs and mirrors to this installation.
+        #[arg(long)]
+        tabs: bool,
+    },
+}
+
+/// What every backup command starts from.
+pub struct Paths {
+    pub home: PathBuf,
+    pub state_dir: PathBuf,
+    /// assh's configuration file.
+    pub config: PathBuf,
+}
+
+pub async fn run(action: Action, context: Paths) -> Result<()> {
+    let store = Store::open(&context.state_dir)?;
+    let (password, local) = access::unlock_with_password(&store).await?;
+    match action {
+        Action::Setup {
+            allow_classical_tls,
+        } => {
+            setup(&store, password, &local, allow_classical_tls).await?;
+            report(backup(&store, &context, local, sync::Options::default()).await?)
+        }
+        Action::Sync {
+            recreate,
+            accept_older,
+        } => {
+            let options = sync::Options {
+                recreate,
+                accept_older,
+            };
+            report(backup(&store, &context, local, options).await?)
+        }
+        Action::Status => status(&store, local).await,
+        Action::Rekey => rekey(&store, password, local).await,
+        Action::Restore {
+            from,
+            snapshot,
+            to,
+            tabs,
+        } => {
+            let to =
+                to.unwrap_or_else(|| context.home.join(format!("assh-restore-{}", super::now())));
+            restore(&store, local, from, snapshot, to, tabs).await
+        }
+    }
+}
+
+fn vault(store: &Store) -> Result<VaultFile> {
+    store.vault().context(i18n::t().msg.vault_locked)
+}
+
+fn configured(store: &Store, local: &Key) -> Result<Settings> {
+    Settings::load(&vault(store)?, local)?.context(i18n::t().backup.not_configured)
+}
+
+/// Asks where the backup lives, enrols this installation and saves the
+/// settings. Nothing is written remotely yet.
+async fn setup(
+    store: &Store,
+    password: Zeroizing<String>,
+    local: &Key,
+    allow_classical_tls: bool,
+) -> Result<()> {
+    let (settings, enrolled) = tokio::task::spawn_blocking(move || {
+        let text = &i18n::t().backup;
+        eprintln!("{}", text.setup_intro);
+        let or = |answer: String, default: &str| {
+            if answer.is_empty() {
+                default.to_string()
+            } else {
+                answer
+            }
+        };
+        let default_label = format!(
+            "assh-{}",
+            crate::vault::hex::encode(&crate::vault::random_bytes(2)?)
+        );
+        let mut account = Account {
+            endpoint: remote::endpoint(&access::line(text.ask_endpoint)?)?,
+            bucket: access::line(text.ask_bucket)?,
+            object: or(
+                access::line(&(text.ask_object)("assh/backup"))?,
+                "assh/backup",
+            ),
+            access_key_id: access::line(text.ask_access_key)?,
+            secret_access_key: access::secret(text.ask_secret)?,
+            allow_classical_tls,
+            label: or(
+                access::line(&(text.ask_label)(&default_label))?,
+                &default_label,
+            ),
+        };
+        super::check_account(&account)?;
+        let mut tries = access::attempts_allowed();
+        let mut ask = || {
+            if tries == 0 {
+                bail!(i18n::t().access.too_many_attempts);
+            }
+            tries -= 1;
+            access::secret(text.ask_existing_password)
+        };
+        loop {
+            let remote = remote::R2::new(
+                &remote::Location {
+                    endpoint: &account.endpoint,
+                    bucket: &account.bucket,
+                    object: &account.object,
+                    access_key_id: &account.access_key_id,
+                    secret_access_key: &account.secret_access_key,
+                },
+                if account.allow_classical_tls {
+                    remote::Tls::AllowClassical
+                } else {
+                    remote::Tls::PostQuantum
+                },
+            )?;
+            match super::enrol(&account, &remote, &password, &mut ask) {
+                Ok(done) => return Ok(done),
+                // Only a server that refused the post-quantum exchange is
+                // offered the classical one, and only if the person agrees.
+                Err(error)
+                    if !account.allow_classical_tls && remote::key_exchange_refused(&error) =>
+                {
+                    eprintln!("{}", text.tls_refused);
+                    if !access::confirm(text.ask_allow_classical)? {
+                        return Err(error);
+                    }
+                    account.allow_classical_tls = true;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    })
+    .await??;
+    store.set_remote(settings.sealed(&vault(store)?, local)?)?;
+    let text = &i18n::t().backup;
+    println!(
+        "{}",
+        match enrolled {
+            Enrolled::New => text.enrolled_new,
+            Enrolled::Joined => text.enrolled_joined,
+        }
+    );
+    Ok(())
+}
+
+/// Runs one backup and stores the settings it returns.
+async fn backup(
+    store: &Store,
+    context: &Paths,
+    local: Key,
+    options: sync::Options,
+) -> Result<Done> {
+    let job = Job {
+        vault: vault(store)?,
+        local,
+        home: context.home.clone(),
+        config: context.config.clone(),
+        state_dir: context.state_dir.clone(),
+        sessions: serde_json::to_vec(&store.load()?)?,
+        tunnels: serde_json::to_vec(&store.load_tunnels()?)?,
+        options,
+    };
+    let done = tokio::task::spawn_blocking(move || super::run(job))
+        .await??
+        .context(i18n::t().backup.not_configured)?;
+    store.set_remote(done.sealed.clone())?;
+    Ok(done)
+}
+
+/// Prints the result of a backup; a failed one is the command's error.
+fn report(done: Done) -> Result<()> {
+    let text = &i18n::t().backup;
+    let report = done.result.map_err(|reason| anyhow::anyhow!(reason))?;
+    println!("{}", outcome_text(report.outcome, report.files));
+    for (path, reason) in &report.skipped {
+        println!(
+            "{}",
+            (text.skipped)(&safe_text(path), skipped_text(*reason))
+        );
+    }
+    Ok(())
+}
+
+pub fn outcome_text(outcome: sync::Outcome, files: usize) -> String {
+    let text = &i18n::t().backup;
+    match outcome {
+        sync::Outcome::Created => (text.created)(files),
+        sync::Outcome::Pushed => (text.pushed)(files),
+        sync::Outcome::Unchanged => text.unchanged.into(),
+    }
+}
+
+fn skipped_text(reason: Skipped) -> &'static str {
+    let text = &i18n::t().backup;
+    match reason {
+        Skipped::OutsideHome => text.skipped_outside_home,
+        Skipped::NotRegular => text.skipped_not_regular,
+        Skipped::TooLarge => text.skipped_too_large,
+        Skipped::LimitReached => text.skipped_limit,
+        Skipped::Unresolvable => text.skipped_unresolvable,
+        Skipped::Unreadable => text.skipped_unreadable,
+    }
+}
+
+/// A moment as people read it; the stored value is seconds since 1970.
+fn when(seconds: u64) -> String {
+    i64::try_from(seconds)
+        .ok()
+        .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
+        .map_or_else(|| seconds.to_string(), |time| time.to_string())
+}
+
+async fn status(store: &Store, local: Key) -> Result<()> {
+    let settings = configured(store, &local)?;
+    let text = &i18n::t().backup;
+    println!(
+        "{}",
+        (text.status_place)(&settings.endpoint, &settings.bucket, &settings.object)
+    );
+    println!(
+        "{}",
+        (text.status_installation)(&safe_text(&settings.label))
+    );
+    println!(
+        "{}",
+        if settings.allow_classical_tls {
+            text.status_tls_classical
+        } else {
+            text.status_tls_post_quantum
+        }
+    );
+    println!(
+        "{}",
+        if settings.last_sync == 0 {
+            text.status_never.to_string()
+        } else {
+            (text.status_last_sync)(&when(settings.last_sync))
+        }
+    );
+    let lines = tokio::task::spawn_blocking(move || -> Result<Vec<String>> {
+        let text = &i18n::t().backup;
+        let Some(object) = settings.remote()?.get()? else {
+            return Ok(vec![text.status_absent.into()]);
+        };
+        let archive = Archive::parse(&object.bytes)?;
+        let key = Key::from_slice(&settings.backup_key)?;
+        let contents = archive.open(&key)?.context(text.not_ours)?;
+        let mut lines = vec![(text.status_object)(
+            object.bytes.len(),
+            contents.manifest.generation,
+            archive.slots().len(),
+        )];
+        for installation in contents.manifest.installations.values() {
+            let latest = installation.snapshots.last();
+            lines.push((text.status_row)(
+                &safe_text(&installation.label),
+                installation.snapshots.len(),
+                latest.map_or(0, |snapshot| snapshot.files.len()),
+                &latest.map_or_else(String::new, |snapshot| when(snapshot.time)),
+            ));
+        }
+        Ok(lines)
+    })
+    .await??;
+    for line in lines {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+async fn rekey(store: &Store, password: Zeroizing<String>, local: Key) -> Result<()> {
+    let mut settings = configured(store, &local)?;
+    let vault = vault(store)?;
+    // The settings are saved from inside the re-keying, before and after
+    // the object is replaced. The store is not shared with the blocking
+    // thread, so each save travels back here through a channel.
+    let (saves, mut saved) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let (stored, confirm) = std::sync::mpsc::channel::<Result<(), String>>();
+    let work = tokio::task::spawn_blocking(move || {
+        let remote = settings.remote()?;
+        sync::rekey(&mut settings, &remote, &password, &mut |settings| {
+            saves
+                .send(settings.sealed(&vault, &local)?)
+                .map_err(|_| anyhow::anyhow!(i18n::t().backup.interrupted))?;
+            confirm
+                .recv()
+                .map_err(|_| anyhow::anyhow!(i18n::t().backup.interrupted))?
+                .map_err(|reason| anyhow::anyhow!(reason))
+        })
+        .map_err(anyhow::Error::from)
+    });
+    while let Some(sealed) = saved.recv().await {
+        let result = store
+            .set_remote(sealed)
+            .map_err(|error| format!("{error:#}"));
+        if stored.send(result).is_err() {
+            break;
+        }
+    }
+    work.await??;
+    println!("{}", i18n::t().backup.rekeyed);
+    Ok(())
+}
+
+async fn restore(
+    store: &Store,
+    local: Key,
+    from: Option<String>,
+    back: usize,
+    to: PathBuf,
+    tabs: bool,
+) -> Result<()> {
+    let settings = configured(store, &local)?;
+    let directory = to.clone();
+    let (contents, snapshot, label, staged) = tokio::task::spawn_blocking(move || {
+        let text = &i18n::t().backup;
+        let object = settings.remote()?.get()?.context(text.status_absent)?;
+        let archive = Archive::parse(&object.bytes)?;
+        let contents = archive
+            .open(&Key::from_slice(&settings.backup_key)?)?
+            .context(text.not_ours)?;
+        let (label, snapshot) = super::restore::select(&contents, from.as_deref(), back)?;
+        let (label, snapshot) = (label.to_string(), snapshot.clone());
+        let staged = super::restore::stage(&contents, &snapshot, &directory)?;
+        Ok::<_, anyhow::Error>((contents, snapshot, label, staged))
+    })
+    .await??;
+    let text = &i18n::t().backup;
+    println!(
+        "{}",
+        (text.restored)(
+            &safe_text(&label),
+            &when(snapshot.time),
+            staged.len(),
+            &to.display().to_string()
+        )
+    );
+    for (stored, path) in &staged {
+        println!(
+            "{}",
+            (text.restored_file)(&path.display().to_string(), &safe_text(stored))
+        );
+    }
+    println!("{}", text.restore_note);
+    if tabs {
+        let (sessions, mirrors) = super::restore::merge_state(store, &contents, &snapshot)?;
+        println!("{}", (text.restored_tabs)(sessions, mirrors));
+    }
+    Ok(())
+}
+
+/// The context of a command, from what the command line said.
+pub fn context(home: &Path, state_dir: PathBuf, config: Option<&Path>) -> Paths {
+    Paths {
+        home: home.to_path_buf(),
+        state_dir,
+        config: super::config_path(home, config),
+    }
+}

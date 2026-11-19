@@ -7,6 +7,7 @@
 
 mod access;
 mod agent;
+mod backup;
 mod cli;
 mod config;
 mod hints;

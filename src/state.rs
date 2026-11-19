@@ -196,6 +196,25 @@ impl Store {
         self.inner().vault = Some(vault);
         self.unlock(local)
     }
+    /// Whether this installation has a backup configured. The settings
+    /// themselves stay sealed; only their presence is visible.
+    pub fn has_backup(&self) -> bool {
+        self.inner()
+            .vault
+            .as_ref()
+            .is_some_and(VaultFile::has_remote)
+    }
+    /// Stores a `remote` section sealed for the current vault, leaving the
+    /// saved state as it is.
+    pub fn set_remote(&self, sealed: Vec<u8>) -> Result<()> {
+        let mut inner = self.inner();
+        let vault = inner.vault.as_mut().context(i18n::t().msg.vault_locked)?;
+        let mut next = vault.clone();
+        next.set_sealed_remote(sealed);
+        self.commit(&next)?;
+        *vault = next;
+        Ok(())
+    }
     pub fn load(&self) -> Result<Vec<SavedSession>> {
         self.read(|image| image.sessions.clone())
     }

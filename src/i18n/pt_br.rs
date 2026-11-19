@@ -1,5 +1,7 @@
 use super::Lang;
-use super::catalog::{Access, Cli, Keys, Lock, Messages, OsMessages, Status, Term, Text, Ui};
+use super::catalog::{
+    Access, Backup, Cli, Keys, Lock, Messages, OsMessages, Status, Term, Text, Ui,
+};
 
 pub static TEXT: Text = Text {
     lang: Lang::PtBr,
@@ -241,11 +243,93 @@ pub static TEXT: Text = Text {
         cancelled: "Cancelado",
         too_many_attempts: "Muitas senhas incorretas",
         changed: "Senha alterada",
+        yes: &["s", "sim", "y", "yes"],
     },
     lock: Lock {
         title: "BLOQUEADO",
         still_running: "Túneis e sessões continuam rodando.",
         checking: "Verificando…",
+    },
+    backup: Backup {
+        damaged: "O objeto de backup está danificado ou não é um backup do assh; ele foi deixado como está",
+        compress_failed: "Não foi possível comprimir o backup",
+        endpoint_invalid: "Informe o ID da conta Cloudflare (32 dígitos hexadecimais) ou a URL https:// do endpoint, sem caminho",
+        bucket_invalid: "Nome de bucket inválido",
+        account_invalid: "Bucket, nome do objeto, chave de acesso, segredo e nome da instalação devem ser preenchidos, sem caracteres de controle",
+        server_refused: |status| {
+            format!(
+                "O armazenamento recusou a requisição (HTTP {status}); confira o bucket e a chave de acesso"
+            )
+        },
+        server_no_version: "O armazenamento enviou o objeto sem versão (ETag)",
+        connection_failed: |a: &str| format!("Não foi possível alcançar o armazenamento: {a}"),
+        missing: "O objeto de backup que esta instalação usava sumiu do bucket. Rode `assh backup sync --recreate` para começá-lo de novo",
+        rolled_back: |found, seen| {
+            format!(
+                "O backup no bucket é a versão {found}, mais antiga que a versão {seen} que esta instalação já viu: uma cópia antiga foi colocada de volta. Rode `assh backup sync --accept-older` para continuar a partir dela"
+            )
+        },
+        not_ours: "O objeto no bucket não abre com a chave de backup desta instalação: é outro backup, ou a chave foi trocada em outra instalação. Rode `assh backup setup` para entrar nele com uma senha que o abra",
+        contended: "Outras instalações continuaram gravando no backup; tente de novo em instantes",
+        not_configured: "Nenhum backup configurado. Rode `assh backup setup`",
+        interrupted: "A operação foi interrompida",
+        tls_refused: "Este endpoint não aceitou a troca de chaves pós-quântica (X25519MLKEM768). O backup é selado antes de sair desta máquina, então o conteúdo continua protegido de qualquer forma; o TLS clássico exporia apenas nomes e tamanhos dos objetos a quem gravar o tráfego para um futuro computador quântico.",
+        setup_intro: "O backup é selado nesta máquina e guardado como um único objeto em um bucket do Cloudflare R2. Crie um token de API do R2 com leitura e escrita nesse bucket.",
+        ask_endpoint: "ID da conta Cloudflare (ou URL do endpoint): ",
+        ask_bucket: "Bucket: ",
+        ask_object: |default| format!("Nome do objeto [{default}]: "),
+        ask_access_key: "ID da chave de acesso: ",
+        ask_secret: "Chave de acesso secreta: ",
+        ask_label: |default| format!("Nome desta instalação [{default}]: "),
+        ask_existing_password: "Já existe um backup ali. Senha de uma instalação que o abre: ",
+        ask_allow_classical: "Permitir TLS clássico para este endpoint? [s/N] ",
+        enrolled_new: "Não havia backup ali: esta instalação o inicia.",
+        enrolled_joined: "Entrou no backup existente: a senha desta instalação agora também o abre.",
+        created: |files| format!("Backup criado com {files} arquivos"),
+        pushed: |files| format!("Backup atualizado: {files} arquivos no snapshot desta instalação"),
+        unchanged: "Backup já está em dia",
+        skipped: |path, reason| format!("  não incluído: {path} ({reason})"),
+        skipped_outside_home: "fora do diretório pessoal; liste-o em [backup] include para permitir",
+        skipped_not_regular: "não é um arquivo regular",
+        skipped_too_large: "maior que 1 MiB",
+        skipped_limit: "o limite do snapshot foi atingido",
+        skipped_unresolvable: "só o OpenSSH sabe para onde este IdentityFile aponta",
+        skipped_unreadable: "ausente ou ilegível",
+        status_place: |endpoint, bucket, object| format!("Backup: {bucket}/{object} em {endpoint}"),
+        status_installation: |label| format!("Esta instalação: {label}"),
+        status_tls_post_quantum: "Transporte: TLS 1.3, somente troca de chaves pós-quântica",
+        status_tls_classical: "Transporte: TLS 1.3, troca de chaves clássica permitida",
+        status_never: "Último backup: nunca",
+        status_last_sync: |when| format!("Último backup: {when}"),
+        status_absent: "O bucket ainda não tem objeto de backup",
+        status_object: |bytes, generation, passwords| {
+            format!("No bucket: {bytes} bytes, versão {generation}, {passwords} senhas cadastradas")
+        },
+        status_row: |label, snapshots, files, when| {
+            format!(
+                "  {label}: {snapshots} snapshots, o mais recente em {when} com {files} arquivos"
+            )
+        },
+        rekeyed: "O backup tem uma chave nova. Só a senha desta instalação o abre; rode `assh backup setup` nas outras para entrarem de novo",
+        password_changed_note: "O próximo backup troca também a senha desta instalação no backup. Se a senha antiga pode ser conhecida por outra pessoa, rode também `assh backup rekey`.",
+        no_snapshot: "O backup não tem esse snapshot",
+        installation_unknown: |name| format!("Nenhuma instalação no backup se chama {name}"),
+        installation_ambiguous: |name| {
+            format!("Mais de uma instalação corresponde a {name}; use o nome completo")
+        },
+        restore_dir_exists: |dir| {
+            format!(
+                "Não foi possível criar {dir}: a restauração só grava em um diretório que ainda não existe"
+            )
+        },
+        restored: |label, when, files, dir| {
+            format!("Snapshot de {label} de {when}: {files} arquivos extraídos em {dir}")
+        },
+        restored_file: |staged, original| format!("  {staged}  (era {original})"),
+        restore_note: "Nada fora desse diretório foi alterado. Mova você mesmo os arquivos que quiser para o lugar; chaves privadas precisam do modo 600.",
+        restored_tabs: |tabs, mirrors| {
+            format!("{tabs} abas e {mirrors} espelhos adicionados a esta instalação")
+        },
     },
     os: OsMessages {
         clipboard_no_files: "Clipboard sem arquivos",
@@ -283,6 +367,19 @@ pub static TEXT: Text = Text {
         init: "Cria configuração de exemplo; não sobrescreve arquivos",
         supervise: "Supervisiona somente túneis, sem TUI. Use com um gerenciador de serviços",
         password: "Altera a senha de acesso",
+        backup: "Backup criptografado desta instalação no Cloudflare R2",
+        backup_setup: "Conecta esta instalação a um backup: inicia um novo, ou entra no que já está guardado ali com uma senha que o abra",
+        backup_sync: "Faz o backup agora",
+        backup_status: "Mostra onde o backup está e o que ele contém",
+        backup_rekey: "Troca a chave do backup; só a senha desta instalação continua cadastrada até as outras entrarem de novo",
+        allow_classical_tls: "Aceita TLS clássico quando o endpoint não tem a troca de chaves pós-quântica, sem perguntar",
+        recreate: "Inicia um novo objeto de backup quando o anterior sumiu",
+        accept_older: "Aceita um objeto de backup mais antigo que o último visto",
+        backup_restore: "Extrai um snapshot em um diretório novo, sem substituir nada",
+        restore_from: "A instalação a restaurar, pelo nome (padrão: a que fez backup por último)",
+        restore_snapshot: "Quão antigo: 1 é o snapshot mais recente",
+        restore_to: "O diretório a criar (padrão: ~/assh-restore-<hora>)",
+        restore_tabs: "Também adiciona as abas e os espelhos do snapshot a esta instalação",
         help_command: "Mostra esta mensagem ou a ajuda do subcomando informado",
         help_flag: "Mostra a ajuda",
         version_flag: "Mostra a versão",
