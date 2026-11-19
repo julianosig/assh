@@ -19,3 +19,17 @@ pub fn kill_process_group(pid: u32) {
         libc::kill(-(pid as i32), libc::SIGKILL);
     }
 }
+
+/// Keeps this process from leaving a core file behind. A core is a copy of
+/// memory on disk, and the modes that call this hold keys in memory.
+pub fn disable_core_dumps() {
+    let none = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: setrlimit reads one `rlimit` through the pointer, and `none`
+    // lives across the call. A failure leaves the limit as it was.
+    unsafe {
+        libc::setrlimit(libc::RLIMIT_CORE, &none);
+    }
+}
