@@ -227,6 +227,37 @@ mod tests {
         assert_eq!(discover_hosts(&root).unwrap(), ["db", "prod", "staging"]);
     }
     #[test]
+    fn backup_and_lock_options_load_and_a_zero_lock_time_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(dir.path().join("ssh_config"), "Host prod\n").unwrap();
+        // A relative ssh_config is resolved against the configuration file,
+        // which is what the backup follows to find the keys.
+        fs::write(
+            &path,
+            "ssh_config = \"ssh_config\"\nauto_lock_seconds = 60\n[backup]\ninclude = [\"/etc/ssh/extra.conf\"]\n",
+        )
+        .unwrap();
+        let config = Config::load(&path).unwrap();
+        assert_eq!(config.ssh_config, dir.path().join("ssh_config"));
+        assert_eq!(config.auto_lock_seconds, 60);
+        assert_eq!(
+            config.backup.include,
+            [PathBuf::from("/etc/ssh/extra.conf")]
+        );
+        assert_eq!(Config::default().auto_lock_seconds, 300);
+        assert!(Config::default().backup.include.is_empty());
+
+        fs::write(&path, "auto_lock_seconds = 0\n").unwrap();
+        assert!(Config::load(&path).is_err());
+        // Where the backup lives is never read from this file.
+        fs::write(&path, "[backup]\nbucket = \"x\"\n").unwrap();
+        assert!(Config::load(&path).is_err());
+        // The shipped example stays loadable.
+        let example: Config = toml::from_str(include_str!("../config.example.toml")).unwrap();
+        assert_eq!(example.auto_lock_seconds, 300);
+    }
+    #[test]
     fn rejects_option_hosts() {
         assert!(!valid_host("-oProxyCommand=evil"));
         assert!(!valid_host("a\nb"));
