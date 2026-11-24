@@ -53,6 +53,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The tab list above an attached terminal shows every tab, as a browser
+  does, instead of only the current one and its neighbours. Long names are
+  shortened before any tab is hidden, and hidden tabs are counted.
 - A saved change survives a power loss once the save returns: the state
   directory is synced after the atomic rename.
 - State files are written through an exclusively created temporary file,

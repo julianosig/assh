@@ -3,7 +3,7 @@ use crate::hints::{self, Row};
 use crate::i18n::Text;
 use crate::terminal::status::{Notice, Tone};
 use std::io::{self, Write};
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[derive(Clone, Copy)]
 struct Margins {
@@ -553,36 +553,35 @@ impl Footer {
             "\x1b[1;1H\x1b[2K\x1b[0;1;38;5;81;48;5;235m{}",
             fit(&top, self.cols.saturating_sub(1))
         )?;
+        // The last column stays free, as everywhere in the frame: on a
+        // terminal too narrow for a border, the border is what goes.
+        let (left, right) = (self.cols >= 2, self.cols >= 3);
         if height >= 2 {
-            write!(out, "\x1b[2;1H\x1b[2K\x1b[0;38;5;81;48;5;235m│")?;
+            write!(out, "\x1b[2;1H\x1b[2K\x1b[0;38;5;81;48;5;235m")?;
+            if left {
+                out.write_all("│".as_bytes())?;
+            }
             let mut remaining = usize::from(inner);
-            let start = index.saturating_sub(1);
-            for (i, name) in self.tabs.iter().enumerate().skip(start) {
-                if remaining < 4 {
-                    break;
-                }
-                let text = if i == index {
-                    format!(" [{}: {}] ", i + 1, name)
-                } else {
-                    format!(" {}: {} ", i + 1, name)
-                };
-                let budget = if i < index { remaining / 3 } else { remaining };
-                let text = fit(&text, budget as u16);
-                remaining = remaining.saturating_sub(text_width(&text));
-                if i == index {
+            for piece in tab_strip(&self.tabs, index, remaining) {
+                remaining = remaining.saturating_sub(text_width(&piece.text));
+                if piece.active {
                     out.write_all(b"\x1b[1;38;5;159;48;5;24m")?;
                 } else {
                     out.write_all(b"\x1b[0;38;5;246;48;5;235m")?;
                 }
-                out.write_all(text.as_bytes())?;
+                out.write_all(piece.text.as_bytes())?;
             }
-            write!(out, "\x1b[0;38;5;81;48;5;235m{}│", " ".repeat(remaining))?;
+            write!(out, "\x1b[0;38;5;81;48;5;235m{}", " ".repeat(remaining))?;
+            if right {
+                out.write_all("│".as_bytes())?;
+            }
         }
         if height >= 3 {
+            let bottom = format!("╰{}╯", "─".repeat(usize::from(inner)));
             write!(
                 out,
-                "\x1b[3;1H\x1b[2K\x1b[0;38;5;81;48;5;235m╰{}╯",
-                "─".repeat(usize::from(inner))
+                "\x1b[3;1H\x1b[2K\x1b[0;38;5;81;48;5;235m{}",
+                fit(&bottom, self.cols.saturating_sub(1))
             )?;
         }
         Ok(())
@@ -794,18 +793,248 @@ pub fn content_rows(rows: u16) -> u16 {
     rows.saturating_sub(header_rows(rows) + 3.min(rows.saturating_sub(2)))
         .max(1)
 }
+/// The pieces of `text` a terminal draws in one place: a character with
+/// the marks and selectors that follow it and whatever a joiner ties to
+/// it. Measuring and cutting go by these, because a selector can widen
+/// the character before it (`❤️` takes two cells, `❤` alone one) and half
+/// of a piece is not what was written.
+fn clusters(text: &str) -> impl Iterator<Item = &str> {
+    const JOINER: char = '\u{200d}';
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        let mut chars = rest.char_indices();
+        let (_, first) = chars.next()?;
+        let mut joined = first == JOINER;
+        let end = chars
+            .find(|(_, c)| {
+                // A control character is nobody's mark: it stands alone.
+                let attached = joined || c.width() == Some(0);
+                joined = *c == JOINER;
+                !attached
+            })
+            .map_or(rest.len(), |(at, _)| at);
+        let (cluster, after) = rest.split_at(end);
+        rest = after;
+        Some(cluster)
+    })
+}
+/// The cells to set aside for one of those pieces. A character on its
+/// own, which is nearly all of them, is as wide as it says; a control
+/// character takes none.
+///
+/// Terminals do not agree about the rest: one draws `👩‍💻` as a single
+/// picture two cells wide, another as two pictures side by side. The wider
+/// reading is the one budgeted, since text that turns out narrower leaves
+/// a gap and text that turns out wider breaks the line.
+fn cluster_width(cluster: &str) -> usize {
+    let mut chars = cluster.chars();
+    match (chars.next(), chars.next()) {
+        (Some(alone), None) => alone.width().unwrap_or(0),
+        _ => {
+            let apart: usize = cluster.chars().map(|c| c.width().unwrap_or(0)).sum();
+            cluster.width().max(apart)
+        }
+    }
+}
 fn text_width(text: &str) -> usize {
-    text.chars().map(|c| c.width().unwrap_or(0)).sum()
+    clusters(text).map(cluster_width).sum()
 }
 fn fit(text: &str, width: u16) -> String {
     let mut used = 0;
-    text.chars()
-        .filter(|c| !c.is_control())
-        .take_while(|c| {
-            used += c.width().unwrap_or(0);
+    let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+    clusters(&clean)
+        .take_while(|cluster| {
+            used += cluster_width(cluster);
             used <= usize::from(width)
         })
         .collect()
+}
+/// One stretch of the tab row: a tab, or a note of how many are hidden.
+#[derive(Debug, PartialEq, Eq)]
+struct Piece {
+    text: String,
+    active: bool,
+}
+
+/// The label of tab `number`, no wider than `cap`: ` 2: name `, with
+/// brackets around the current one. A name that does not fit ends in `…`,
+/// then goes altogether, and what is left is cut as a last resort.
+fn tab_label(number: usize, name: &str, active: bool, cap: usize) -> String {
+    let (open, close) = if active { (" [", "] ") } else { (" ", " ") };
+    let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    let full = format!("{open}{number}: {name}{close}");
+    if text_width(&full) <= cap {
+        return full;
+    }
+    let bare = bare_tab_label(number, active);
+    // What the name may take: the label less the number, `: ` and the `…`.
+    let room = cap.saturating_sub(text_width(&bare) + 3);
+    let cut = fit(&name, cells(room));
+    let shortened = format!("{open}{number}: {cut}…{close}");
+    // A name is shown by something that can be seen, and a mark that
+    // takes no cell of its own is not that.
+    if text_width(&cut) > 0 && text_width(&shortened) <= cap {
+        shortened
+    } else {
+        fit(&bare, cells(cap))
+    }
+}
+
+/// A width as the fitting of text takes it.
+fn cells(width: usize) -> u16 {
+    u16::try_from(width).unwrap_or(u16::MAX)
+}
+
+/// The label of a tab without its name.
+fn bare_tab_label(number: usize, active: bool) -> String {
+    if active {
+        format!(" [{number}] ")
+    } else {
+        format!(" {number} ")
+    }
+}
+
+/// The tab row for `width` cells, as a browser lays its tabs out: all of
+/// them, in order, while they fit; then with the long names shortened; and
+/// only when there are too many even so, the run of tabs around the
+/// current one, with `‹3` and `5›` counting those left out on each side.
+/// The current tab is always there.
+fn tab_strip(titles: &[String], current: usize, width: usize) -> Vec<Piece> {
+    if titles.is_empty() || width == 0 {
+        return vec![];
+    }
+    let current = current.min(titles.len() - 1);
+    let names = titles;
+    let label = |i: usize, cap: usize| tab_label(i + 1, &names[i], i == current, cap);
+    let whole: Vec<String> = (0..names.len()).map(|i| label(i, usize::MAX)).collect();
+    let full: Vec<usize> = whole.iter().map(|label| text_width(label)).collect();
+    if full.iter().sum::<usize>() <= width {
+        // The usual case: room for everything as it is.
+        return whole
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| Piece {
+                text,
+                active: i == current,
+            })
+            .collect();
+    }
+    // A tab never asks for more than its whole label, and never gives up
+    // more than leaves its number and the start of its name: tabs are
+    // hidden only when they would not fit even so.
+    let floor: Vec<usize> = (0..names.len())
+        .map(|i| {
+            let first = clusters(&names[i])
+                .map(cluster_width)
+                .find(|width| *width > 0)
+                .unwrap_or(0);
+            // The bare label, `: `, what starts the name and the `…`.
+            let shortest = text_width(&bare_tab_label(i + 1, i == current)) + 3 + first;
+            full[i].min(shortest)
+        })
+        .collect();
+    // What each label takes on the row at a cap. A cut name can leave a
+    // cell unused when its next character is two cells wide.
+    let taken = |i: usize, cap: usize| match cap.max(floor[i]) {
+        cap if full[i] <= cap => full[i],
+        cap => text_width(&label(i, cap)),
+    };
+    let before = |start: usize| match start {
+        0 => String::new(),
+        hidden => format!("‹{hidden}"),
+    };
+    let after = |end: usize| match titles.len() - end {
+        0 => String::new(),
+        hidden => format!("{hidden}›"),
+    };
+    let narrowest: Vec<usize> = (0..names.len()).map(|i| taken(i, 0)).collect();
+    // What a run of tabs takes at the narrowest, counts of the rest included.
+    let needs = |start: usize, end: usize| {
+        narrowest[start..end].iter().sum::<usize>()
+            + text_width(&before(start))
+            + text_width(&after(end))
+    };
+
+    let (mut start, mut end) = (0, titles.len());
+    if needs(start, end) > width {
+        (start, end) = (current, current + 1);
+        if needs(start, end) > width {
+            // The current tab cannot keep the start of its name. It keeps
+            // the counts beside it while its number fits between them,
+            // and otherwise stands alone, cut to what there is.
+            let counts = text_width(&before(start)) + text_width(&after(end));
+            let bare = text_width(&bare_tab_label(current + 1, true));
+            let room = match width.checked_sub(counts) {
+                Some(room) if room >= bare => room,
+                _ => {
+                    return vec![Piece {
+                        text: label(current, width),
+                        active: true,
+                    }];
+                }
+            };
+            return [
+                (before(start), false),
+                (label(current, room), true),
+                (after(end), false),
+            ]
+            .into_iter()
+            .filter(|(text, _)| !text.is_empty())
+            .map(|(text, active)| Piece { text, active })
+            .collect();
+        }
+        // Grow to both sides in turn, so the current tab sits in the
+        // middle of the run unless the run reaches an end of the row.
+        loop {
+            let mut grew = false;
+            if end < titles.len() && needs(start, end + 1) <= width {
+                end += 1;
+                grew = true;
+            }
+            if start > 0 && needs(start - 1, end) <= width {
+                start -= 1;
+                grew = true;
+            }
+            if !grew {
+                break;
+            }
+        }
+    }
+    // The widest that labels may be for this run to fit. A wider cap
+    // never makes a label narrower, and the narrowest is known to fit.
+    let fits = |cap: usize| {
+        (start..end).map(|i| taken(i, cap)).sum::<usize>()
+            + text_width(&before(start))
+            + text_width(&after(end))
+            <= width
+    };
+    let widest = full[start..end].iter().copied().max().unwrap_or(0);
+    let (mut cap, mut over) = (0, widest.min(width) + 1);
+    while over - cap > 1 {
+        let middle = cap + (over - cap) / 2;
+        if fits(middle) {
+            cap = middle;
+        } else {
+            over = middle;
+        }
+    }
+
+    let note = |text: String| Piece {
+        text,
+        active: false,
+    };
+    let mut pieces = vec![];
+    if start > 0 {
+        pieces.push(note(before(start)));
+    }
+    pieces.extend((start..end).map(|i| Piece {
+        text: label(i, cap.max(floor[i])),
+        active: i == current,
+    }));
+    if end < titles.len() {
+        pieces.push(note(after(end)));
+    }
+    pieces
 }
 fn translate_cursor(text: &str, top: u16, offset: u16) -> String {
     let mut result = String::new();
@@ -1113,6 +1342,438 @@ mod tests {
             "X"
         );
     }
+    fn titles(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+    fn row(pieces: &[Piece]) -> String {
+        pieces.iter().map(|piece| piece.text.as_str()).collect()
+    }
+    /// The tab numbers on a row, the hidden counts beside them, and the
+    /// number of the tab drawn as current.
+    fn read_strip(pieces: &[Piece]) -> (Vec<usize>, usize, usize, Option<usize>) {
+        let digits = |text: &str| -> usize {
+            let digits: String = text
+                .chars()
+                .skip_while(|c| !c.is_ascii_digit())
+                .take_while(char::is_ascii_digit)
+                .collect();
+            digits.parse().unwrap()
+        };
+        let (mut numbers, mut before, mut after, mut active) = (vec![], 0, 0, None);
+        for piece in pieces {
+            if piece.text.starts_with('‹') {
+                before = digits(&piece.text);
+            } else if piece.text.ends_with('›') {
+                after = digits(&piece.text);
+            } else {
+                numbers.push(digits(&piece.text));
+                if piece.active {
+                    assert_eq!(active.replace(digits(&piece.text)), None);
+                    assert!(piece.text.starts_with(" ["), "{:?}", piece.text);
+                }
+            }
+        }
+        (numbers, before, after, active)
+    }
+
+    #[test]
+    fn every_tab_is_on_the_row_while_there_is_room_whichever_is_current() {
+        let tabs = titles(&["web", "db", "logs", "cache", "queue", "deploy"]);
+        for current in 0..tabs.len() {
+            let pieces = tab_strip(&tabs, current, 87);
+            let row = row(&pieces);
+            for (i, name) in tabs.iter().enumerate() {
+                let label = if i == current {
+                    format!(" [{}: {name}] ", i + 1)
+                } else {
+                    format!(" {}: {name} ", i + 1)
+                };
+                assert!(row.contains(&label), "{current}: {label:?} in {row:?}");
+            }
+            assert!(!row.contains(['‹', '›', '…']), "{row:?}");
+        }
+        // Nothing to show and a position past the end are both tolerated.
+        assert_eq!(tab_strip(&[], 3, 87), []);
+        assert_eq!(row(&tab_strip(&titles(&["web"]), 9, 87)), " [1: web] ");
+        assert_eq!(tab_strip(&tabs, 0, 0), []);
+    }
+
+    #[test]
+    fn long_names_give_way_before_any_tab_is_hidden() {
+        let long = "production-database-primary";
+        let tabs = titles(&["web", long, "db", long, long, "logs", long, long]);
+        for current in 0..tabs.len() {
+            let pieces = tab_strip(&tabs, current, 87);
+            let (numbers, before, after, active) = read_strip(&pieces);
+            assert_eq!(numbers, [1, 2, 3, 4, 5, 6, 7, 8]);
+            assert_eq!((before, after, active), (0, 0, Some(current + 1)));
+            let used = text_width(&row(&pieces));
+            // Within the row, and wasting less than a cell per long name.
+            assert!((83..=87).contains(&used), "{used}");
+            let mut cut = vec![];
+            for (piece, name) in pieces.iter().zip(&tabs) {
+                // Only a shortened name gains the mark of one.
+                assert_eq!(piece.text.contains('…'), name == long, "{piece:?}");
+                assert_eq!(piece.text.contains(name.as_str()), name != long);
+                if name == long {
+                    assert!(piece.text.contains(": prod"), "{piece:?}");
+                    cut.push(text_width(&piece.text));
+                }
+            }
+            // The long names are cut alike, the current one too.
+            assert!(cut.iter().all(|width| *width == cut[0]), "{pieces:?}");
+        }
+    }
+
+    #[test]
+    fn too_many_tabs_show_the_ones_around_the_current_and_count_the_rest() {
+        let tabs: Vec<String> = (0..40).map(|i| format!("server-{i}")).collect();
+        for current in [0, 1, 19, 38, 39] {
+            let pieces = tab_strip(&tabs, current, 60);
+            assert!(text_width(&row(&pieces)) <= 60);
+            let (numbers, before, after, active) = read_strip(&pieces);
+            assert_eq!(active, Some(current + 1));
+            assert_eq!(before + numbers.len() + after, 40);
+            assert_eq!(numbers[0], before + 1);
+            assert!(numbers.windows(2).all(|pair| pair[1] == pair[0] + 1));
+            assert!(numbers.len() >= 4, "{pieces:?}");
+            // A count appears only where something is hidden.
+            assert_eq!(before == 0, current <= 1, "{pieces:?}");
+            assert_eq!(after == 0, current >= 38, "{pieces:?}");
+        }
+        // In the middle, the neighbours on both sides stay in sight.
+        let (numbers, ..) = read_strip(&tab_strip(&tabs, 19, 60));
+        assert!(
+            numbers.contains(&19) && numbers.contains(&21),
+            "{numbers:?}"
+        );
+    }
+
+    #[test]
+    fn the_counts_are_dropped_exactly_when_the_current_tab_cannot_keep_them() {
+        // The narrowest the current tab gets is nine cells; a count on
+        // each side takes two more.
+        let tabs = titles(&["abcdefghij"; 5]);
+        assert_eq!(
+            tab_strip(&tabs, 2, 13)
+                .iter()
+                .map(|piece| piece.text.as_str())
+                .collect::<Vec<_>>(),
+            ["‹2", " [3: a…] ", "2›"]
+        );
+        // Short of that the name goes, and the counts stay for as long
+        // as the tab's number fits between them.
+        let texts = |pieces: &[Piece]| -> Vec<String> {
+            pieces.iter().map(|piece| piece.text.clone()).collect()
+        };
+        for width in 9..=12 {
+            assert_eq!(texts(&tab_strip(&tabs, 2, width)), ["‹2", " [3] ", "2›"]);
+        }
+        let alone = tab_strip(&tabs, 2, 8);
+        assert_eq!(texts(&alone), [" [3] "]);
+        assert!(alone[0].active);
+        // At either end there is one count to keep, not two.
+        assert_eq!(texts(&tab_strip(&tabs, 0, 7)), [" [1] ", "4›"]);
+        assert_eq!(texts(&tab_strip(&tabs, 4, 7)), ["‹4", " [5] "]);
+        // A tab is hidden only when it would not fit with one character
+        // of its name: sixteen cells hold two tabs, fifteen do not.
+        let two = titles(&["abcdefghij"; 2]);
+        assert_eq!(row(&tab_strip(&two, 1, 16)), " 1: a…  [2: a…] ");
+        assert_eq!(row(&tab_strip(&two, 1, 15)), "‹1 [2: abcde…] ");
+        // Numbers with more digits need more, and get it.
+        let tabs = vec!["abcdefghij".to_string(); 1200];
+        assert_eq!(
+            tab_strip(&tabs, 999, 20)
+                .iter()
+                .map(|piece| piece.text.as_str())
+                .collect::<Vec<_>>(),
+            ["‹999", " [1000: a…] ", "200›"]
+        );
+        for width in [16, 19] {
+            assert_eq!(row(&tab_strip(&tabs, 999, width)), "‹999 [1000] 200›");
+        }
+        assert_eq!(row(&tab_strip(&tabs, 999, 15)), " [1000: abcd…] ");
+        // Less than a whole label: the name goes, then the label is cut.
+        assert_eq!(row(&tab_strip(&tabs, 999, 8)), " [1000] ");
+        assert_eq!(row(&tab_strip(&tabs, 999, 3)), " [1");
+    }
+
+    #[test]
+    fn a_name_in_wide_characters_keeps_its_first_one_and_wastes_no_cell() {
+        // Ten tabs that fit only at their narrowest: the tenth, current,
+        // takes a cell more to keep a character that is two cells wide.
+        let mut tabs = vec!["abcdefghijk".to_string(); 9];
+        tabs.push("服务器服务器".into());
+        let narrowest = 9 * 7 + 11;
+        let pieces = tab_strip(&tabs, 9, narrowest);
+        assert_eq!(pieces.len(), 10, "{pieces:?}");
+        assert_eq!(pieces[9].text, " [10: 服…] ");
+        assert_eq!(pieces[0].text, " 1: a… ");
+        // One cell short, and a tab leaves the row instead of a name.
+        let pieces = tab_strip(&tabs, 9, narrowest - 1);
+        assert!(pieces[0].text.starts_with('‹'), "{pieces:?}");
+        assert!(row(&pieces).contains("服"), "{pieces:?}");
+
+        // A cap of eleven cuts the wide name to ten cells, not eleven.
+        // The row is charged the ten, so the cap is not lowered to ten
+        // and the other name keeps a character it has room for.
+        let tabs = titles(&["服务器服务器", "abcdefghijk"]);
+        let pieces = tab_strip(&tabs, 0, 21);
+        assert_eq!(pieces[0].text, " [1: 服…] ");
+        assert_eq!(pieces[1].text, " 2: abcde… ");
+        assert_eq!(text_width(&row(&pieces)), 21);
+    }
+
+    #[test]
+    fn the_tab_row_never_outgrows_its_width_and_always_holds_the_current_tab() {
+        let kinds: [fn(usize) -> String; 7] = [
+            |i| format!("srv{}", "x".repeat(i % 9)),
+            |i| format!("produção-{}", "ã".repeat(i % 7)),
+            |i| "服务器".repeat(1 + i % 4),
+            // A mark that takes no cell of its own, first and throughout.
+            |i| format!("\u{301}we\u{301}b{}", "e\u{301}".repeat(i % 5)),
+            |i| "\u{301}".repeat(i % 3),
+            // Characters a selector widens, and ones a joiner ties together.
+            |i| format!("{}api", "❤\u{fe0f}".repeat(1 + i % 4)),
+            |i| format!("a{}", "👩\u{200d}💻".repeat(i % 3)),
+        ];
+        for kind in kinds {
+            for cap in 0..=40 {
+                for (number, active) in [(1, true), (7, false), (10, true), (1000, false)] {
+                    let label = tab_label(number, &kind(number), active, cap);
+                    assert!(text_width(&label) <= cap, "{cap}: {label:?}");
+                }
+            }
+            for count in [1, 2, 3, 5, 8, 13, 40] {
+                let tabs: Vec<String> = (0..count).map(kind).collect();
+                // Every position and width for a short row; a long one
+                // costs more to lay out and gets its ends, its middle and
+                // every third width.
+                let positions: Vec<usize> = match count {
+                    13 | 40 => vec![0, count / 2, count - 1],
+                    _ => (0..count).collect(),
+                };
+                for width in (0..=120).step_by(if count == 40 { 3 } else { 1 }) {
+                    for &current in &positions {
+                        let pieces = tab_strip(&tabs, current, width);
+                        let seen = || format!("{count} tabs, {current}, {width}: {pieces:?}");
+                        assert!(text_width(&row(&pieces)) <= width, "{}", seen());
+                        if width == 0 {
+                            assert!(pieces.is_empty(), "{}", seen());
+                            continue;
+                        }
+                        let active = pieces.iter().filter(|piece| piece.active).count();
+                        assert_eq!(active, 1, "{}", seen());
+                        if let [alone] = &pieces[..] {
+                            // The current tab alone, cut to the width.
+                            let label = tab_label(current + 1, &tabs[current], true, width);
+                            assert_eq!(alone.text, label, "{}", seen());
+                            continue;
+                        }
+                        let (numbers, before, after, active) = read_strip(&pieces);
+                        assert_eq!(active, Some(current + 1), "{}", seen());
+                        assert_eq!(before + numbers.len() + after, count, "{}", seen());
+                        assert_eq!(numbers[0], before + 1, "{}", seen());
+                        assert!(
+                            numbers.windows(2).all(|pair| pair[1] == pair[0] + 1),
+                            "{}",
+                            seen()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The physical screen after the frame is drawn with `tabs`, and the
+    /// pieces to draw it again after a change.
+    fn framed(
+        (cols, rows): (u16, u16),
+        lang: Lang,
+        tabs: &[&str],
+        current: usize,
+    ) -> (Footer, vt100::Parser, vt100::Parser) {
+        let mut footer = Footer::new(cols, rows, lang.text());
+        footer.set_tabs(current, titles(tabs));
+        let logical = crate::terminal::parser::new_parser(footer.content_rows(), cols);
+        let mut physical = crate::terminal::parser::new_parser(rows, cols);
+        let mut output = vec![];
+        footer.reserve(logical.screen(), &mut output).unwrap();
+        physical.process(&output);
+        redraw(&mut footer, &logical, &mut physical);
+        (footer, logical, physical)
+    }
+    fn redraw(footer: &mut Footer, logical: &vt100::Parser, physical: &mut vt100::Parser) {
+        let mut output = vec![];
+        footer.invalidate();
+        footer
+            .draw(
+                logical.screen(),
+                "host",
+                &Notice::ok("ok"),
+                false,
+                &mut output,
+            )
+            .unwrap();
+        physical.process(&output);
+    }
+
+    #[test]
+    fn the_frame_lists_every_tab_between_its_borders_in_every_language() {
+        let names = ["web", "db", "logs", "cache", "queue", "deploy"];
+        for lang in Lang::ALL {
+            // On the last tab, where the first ones used to vanish.
+            let (mut footer, logical, mut physical) = framed((90, 15), lang, &names, 5);
+            let tabs = |physical: &vt100::Parser, cols: u16| -> String {
+                let row = physical.screen().rows(0, cols).nth(1).unwrap();
+                let cells: Vec<char> = row.chars().collect();
+                // The borders sit at both ends, the last column stays free.
+                assert_eq!(cells[0], '│', "{row:?}");
+                assert_eq!(cells.len(), usize::from(cols) - 1, "{row:?}");
+                assert_eq!(cells[cells.len() - 1], '│', "{row:?}");
+                row
+            };
+            let row = tabs(&physical, 90);
+            assert!(
+                row.contains(" 1: web  2: db  3: logs  4: cache  5: queue  [6: deploy] "),
+                "{row:?}"
+            );
+            // The current tab is the one in the current tab's colours.
+            let cell = physical.screen().cell(1, row.find('[').unwrap() as u16);
+            assert_eq!(cell.unwrap().bgcolor(), vt100::Color::Idx(24));
+
+            footer.rename_current("deploy-production".into());
+            redraw(&mut footer, &logical, &mut physical);
+            assert!(tabs(&physical, 90).contains(" 5: queue  [6: deploy-production] "));
+
+            // Narrower: the long name shortens, every tab stays.
+            footer.resize(60, 15);
+            let mut physical = crate::terminal::parser::new_parser(15, 60);
+            redraw(&mut footer, &logical, &mut physical);
+            let row = tabs(&physical, 60);
+            for label in [" 1: web ", " 2: db ", " 5: queue ", " [6: deplo…] "] {
+                assert!(row.contains(label), "{label:?} in {row:?}");
+            }
+
+            // Narrower still: the tabs around the current one, and a count.
+            footer.resize(30, 15);
+            let mut physical = crate::terminal::parser::new_parser(15, 30);
+            redraw(&mut footer, &logical, &mut physical);
+            let row = tabs(&physical, 30);
+            assert_eq!(row, "│‹3 4: ca…  5: qu…  [6: d…] │");
+        }
+    }
+
+    #[test]
+    fn a_frame_too_narrow_for_its_borders_stays_on_its_own_rows() {
+        for lang in Lang::ALL {
+            for (cols, tab_row, bottom) in [(1, "", ""), (2, "│", "╰"), (3, "││", "╰╯")]
+            {
+                let (mut footer, mut logical, mut physical) =
+                    framed((cols, 15), lang, &["web", "db"], 1);
+                feed(&mut footer, &mut logical, &mut physical, b"\x1b[Hx");
+                let rows: Vec<String> = physical.screen().rows(0, cols).collect();
+                assert_eq!(rows[1], tab_row, "{cols}: {rows:?}");
+                assert_eq!(rows[2], bottom, "{cols}: {rows:?}");
+                // Nothing spilled into the shell's first row.
+                assert_eq!(rows[3], "x", "{cols}: {rows:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_that_takes_no_cell_cannot_push_the_frame_into_the_shell() {
+        // A frame of two rows, so the shell starts right under the tabs,
+        // and a name that begins with a mark drawn over what precedes it.
+        for lang in Lang::ALL {
+            for cols in 4..=14 {
+                let (mut footer, mut logical, mut physical) =
+                    framed((cols, 7), lang, &["\u{301}web", "\u{301}"], 0);
+                assert_eq!(footer.header_rows(), 2);
+                feed(&mut footer, &mut logical, &mut physical, b"\x1b[Hx");
+                let rows: Vec<String> = physical.screen().rows(0, cols).collect();
+                let tabs: Vec<char> = rows[1].chars().filter(|c| *c != '\u{301}').collect();
+                assert_eq!(tabs.len(), usize::from(cols) - 1, "{cols}: {rows:?}");
+                assert_eq!((tabs[0], tabs[tabs.len() - 1]), ('│', '│'), "{rows:?}");
+                assert_eq!(rows[2], "x", "{cols}: {rows:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn text_is_measured_and_cut_by_what_a_terminal_draws_in_one_place() {
+        let pieces = |text| clusters(text).collect::<Vec<_>>();
+        assert_eq!(pieces("ab"), ["a", "b"]);
+        assert_eq!(pieces("e\u{301}a"), ["e\u{301}", "a"]);
+        assert_eq!(pieces("\u{301}a"), ["\u{301}", "a"]);
+        assert_eq!(pieces("❤\u{fe0f}❤"), ["❤\u{fe0f}", "❤"]);
+        assert_eq!(pieces("👩\u{200d}💻x"), ["👩\u{200d}💻", "x"]);
+        assert_eq!(pieces(""), [""; 0]);
+        // The selector makes the heart two cells wide; alone it is one.
+        assert_eq!(text_width("❤"), 1);
+        assert_eq!(text_width("❤\u{fe0f}"), 2);
+        assert_eq!(text_width("e\u{301}"), 1);
+        assert_eq!(text_width("服务"), 4);
+        assert_eq!(text_width("a\x1b\tb"), 2);
+        // Two pictures or one, depending on the terminal: room for two.
+        assert_eq!(text_width("👩\u{200d}💻"), 4);
+        assert_eq!(fit("a👩\u{200d}💻b", 4), "a");
+        assert_eq!(fit("a👩\u{200d}💻b", 5), "a👩\u{200d}💻");
+        // Cutting keeps whole pieces: no heart without its selector, no
+        // letter without its accent, and no control character at all.
+        assert_eq!(fit("a❤\u{fe0f}b", 2), "a");
+        assert_eq!(fit("a❤\u{fe0f}b", 3), "a❤\u{fe0f}");
+        assert_eq!(fit("e\u{301}e\u{301}", 1), "e\u{301}");
+        assert_eq!(fit("a\x1b[31mb", 9), "a[31mb");
+    }
+
+    #[test]
+    fn a_name_is_never_passed_off_as_whole_when_part_of_it_is_left_out() {
+        // One letter, and tied to it more than the row can hold.
+        let tied = format!("a{}", "\u{200d}b".repeat(14));
+        let pieces = tab_strip(&[tied], 0, 12);
+        assert_eq!(row(&pieces), " [1] ");
+        // The same with room for it is the name itself.
+        let tied = format!("a{}", "\u{200d}b".repeat(2));
+        let pieces = tab_strip(std::slice::from_ref(&tied), 0, 12);
+        assert_eq!(row(&pieces), format!(" [1: {tied}] "));
+    }
+
+    #[test]
+    fn a_name_drawn_wider_than_its_characters_keeps_the_frame_in_place() {
+        // The terminal gives each of these hearts two cells, and draws
+        // the joined pair as two pictures.
+        let cases: [(&[&str], usize); 3] = [
+            (&["❤\u{fe0f}❤\u{fe0f}❤\u{fe0f}", "web", "db"], 2),
+            (&["👩\u{200d}💻"], 0),
+            (&["web", "👩\u{200d}💻👩\u{200d}💻", "db"], 1),
+        ];
+        for (lang, (names, current)) in Lang::ALL
+            .into_iter()
+            .flat_map(|lang| cases.map(|case| (lang, case)))
+        {
+            for cols in 6..=40 {
+                let (mut footer, mut logical, mut physical) =
+                    framed((cols, 7), lang, names, current);
+                assert_eq!(footer.header_rows(), 2);
+                feed(&mut footer, &mut logical, &mut physical, b"\x1b[Hshell");
+                let screen = physical.screen();
+                let rows: Vec<String> = screen.rows(0, cols).collect();
+                // The right border is where it always is, the last column
+                // is free, and the shell's row is the shell's.
+                assert_eq!(screen.cell(1, 0).unwrap().contents(), "│", "{rows:?}");
+                assert_eq!(
+                    screen.cell(1, cols - 2).unwrap().contents(),
+                    "│",
+                    "{rows:?}"
+                );
+                assert_eq!(screen.cell(1, cols - 1).unwrap().contents(), "", "{rows:?}");
+                assert!("shell".starts_with(rows[2].as_str()), "{cols}: {rows:?}");
+                assert!(!rows[2].is_empty(), "{cols}: {rows:?}");
+            }
+        }
+    }
+
     #[test]
     fn title_frame_active_tab_and_terminal_replies_use_reserved_geometry() {
         let (mut f, mut l, mut p) = setup();
