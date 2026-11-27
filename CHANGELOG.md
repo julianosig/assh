@@ -32,6 +32,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- A mirror whose local port is taken keeps trying the ports above it, up to
+  100 ports counting the original, instead of stopping after port + 1.
 - **Breaking:** saved tabs and mirrors moved from `sessions.json` and
   `tunnels.json` into the sealed `vault` file. They are migrated when the
   first password is chosen and can no longer be read or edited by hand.

@@ -75,7 +75,7 @@ pub static TEXT: Text = Text {
         mirror_port_title: "ESPELHAR PORTA",
         port_example: "ex.: 5432",
         port_on_server: "Porta no servidor:",
-        port_rule: "Local → mesma porta; se ocupada, porta + 1.",
+        port_rule: "Local → mesma porta, ou a próxima livre.",
         port_saved: "Salvo automaticamente para a próxima abertura.",
         open_and_save: "abrir e salvar",
         welcome: "Túneis são mantidos enquanto este processo estiver aberto. Ctrl+B,d retorna; p cola clipboard; g baixa arquivo.",

@@ -21,13 +21,19 @@ pub struct SavedTunnel {
     pub local_port: Option<u16>,
     pub enabled: bool,
 }
+/// How many local ports a mirror may try, its remote port included.
+pub const MIRROR_PORTS: u16 = 100;
+/// The local ports a mirror of `remote` may use, in the order they are tried.
+pub fn mirror_ports(remote: u16) -> std::ops::RangeInclusive<u16> {
+    remote..=remote.saturating_add(MIRROR_PORTS - 1)
+}
 impl SavedTunnel {
     pub fn validate(&self) -> Result<()> {
         if !valid_host(&self.host)
             || self.remote_port == 0
-            || self.local_port.is_some_and(|p| {
-                p != self.remote_port && Some(p) != self.remote_port.checked_add(1)
-            })
+            || self
+                .local_port
+                .is_some_and(|p| !mirror_ports(self.remote_port).contains(&p))
         {
             bail!(i18n::t().msg.mirror_invalid);
         }
@@ -1177,6 +1183,33 @@ mod tests {
         };
         store.save_tunnels(std::slice::from_ref(&tunnel)).unwrap();
         assert_eq!(store.load_tunnels().unwrap(), [tunnel]);
+        let far = SavedTunnel {
+            host: "prod".into(),
+            remote_port: 5173,
+            local_port: Some(5173 + MIRROR_PORTS - 1),
+            enabled: true,
+        };
+        store.save_tunnels(std::slice::from_ref(&far)).unwrap();
+        drop(store);
+        // Read back from the file, where every mirror is validated again.
+        let store = wait_for_lock(dir.path());
+        store.unlock(&test_vault().1).unwrap();
+        assert_eq!(store.load_tunnels().unwrap(), std::slice::from_ref(&far));
+        let beyond = SavedTunnel {
+            local_port: Some(5173 + MIRROR_PORTS),
+            ..far
+        };
+        assert!(beyond.validate().is_err());
+        assert!(
+            SavedTunnel {
+                host: "prod".into(),
+                remote_port: 65535,
+                local_port: Some(65535),
+                enabled: true
+            }
+            .validate()
+            .is_ok()
+        );
         assert!(
             SavedTunnel {
                 host: "prod".into(),

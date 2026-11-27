@@ -1,5 +1,5 @@
 use crate::i18n::Text;
-use crate::state::{SavedTunnel, Store};
+use crate::state::{SavedTunnel, Store, mirror_ports};
 use crate::terminal::async_io::{Task, changed};
 use crate::{
     config::{Config, Tunnel},
@@ -277,25 +277,38 @@ fn probe_bind(port: u16) -> std::io::Result<socket2::Socket> {
     socket.listen(1)?;
     Ok(socket)
 }
-/// Prefer the previously selected port on restore; never go beyond remote+1.
-/// The error lists why each candidate port could not be bound.
+/// Prefer the previously selected port on restore, then the remote port and
+/// the ones above it, within `mirror_ports`. The error names the previous
+/// port's failure and the range scanned with its last failure.
 fn choose_port(remote: u16, previous: Option<u16>) -> Result<u16, String> {
-    let mut ports = vec![];
-    for port in previous
-        .into_iter()
-        .chain(std::iter::once(remote))
-        .chain(remote.checked_add(1))
-    {
-        if !ports.contains(&port) {
-            ports.push(port);
-        }
-    }
+    choose_port_with(remote, previous, |port| probe_bind(port).map(drop))
+}
+fn choose_port_with(
+    remote: u16,
+    previous: Option<u16>,
+    mut probe: impl FnMut(u16) -> std::io::Result<()>,
+) -> Result<u16, String> {
     let mut errors = vec![];
-    for port in ports {
-        match probe_bind(port) {
-            Ok(_) => return Ok(port),
+    if let Some(port) = previous {
+        match probe(port) {
+            Ok(()) => return Ok(port),
             Err(error) => errors.push(format!("{port}: {error}")),
         }
+    }
+    let mut scanned: Option<(u16, u16, std::io::Error)> = None;
+    for port in mirror_ports(remote).filter(|&port| Some(port) != previous) {
+        match probe(port) {
+            Ok(()) => return Ok(port),
+            Err(error) => {
+                let first = scanned.as_ref().map_or(port, |(first, ..)| *first);
+                scanned = Some((first, port, error));
+            }
+        }
+    }
+    match scanned {
+        Some((first, last, error)) if first == last => errors.push(format!("{first}: {error}")),
+        Some((first, last, error)) => errors.push(format!("{first}-{last}: {error}")),
+        None => {}
     }
     Err(errors.join("; "))
 }
@@ -358,19 +371,27 @@ mod tests {
             assert_eq!(diagnostic(blank), None, "{blank:?}");
         }
     }
-    #[test]
-    fn mirrored_port_uses_original_then_next_and_restores_the_choice() {
-        let (port, original, next) = (0..100)
+    /// Reserves `count` consecutive local ports and returns the first.
+    fn reserve(count: u16) -> (u16, Vec<socket2::Socket>) {
+        (0..100)
             .find_map(|_| {
-                let original = probe_bind(0).ok()?;
-                let port = original.local_addr().ok()?.as_socket()?.port();
-                let next = probe_bind(port.checked_add(1)?).ok()?;
-                Some((port, original, next))
+                let first = probe_bind(0).ok()?;
+                let port = first.local_addr().ok()?.as_socket()?.port();
+                let mut held = vec![first];
+                for offset in 1..count {
+                    held.push(probe_bind(port.checked_add(offset)?).ok()?);
+                }
+                Some((port, held))
             })
-            .expect("find two local test ports");
-        assert!(choose_port(port, None).is_err());
-        drop(next);
-        assert_eq!(choose_port(port, None).unwrap(), port + 1);
+            .expect("find consecutive local test ports")
+    }
+    #[test]
+    fn mirrored_port_scans_upward_and_restores_the_choice() {
+        let (port, mut held) = reserve(3);
+        // Two programs already hold the port and the one above it.
+        let third = held.pop().unwrap();
+        drop(third);
+        assert_eq!(choose_port(port, None).unwrap(), port + 2);
         let mut mirror = ManagedTunnel::mirror(SavedTunnel {
             host: "eveo".into(),
             remote_port: port,
@@ -380,12 +401,41 @@ mod tests {
         mirror.choose_local_port().unwrap();
         assert_eq!(
             mirror.spec.forward,
-            format!("127.0.0.1:{}:127.0.0.1:{port}", port + 1)
+            format!("127.0.0.1:{}:127.0.0.1:{port}", port + 2)
         );
-        drop(original);
+        mirror.saved().unwrap().validate().unwrap();
+        held.clear();
         assert_eq!(choose_port(port, None).unwrap(), port);
-        assert_eq!(choose_port(port, Some(port + 1)).unwrap(), port + 1);
+        assert_eq!(choose_port(port, Some(port + 2)).unwrap(), port + 2);
         let restored = ManagedTunnel::mirror(mirror.saved().unwrap());
-        assert_eq!(restored.saved().unwrap().local_port, Some(port + 1));
+        assert_eq!(restored.saved().unwrap().local_port, Some(port + 2));
+    }
+    #[test]
+    fn exhausted_ports_are_summarised_as_a_range() {
+        let taken = |_| Err(std::io::Error::from(std::io::ErrorKind::AddrInUse));
+        let error = choose_port_with(5173, None, taken).unwrap_err();
+        assert!(error.starts_with("5173-5272: "), "{error}");
+        assert!(!error.contains(';'), "{error}");
+        let error = choose_port_with(5173, Some(5200), taken).unwrap_err();
+        assert!(error.starts_with("5200: "), "{error}");
+        assert!(error.contains("; 5173-5272: "), "{error}");
+        let error = choose_port_with(u16::MAX, None, taken).unwrap_err();
+        assert!(error.starts_with("65535: "), "{error}");
+        let mut tried = vec![];
+        let port = choose_port_with(5173, Some(5180), |port| {
+            tried.push(port);
+            if port < 5175 || port == 5180 {
+                taken(port)
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(port, Ok(5175));
+        assert_eq!(tried, [5180, 5173, 5174, 5175]);
+    }
+    #[test]
+    fn the_range_stops_at_the_last_port() {
+        assert_eq!(mirror_ports(u16::MAX), u16::MAX..=u16::MAX);
+        assert_eq!(mirror_ports(5173).count(), 100);
     }
 }

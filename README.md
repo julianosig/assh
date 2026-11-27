@@ -49,7 +49,7 @@ The client uses Tokio for tasks, SSH processes, host preparation, transfers, sig
 
 Normal use does not require creating or editing configuration. In the dashboard, select the host with `↑`/`↓`, press **`t`**, type the port and confirm with **Enter**. Inside SSH, **`Ctrl+B`, release, `t`** opens the same dialog for the host of the current session.
 
-For example, given `5432`, assh tries to open `127.0.0.1:5432` on your computer and forward it to `127.0.0.1:5432` as seen by the selected host. If the local port is unavailable, it tries `5433`. The list shows the route `127.0.0.1:PORT → host:PORT` and the state. If both are unavailable, it shows the error and keeps retrying with progressive backoff; it does not pick a third port.
+For example, given `5432`, assh tries to open `127.0.0.1:5432` on your computer and forward it to `127.0.0.1:5432` as seen by the selected host. If the local port is unavailable, it tries `5433`, then `5434` and so on, up to 100 ports counting the original (never above 65535), and uses the first one that is free. The list shows the route `127.0.0.1:PORT → host:PORT` and the state. If every one of them is taken, it shows the error and keeps retrying with progressive backoff.
 
 The mirror is saved automatically. On reopening, enabled tunnels are started again and the last chosen local port is reused when available, even if the original port has become free. Keys, ssh-agent and the existing SSH config keep being used as usual.
 
