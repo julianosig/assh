@@ -63,9 +63,13 @@ enum Action {
     /// Terminal with direct protocol pass-through, with no emulation in between.
     #[command(visible_alias = "c")]
     Connect {
-        host: String,
-        #[arg(long)]
+        #[arg(required_unless_present = "last")]
+        host: Option<String>,
+        #[arg(long, conflicts_with = "last")]
         name: Option<String>,
+        /// Opens the tab used most recently instead of a host
+        #[arg(long, conflicts_with = "host")]
+        last: bool,
     },
     /// Binary transfer over SSH, without scp/sftp on the server.
     File {
@@ -166,7 +170,10 @@ fn localized(text: &'static Text) -> Command {
         .mut_subcommand("download", |sub| sub.about(c.download))
         .mut_subcommand("agent", |sub| sub.about(c.agent))
         .mut_subcommand("deploy", |sub| sub.about(c.deploy))
-        .mut_subcommand("connect", |sub| sub.about(c.connect))
+        .mut_subcommand("connect", |sub| {
+            sub.about(c.connect)
+                .mut_arg("last", |arg| arg.help(c.connect_last))
+        })
         .mut_subcommand("file", |sub| sub.about(c.file))
         .mut_subcommand("dashboard", |sub| {
             sub.about(c.dashboard)
@@ -569,7 +576,7 @@ async fn workspace(
     }
     let restore =
         config.restore_sessions && !matches!(command, Some(Action::Dashboard { no_restore: true }));
-    let initial = initial_session(command)?;
+    let initial = initial_session(command, &store)?;
     let unlocked = ui::Unlocked {
         store,
         local,
@@ -616,11 +623,20 @@ async fn supervise(
     Ok(())
 }
 
-/// The session `assh connect` opens on startup; unnamed sessions get a unique name.
-fn initial_session(command: Option<Action>) -> Result<Option<state::SavedSession>> {
-    let Some(Action::Connect { host, name }) = command else {
+/// The session `assh connect` opens on startup; unnamed sessions get a unique
+/// name, and `--last` reopens the saved tab used most recently.
+fn initial_session(
+    command: Option<Action>,
+    store: &state::Store,
+) -> Result<Option<state::SavedSession>> {
+    let Some(Action::Connect { host, name, last }) = command else {
         return Ok(None);
     };
+    if last {
+        return Ok(Some(store.last()?.context(i18n::t().msg.no_last_tab)?));
+    }
+    // Clap requires a host unless `--last` is given.
+    let host = host.context(i18n::t().msg.no_last_tab)?;
     let name = name.unwrap_or_else(|| {
         format!(
             "assh-{}",
@@ -870,6 +886,59 @@ mod tests {
             );
         }
         let cli = Cli::try_parse_from(args(&["assh", "c", "devbox"])).unwrap();
-        assert!(matches!(cli.command, Some(Action::Connect { host, .. }) if host == "devbox"));
+        assert!(
+            matches!(cli.command, Some(Action::Connect { host: Some(host), .. }) if host == "devbox")
+        );
+    }
+
+    #[test]
+    fn last_replaces_the_host_and_the_name() {
+        let parse = |list: &[&str]| Cli::try_parse_from(args(list)).map(|cli| cli.command);
+        assert!(matches!(
+            parse(&["assh", "c", "--last"]).unwrap(),
+            Some(Action::Connect {
+                host: None,
+                name: None,
+                last: true
+            })
+        ));
+        assert!(parse(&["assh", "c"]).is_err());
+        assert!(parse(&["assh", "c", "devbox", "--last"]).is_err());
+        assert!(parse(&["assh", "c", "--last", "--name", "work"]).is_err());
+        for lang in Lang::ALL {
+            let help = help(localized(lang.text()), &["c"]);
+            assert!(help.contains(lang.text().cli.connect_last), "{help}");
+        }
+    }
+    #[test]
+    fn last_opens_the_tab_used_most_recently() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = state::Store::open_unlocked(dir.path());
+        let tab = |name: &str| state::SavedSession {
+            host: "devbox".into(),
+            name: name.into(),
+            title: None,
+        };
+        let last = Some(Action::Connect {
+            host: None,
+            name: None,
+            last: true,
+        });
+        let missing = initial_session(
+            Some(Action::Connect {
+                host: None,
+                name: None,
+                last: true,
+            }),
+            &store,
+        );
+        assert!(missing.is_err());
+        store.save(&[tab("assh-a"), tab("assh-b")]).unwrap();
+        store.set_last(&tab("assh-a")).unwrap();
+        let opened = initial_session(last, &store).unwrap().unwrap();
+        assert_eq!(
+            (opened.host.as_str(), opened.name.as_str()),
+            ("devbox", "assh-a")
+        );
     }
 }

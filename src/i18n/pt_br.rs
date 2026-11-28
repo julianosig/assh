@@ -105,6 +105,9 @@ pub static TEXT: Text = Text {
         language_not_saved: |error: &str| {
             format!("O idioma mudou, mas não foi possível salvá-lo: {error}")
         },
+        last_not_saved: |error: &str| {
+            format!("Não foi possível lembrar esta aba como a última: {error}")
+        },
     },
     status: Status {
         waiting: "aguardando",
@@ -171,6 +174,7 @@ pub static TEXT: Text = Text {
         timing_not_positive: "Keep-alive, timeout, limite de reconexão e tempo de bloqueio automático devem ser maiores que zero",
         too_many_includes: "Mais de 256 arquivos Include SSH",
         mirror_invalid: "Espelhamento de porta inválido",
+        no_last_tab: "Nenhuma aba salva foi usada ainda; informe um host",
         name_control_chars: "Nome não pode conter caracteres de controle",
         name_length: "Nome deve ter 1 a 80 caracteres, sem controles",
         saved_session_invalid: "Sessão salva inválida",
@@ -372,6 +376,7 @@ pub static TEXT: Text = Text {
         agent: "Agente remoto por usuário: inicia automaticamente ao anexar uma sessão",
         deploy: "Transfere o binário compatível com o servidor, sem sudo",
         connect: "Terminal com passagem direta de protocolos, sem emulação intermediária",
+        connect_last: "Abre a aba usada por último em vez de um host",
         file: "Transferência binária pelo SSH, sem scp/sftp no servidor",
         dashboard: "Abre o dashboard (também é a ação padrão)",
         no_restore: "Abre o histórico sem reconectar sessões salvas automaticamente",

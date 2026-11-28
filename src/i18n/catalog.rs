@@ -108,6 +108,7 @@ pub struct Ui {
     pub resume_failed_tab: fn(usize, u32, &str) -> String,
     pub language_changed: fn(&str) -> String,
     pub language_not_saved: fn(&str) -> String,
+    pub last_not_saved: fn(&str) -> String,
 }
 
 /// States of tunnels and sessions.
@@ -172,6 +173,7 @@ pub struct Messages {
     pub timing_not_positive: &'static str,
     pub too_many_includes: &'static str,
     pub mirror_invalid: &'static str,
+    pub no_last_tab: &'static str,
     pub name_control_chars: &'static str,
     pub name_length: &'static str,
     pub saved_session_invalid: &'static str,
@@ -348,6 +350,7 @@ pub struct Cli {
     pub agent: &'static str,
     pub deploy: &'static str,
     pub connect: &'static str,
+    pub connect_last: &'static str,
     pub file: &'static str,
     pub dashboard: &'static str,
     pub no_restore: &'static str,

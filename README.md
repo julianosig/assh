@@ -102,7 +102,7 @@ On the server, you can inspect and end a specific session:
 ~/.local/bin/assh agent kill NAME
 ```
 
-The client stores the host, the remote identifier and the custom title of each tab, and the mirrors created from the interface, in the sealed file `~/.local/state/assh/vault` (see [Password and lock](#password-and-lock)). Every change replaces the file atomically and the directory has an instance lock. Terminal content is not written to this history.
+The client stores the host, the remote identifier and the custom title of each tab, which tab was used most recently (for `assh connect --last`), and the mirrors created from the interface, in the sealed file `~/.local/state/assh/vault` (see [Password and lock](#password-and-lock)). Every change replaces the file atomically and the directory has an instance lock. Terminal content is not written to this history.
 
 ## Shortcuts
 
@@ -230,6 +230,7 @@ assh backup status                 # See "Encrypted backup to Cloudflare R2"
 assh dashboard --no-restore        # Enabled tunnels still start
 assh connect devbox --name work    # Opens directly; Ctrl+B,d reaches the dashboard
 assh c devbox                      # `c` is short for `connect`
+assh c --last                      # Reopens the tab used most recently
 assh upload devbox ./image.png     # Prints the remote path created
 assh download devbox /remote/path  # Prints the local path created
 ```

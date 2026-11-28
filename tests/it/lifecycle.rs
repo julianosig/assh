@@ -191,7 +191,22 @@ impl Workspace {
         workspace.enter_password();
         workspace
     }
+    /// Starts with `args` after the configuration options and enters the
+    /// password.
+    fn start_args(dir: &Path, args: &[&str]) -> Self {
+        let mut workspace = Self::spawn_args(dir, args, Some("en"));
+        workspace.enter_password();
+        workspace
+    }
     fn spawn(dir: &Path, connect: bool, lang: Option<&str>) -> Self {
+        let args: &[&str] = if connect {
+            &["connect", "fixture", "--name", "named-session"]
+        } else {
+            &[]
+        };
+        Self::spawn_args(dir, args, lang)
+    }
+    fn spawn_args(dir: &Path, args: &[&str], lang: Option<&str>) -> Self {
         let pair = portable_pty::native_pty_system()
             .openpty(PtySize {
                 rows: 30,
@@ -207,9 +222,7 @@ impl Workspace {
             "--state-dir",
             dir.join("state").to_str().unwrap(),
         ]);
-        if connect {
-            command.args(["connect", "fixture", "--name", "named-session"]);
-        }
+        command.args(args);
         command.env("PATH", format!("{}:/usr/bin:/bin", dir.display()));
         command.env("ASSH_TEST_DIR", dir);
         // The fixture directory is the whole world of the process: nothing
@@ -357,6 +370,40 @@ fn connect_command_keeps_dashboard_and_history_available() {
     }
     assert!(history(dir.path()).contains("named-session"));
     workspace.quit();
+}
+
+#[test]
+fn c_last_reopens_the_tab_used_most_recently_but_not_one_that_failed() {
+    // Every attachment is logged; the tab named `broken` fails to attach.
+    let dir = fixture(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ASSH_TEST_DIR/calls\"\ncase \"$*\" in *broken*) printf 'refused\\n' >&2; exit 7;; esac\nprintf 'READY\\r\\n'\nexec sleep 30\n",
+        false,
+    );
+    let attached = |name: &str| {
+        fs::read_to_string(dir.path().join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains(name) && !line.contains("agent list"))
+            .count()
+    };
+    for name in ["first", "second"] {
+        let mut workspace = Workspace::start_args(dir.path(), &["c", "fixture", "--name", name]);
+        workspace.wait_text("READY");
+        workspace.quit();
+    }
+    // A tab that never attached does not become the last one.
+    let mut workspace = Workspace::start_args(dir.path(), &["c", "fixture", "--name", "broken"]);
+    wait_until(|| attached("broken") > 0);
+    workspace.wait_text("refused");
+    workspace.quit();
+    let before = attached("second");
+    let mut workspace = Workspace::start_args(dir.path(), &["c", "--last"]);
+    workspace.wait_text("READY");
+    workspace.quit();
+    assert!(
+        attached("second") > before,
+        "--last must open the second tab"
+    );
 }
 
 #[test]

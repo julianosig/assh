@@ -812,6 +812,12 @@ pub async fn run(
                 if let Some(index) = app.hosts.iter().position(|host| host == &saved.host) {
                     app.selected_host = index;
                 }
+                // The tab is about to be used: it becomes the one `connect
+                // --last` opens, unless it fails or ends below.
+                let previous_last = app.store.last().ok().flatten();
+                if let Err(error) = app.store.set_last(&saved) {
+                    app.message = (app.text.ui.last_not_saved)(&error.to_string());
+                }
                 let titles = app
                     .sessions
                     .iter()
@@ -881,6 +887,16 @@ pub async fn run(
                 terminal = ratatui::init();
                 events = Some(crate::terminal::async_io::TerminalFd::duplicate(0)?);
                 execute!(io::stdout(), event::EnableBracketedPaste)?;
+                if matches!(
+                    result,
+                    Ok(crate::terminal::direct::Exit::SessionEnded
+                        | crate::terminal::direct::Exit::Failed(..))
+                        | Err(_)
+                ) && let Some(previous) = &previous_last
+                    && let Err(error) = app.store.set_last(previous)
+                {
+                    app.message = (app.text.ui.last_not_saved)(&error.to_string());
+                }
                 match result {
                     Ok(crate::terminal::direct::Exit::SessionEnded) => {
                         app.sessions[i].ended = true;

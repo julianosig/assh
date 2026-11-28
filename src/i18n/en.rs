@@ -105,6 +105,9 @@ pub static TEXT: Text = Text {
         language_not_saved: |error: &str| {
             format!("The language changed, but it could not be saved: {error}")
         },
+        last_not_saved: |error: &str| {
+            format!("Could not remember this tab as the last one: {error}")
+        },
     },
     status: Status {
         waiting: "waiting",
@@ -165,6 +168,7 @@ pub static TEXT: Text = Text {
         timing_not_positive: "Keep-alive, timeout, the reconnection limit and the auto-lock time must be greater than zero",
         too_many_includes: "More than 256 SSH Include files",
         mirror_invalid: "Invalid port mirror",
+        no_last_tab: "No saved tab has been used yet; give a host instead",
         name_control_chars: "The name cannot contain control characters",
         name_length: "The name must have 1 to 80 characters, without control characters",
         saved_session_invalid: "Invalid saved session",
@@ -366,6 +370,7 @@ pub static TEXT: Text = Text {
         agent: "Per-user remote agent: starts automatically when a session attaches",
         deploy: "Transfers the binary compatible with the server, without sudo",
         connect: "Terminal with direct protocol pass-through, with no emulation in between",
+        connect_last: "Opens the tab used most recently instead of a host",
         file: "Binary transfer over SSH, without scp/sftp on the server",
         dashboard: "Opens the dashboard (also the default action)",
         no_restore: "Opens the history without reconnecting saved sessions automatically",

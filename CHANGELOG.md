@@ -27,12 +27,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   key (saved in `settings.json`) or the locale.
 - `assh help <command>...` prints the help of nested commands.
 - `assh c` is a short name for `assh connect`.
+- `assh connect --last` reopens the tab used most recently. A tab that
+  fails to attach or whose shell ends does not take that place.
 - MIT license, contribution guide, security policy and this changelog.
 - `AGENTS.md` with the project conventions and a Codex review step
   (`scripts/review.sh`) before and after each change.
 
 ### Changed
 
+- **Breaking:** the vault remembers the tab used most recently. Once it
+  does, an older assh refuses to open that vault.
 - A mirror whose local port is taken keeps trying the ports above it, up to
   100 ports counting the original, instead of stopping after port + 1.
 - **Breaking:** saved tabs and mirrors moved from `sessions.json` and

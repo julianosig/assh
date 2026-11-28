@@ -114,17 +114,51 @@ struct Open {
     has_backup: bool,
 }
 
+/// Which tab was used most recently, by its host and remote name.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct LastTab {
+    host: String,
+    name: String,
+}
+impl LastTab {
+    fn is(&self, session: &SavedSession) -> bool {
+        self.host == session.host && self.name == session.name
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Image {
     sessions: Vec<SavedSession>,
     tunnels: Vec<SavedTunnel>,
+    /// Absent from vaults written before it existed, and left out when
+    /// empty so those stay as they were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last: Option<LastTab>,
 }
 
 impl Image {
+    /// Forgets the last tab once it is no longer saved, so a tab removed and
+    /// later restored from a backup does not come back as the last one.
+    fn forget_missing_last(&mut self) {
+        if let Some(last) = &self.last
+            && !self.sessions.iter().any(|session| last.is(session))
+        {
+            self.last = None;
+        }
+    }
     fn validate(&self) -> Result<()> {
         for session in &self.sessions {
             session.validate()?;
+        }
+        if let Some(last) = &self.last {
+            SavedSession {
+                host: last.host.clone(),
+                name: last.name.clone(),
+                title: None,
+            }
+            .validate()?;
         }
         let mut keys = std::collections::HashSet::new();
         for tunnel in &self.tunnels {
@@ -177,11 +211,12 @@ impl Store {
         let mut inner = self.inner();
         let vault = inner.vault.as_ref().context(i18n::t().msg.vault_locked)?;
         let key = vault.state_key(local);
-        let image: Image = match vault.open_state(&key)? {
+        let mut image: Image = match vault.open_state(&key)? {
             Some(bytes) => serde_json::from_slice(&bytes).context(i18n::t().msg.history_invalid)?,
             None => Image::default(),
         };
         image.validate()?;
+        image.forget_missing_last();
         // The backup settings are opened too, although nothing here needs
         // them: this is the one moment their key exists, and a section that
         // was cut or altered must stop the start, not quietly end backups.
@@ -209,6 +244,7 @@ impl Store {
                     .context(i18n::t().msg.history_invalid)?,
                 tunnels: read_plaintext(&self.dir.join(PLAIN_TUNNELS))
                     .context(i18n::t().msg.tunnel_history_invalid)?,
+                last: None,
             };
             image.validate()?;
             vault.seal_state(&key, &serde_json::to_vec(&image)?)?;
@@ -246,15 +282,46 @@ impl Store {
     pub fn save(&self, sessions: &[SavedSession]) -> Result<()> {
         self.write(|image| image.sessions = sessions.to_vec())
     }
+    /// The saved tab used most recently, if it is still saved.
+    pub fn last(&self) -> Result<Option<SavedSession>> {
+        self.read(|image| {
+            let last = image.last.as_ref()?;
+            image.sessions.iter().find(|s| last.is(s)).cloned()
+        })
+    }
+    /// Records `session` as the tab used most recently. Writes nothing when
+    /// it already is, or when it is not a saved tab.
+    pub fn set_last(&self, session: &SavedSession) -> Result<()> {
+        let unchanged = self.read(|image| {
+            image.last.as_ref().is_some_and(|last| last.is(session))
+                || !image
+                    .sessions
+                    .iter()
+                    .any(|s| s.host == session.host && s.name == session.name)
+        })?;
+        if unchanged {
+            return Ok(());
+        }
+        self.write(|image| {
+            image.last = Some(LastTab {
+                host: session.host.clone(),
+                name: session.name.clone(),
+            })
+        })
+    }
     /// Replaces the tabs and the tunnels in one write: both change, or
     /// neither does.
     pub fn save_all(&self, sessions: &[SavedSession], tunnels: &[SavedTunnel]) -> Result<()> {
         let image = Image {
             sessions: sessions.to_vec(),
             tunnels: tunnels.to_vec(),
+            last: None,
         };
         image.validate()?;
-        self.write(|current| *current = image)
+        self.write(|current| {
+            current.sessions = image.sessions;
+            current.tunnels = image.tunnels;
+        })
     }
     pub fn load_tunnels(&self) -> Result<Vec<SavedTunnel>> {
         self.read(|image| image.tunnels.clone())
@@ -302,8 +369,10 @@ impl Store {
         let mut image = Image {
             sessions: open.image.sessions.clone(),
             tunnels: open.image.tunnels.clone(),
+            last: open.image.last.clone(),
         };
         change(&mut image);
+        image.forget_missing_last();
         let mut next = vault.clone();
         next.seal_state(&open.key, &serde_json::to_vec(&image)?)?;
         let synced = self.commit(&next)?;
@@ -1220,5 +1289,63 @@ mod tests {
             .validate()
             .is_err()
         );
+    }
+    #[test]
+    fn the_last_tab_survives_a_restart_and_is_forgotten_with_its_tab() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_unlocked(dir.path());
+        assert!(store.last().unwrap().is_none());
+        // A tab that is not saved cannot become the last one.
+        store.set_last(&session("assh-unsaved")).unwrap();
+        assert!(store.last().unwrap().is_none());
+        store.save(&[session("assh-a"), session("assh-b")]).unwrap();
+        store.set_last(&session("assh-b")).unwrap();
+        // Replacing tabs and tunnels together keeps it.
+        store
+            .save_all(&[session("assh-a"), session("assh-b")], &[])
+            .unwrap();
+        drop(store);
+        let store = wait_for_lock(dir.path());
+        store.unlock(&test_vault().1).unwrap();
+        assert_eq!(store.last().unwrap().unwrap().name, "assh-b");
+        // Removing the tab forgets it in the same write, so restoring the
+        // tab later does not bring it back as the last one.
+        store.save(&[session("assh-a")]).unwrap();
+        assert!(store.last().unwrap().is_none());
+        store.save(&[session("assh-a"), session("assh-b")]).unwrap();
+        assert!(store.last().unwrap().is_none());
+    }
+    #[test]
+    fn a_vault_without_a_last_tab_is_written_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_unlocked(dir.path());
+        store.save(&[session("assh-a")]).unwrap();
+        let image = store
+            .read(|image| serde_json::to_string(image).unwrap())
+            .unwrap();
+        assert!(!image.contains("last"), "{image}");
+        // What earlier versions wrote still opens.
+        let old: Image = serde_json::from_str(r#"{"sessions":[],"tunnels":[]}"#).unwrap();
+        assert!(old.last.is_none());
+    }
+    #[test]
+    fn a_hostile_last_tab_stops_the_vault_from_opening() {
+        for (host, name, opens) in [
+            ("prod", "assh-a", true),
+            ("-oProxyCommand=evil", "assh-a", false),
+            ("prod", "a;rm -rf ~", false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut vault, local) = test_vault();
+            let image = serde_json::json!({
+                "sessions": [], "tunnels": [], "last": {"host": host, "name": name}
+            });
+            let key = vault.state_key(&local);
+            vault
+                .seal_state(&key, &serde_json::to_vec(&image).unwrap())
+                .unwrap();
+            let store = Store::open(dir.path()).unwrap();
+            assert_eq!(store.install(vault, &local).is_ok(), opens, "{host} {name}");
+        }
     }
 }
