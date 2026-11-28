@@ -352,7 +352,7 @@ fn connect_command_keeps_dashboard_and_history_available() {
     );
     let mut workspace = Workspace::start_mode(dir.path(), true);
     wait_until(|| dir.path().join("started").exists());
-    workspace.wait_text("Tab 1 of 1");
+    workspace.wait_text("Tab 0 · 1 open");
     workspace.send(b"\x02d");
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut output = vec![];
@@ -407,6 +407,44 @@ fn c_last_reopens_the_tab_used_most_recently_but_not_one_that_failed() {
 }
 
 #[test]
+fn a_tab_number_and_its_enter_in_one_read_switch_tabs_and_reach_no_shell() {
+    // Whatever a shell receives is kept, to show the number never got there.
+    let dir = fixture(
+        "#!/bin/sh\nprintf 'READY\\r\\n'\nexec cat >> \"$ASSH_TEST_DIR/typed\"\n",
+        false,
+    );
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text("Tab 0 · 1 open");
+    workspace.send(b"\x02d");
+    workspace.wait_text("tab saved");
+    workspace.send(b"n");
+    workspace.wait_text("Tab 1 · 2 open");
+    // The prefix, the number and Enter, as one write.
+    workspace.send(b"\x020\r");
+    workspace.wait_text("Tab 0 · 2 open");
+    // A mouse report the terminal sends between the digit and Enter does
+    // not end the number.
+    workspace.send(b"\x021\x1b[<35;10;5M\r");
+    workspace.wait_text("Tab 1 · 2 open");
+    // A paste ends the number and reaches the shell as a paste.
+    workspace.send(b"\x020\x1b[200~pasted\x1b[201~");
+    workspace.send(b"marker\n");
+    wait_until(|| {
+        fs::read_to_string(dir.path().join("typed"))
+            .unwrap_or_default()
+            .contains("marker")
+    });
+    let typed = fs::read_to_string(dir.path().join("typed")).unwrap();
+    let typed = typed.replace("\x1b[200~", "").replace("\x1b[201~", "");
+    assert_eq!(
+        typed.trim_end(),
+        "pastedmarker",
+        "the number or its Enter reached a shell"
+    );
+    workspace.quit();
+}
+
+#[test]
 fn ctrl_d_closes_tab_but_dashboard_detach_keeps_it() {
     let dir = fixture(
         "#!/bin/sh\nprintf '%s\\n' \"$$\" >> \"$ASSH_TEST_DIR/starts\"\nexec /bin/sh -i\n",
@@ -414,7 +452,7 @@ fn ctrl_d_closes_tab_but_dashboard_detach_keeps_it() {
     );
     let mut workspace = Workspace::start_mode(dir.path(), true);
     wait_until(|| lines(&dir.path().join("starts")) == 1);
-    workspace.wait_text("Tab 1 of 1");
+    workspace.wait_text("Tab 0 · 1 open");
     workspace.send(b"\x02d");
     // Wait for the explicit dashboard detach before selecting the saved tab.
     let mut output = Vec::new();
@@ -434,10 +472,10 @@ fn ctrl_d_closes_tab_but_dashboard_detach_keeps_it() {
         1,
         "dashboard detach preserves tab"
     );
-    workspace.send(b"1");
+    workspace.send(b"0\r");
     output.clear();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !String::from_utf8_lossy(&output).contains("Tab 1 of 1") {
+    while !String::from_utf8_lossy(&output).contains("Tab 0 · 1 open") {
         assert!(Instant::now() < deadline);
         output.extend(
             workspace
@@ -570,7 +608,7 @@ fn shortcuts_cancel_a_stalled_upload_without_freezing_terminal() {
         false,
     );
     let mut workspace = Workspace::start_mode(dir.path(), true);
-    workspace.wait_text("Tab 1 of 1");
+    workspace.wait_text("Tab 0 · 1 open");
     let path = dir.path().join("payload.bin");
     fs::write(&path, vec![42; 1024 * 1024]).unwrap();
     workspace.send(format!("\x1b[200~{}\x1b[201~", path.display()).as_bytes());
@@ -598,7 +636,7 @@ fn continuous_remote_output_does_not_starve_shortcuts() {
         false,
     );
     let mut workspace = Workspace::start_mode(dir.path(), true);
-    workspace.wait_text("Tab 1 of 1");
+    workspace.wait_text("Tab 0 · 1 open");
     let started = Instant::now();
     workspace.send(b"\x02q");
     wait_until(|| workspace.child.try_wait().unwrap().is_some());
@@ -628,7 +666,7 @@ fn failed_verification_is_removed_in_background_and_on_selection() {
         let mut workspace = Workspace::start(dir.path());
         if !restore {
             workspace.wait_text("dashboard");
-            workspace.send(b"1");
+            workspace.send(b"0\r");
         }
         wait_until(|| history(dir.path()) == "[]");
         assert!(!dir.path().join("attached").exists());
@@ -670,7 +708,7 @@ fn language_chosen_in_the_dashboard_is_saved_and_restored() {
 fn unprefixed_l_in_a_session_reaches_the_remote_shell() {
     let dir = fixture("#!/bin/sh\nexec /bin/sh -i\n", false);
     let mut workspace = Workspace::start_with(dir.path(), true, None);
-    workspace.wait_text("Tab 1 of 1");
+    workspace.wait_text("Tab 0 · 1 open");
     workspace.send(b"echo l-reached-the-shell\n");
     workspace.wait_text("l-reached-the-shell");
     workspace.quit();
@@ -767,7 +805,7 @@ fn an_idle_terminal_locks_and_nothing_typed_at_the_lock_reaches_the_server() {
     let input = dir.path().join("input");
     let received = || fs::read_to_string(&input).unwrap_or_default();
     let mut workspace = Workspace::start_mode(dir.path(), true);
-    workspace.wait_text("Tab 1 of 1");
+    workspace.wait_text("Tab 0 · 1 open");
     workspace.send(b"before\r");
     wait_until(|| received().contains("before"));
     // The server keeps printing; only the keyboard counts as activity.
@@ -776,7 +814,7 @@ fn an_idle_terminal_locks_and_nothing_typed_at_the_lock_reaches_the_server() {
     workspace.wait_text("Wrong password");
     workspace.send(format!("{PASSWORD}\r").as_bytes());
     // The same tab comes back on the same connection.
-    workspace.wait_text("Tab 1 of 1");
+    workspace.wait_text("Tab 0 · 1 open");
     workspace.send(b"after\r");
     wait_until(|| received().contains("after"));
     assert_eq!(lines(&dir.path().join("starts")), 1, "the lock reconnected");
@@ -801,7 +839,7 @@ fn a_terminal_that_stopped_reading_still_locks_and_forwards_nothing_typed_meanwh
     let input = dir.path().join("input");
     let received = || fs::read_to_string(&input).unwrap_or_default();
     let mut workspace = Workspace::start_mode(dir.path(), true);
-    workspace.wait_text("Tab 1 of 1");
+    workspace.wait_text("Tab 0 · 1 open");
     workspace
         .stalled
         .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -819,7 +857,7 @@ fn a_terminal_that_stopped_reading_still_locks_and_forwards_nothing_typed_meanwh
         .store(false, std::sync::atomic::Ordering::Relaxed);
     workspace.wait_text("LOCKED");
     workspace.send(format!("{PASSWORD}\r").as_bytes());
-    workspace.wait_text("Tab 1 of 1");
+    workspace.wait_text("Tab 0 · 1 open");
     workspace.send(b"after\r");
     wait_until(|| received().contains("after"));
     let received = received();

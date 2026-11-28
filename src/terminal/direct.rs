@@ -148,6 +148,17 @@ async fn run_inner(
     };
     let mut awaiting_output = !restoring;
     let mut prefix = false;
+    // A tab number typed after the prefix, until Enter opens that tab. It
+    // lives in this loop, so a number and its Enter that arrive in one read
+    // are handled like keys typed one by one.
+    let mut tab_number: Option<String> = None;
+    // A sequence the terminal sent while a number is being typed, such as a
+    // reply or a mouse report: skipped whole, and the number stays.
+    // Bounded, so a sequence that never ends cannot swallow the keyboard.
+    let mut skipping: Option<(Sequence, usize)> = None;
+    // When an Esc that may be a key of its own arrived; if nothing follows it
+    // soon, it was the key, and it cancels the number.
+    let mut number_escape: Option<Instant> = None;
     let mut prefix_byte = 0u8;
     let mut paste = PasteRouter::default();
     let mut activity = Activity::default();
@@ -283,10 +294,13 @@ async fn run_inner(
             }
         }
         if !viewport.active() {
+            let typing = tab_number
+                .as_deref()
+                .map(|digits| Notice::ok((t.tab_number)(digits)));
             footer.draw(
                 session.parser.screen(),
                 &saved.host,
-                &status,
+                typing.as_ref().unwrap_or(&status),
                 prefix,
                 &mut output,
             )?;
@@ -305,8 +319,20 @@ async fn run_inner(
             .map(|time| {
                 tokio::time::Instant::from_std(time + std::time::Duration::from_millis(30))
             });
+        let lone_escape = number_escape
+            .filter(|_| matches!(skipping, Some((Sequence::Start, _))))
+            .map(|time| {
+                tokio::time::Instant::from_std(time + std::time::Duration::from_millis(30))
+            });
         let n = tokio::select! {
             n = input.read(&mut bytes) => n?,
+            _ = async { if let Some(deadline) = lone_escape { tokio::time::sleep_until(deadline).await; } else { std::future::pending::<()>().await; } } => {
+                skipping = None;
+                number_escape = None;
+                tab_number = None;
+                footer.invalidate();
+                continue;
+            },
             () = idle.wait() => return Ok(Exit::Locked),
             _ = refresh.tick() => { continue; },
             _ = crate::terminal::async_io::CHANGED.notified() => { continue; },
@@ -323,7 +349,80 @@ async fn run_inner(
         if idle.expired() {
             return Ok(Exit::Locked);
         }
-        for &byte in &bytes[..n] {
+        // A queue rather than the read itself, so that a paste opener the
+        // number skipped can be handed back to the paste handling below.
+        let mut queue: std::collections::VecDeque<u8> = bytes[..n].iter().copied().collect();
+        while let Some(byte) = queue.pop_front() {
+            // Neither a skipped sequence nor the Esc that starts one counts
+            // as typing: the terminal sends them by itself, and they must not
+            // keep an unattended terminal from locking.
+            if let Some((sequence, skipped)) = &mut skipping {
+                *skipped += 1;
+                let step = sequence.next(byte);
+                if *sequence == Sequence::Paste {
+                    // A paste opener that arrived in pieces: the number ends
+                    // and the opener goes back to be handled as a paste.
+                    skipping = None;
+                    number_escape = None;
+                    tab_number = None;
+                    footer.invalidate();
+                    for &byte in b"\x1b[200~".iter().rev() {
+                        queue.push_front(byte);
+                    }
+                    continue;
+                }
+                match step {
+                    Step::More if *skipped <= 4096 => continue,
+                    Step::More | Step::Done => {
+                        skipping = None;
+                        number_escape = None;
+                        continue;
+                    }
+                    Step::NotSequence => {
+                        // The Esc was a key of its own: it cancels the number,
+                        // and this byte goes on as usual.
+                        skipping = None;
+                        number_escape = None;
+                        tab_number = None;
+                        footer.invalidate();
+                    }
+                }
+            }
+            if byte == 27 && tab_number.is_some() {
+                if queue.iter().take(5).eq(b"[200~".iter()) {
+                    // A paste ends the number and is handled as a paste.
+                    tab_number = None;
+                    footer.invalidate();
+                } else {
+                    skipping = Some((Sequence::Start, 0));
+                    number_escape = Some(Instant::now());
+                    continue;
+                }
+            }
+            if let Some(digits) = &mut tab_number {
+                idle.touch();
+                footer.invalidate();
+                match number_key(digits, byte, titles_len) {
+                    NumberKey::Typing => continue,
+                    NumberKey::Cancel => {
+                        tab_number = None;
+                        continue;
+                    }
+                    NumberKey::Open(index) => {
+                        tab_number = None;
+                        if index != tab_index {
+                            return Ok(Exit::Select(index));
+                        }
+                        continue;
+                    }
+                    NumberKey::Missing(typed) => {
+                        tab_number = None;
+                        status = Notice::error((t.no_such_tab)(&typed));
+                        continue;
+                    }
+                    NumberKey::Other => tab_number = None,
+                }
+            }
             if paste.is_idle() && matches!(byte, 0 | 2) && !prefix {
                 idle.touch();
                 prefix = true;
@@ -356,12 +455,7 @@ async fn run_inner(
                     b'q' => return Ok(Exit::Quit),
                     b']' | b'/' => return Ok(Exit::Next),
                     b'[' => return Ok(Exit::Previous),
-                    digit @ b'1'..=b'9' => {
-                        let index = (digit - b'1') as usize;
-                        if index != tab_index && index < titles_len {
-                            return Ok(Exit::Select(index));
-                        }
-                    }
+                    digit @ b'0'..=b'9' => tab_number = Some(char::from(digit).to_string()),
                     b',' => {
                         let Some(title) = prompt(
                             &(t.tab_name_prompt)(&current_title),
@@ -516,6 +610,130 @@ async fn run_inner(
         }
     }
     Ok(Exit::Quit)
+}
+
+/// What one more byte does to an escape sequence being skipped.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    /// Part of the sequence, which goes on.
+    More,
+    /// The last byte of the sequence.
+    Done,
+    /// Not part of it: the Esc before was a key of its own.
+    NotSequence,
+}
+/// Where an escape sequence being skipped is, to find its last byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sequence {
+    /// Just after Esc.
+    Start,
+    /// Just after `Esc [`.
+    CsiStart,
+    /// After `Esc [` and parameters: more until a final byte.
+    Csi,
+    /// After `Esc [ M`, a legacy mouse report: three bytes more.
+    Mouse(u8),
+    /// After `Esc [ 2`, `Esc [ 20` and `Esc [ 200`: on the way to a paste
+    /// opener, `Esc [ 200 ~`.
+    PastePrefix(u8),
+    /// A whole paste opener.
+    Paste,
+    /// After `Esc O`: one byte more.
+    Ss3,
+    /// After `Esc ]`, `Esc P` or `Esc _`: text until BEL or `Esc \`.
+    Text,
+    /// Esc inside text: `\` ends it.
+    TextEscape,
+}
+impl Sequence {
+    /// Takes the next byte.
+    fn next(&mut self, byte: u8) -> Step {
+        let (next, step) = match (*self, byte) {
+            (Self::Start, b'[') => (Self::CsiStart, Step::More),
+            (Self::CsiStart, b'M') => (Self::Mouse(3), Step::More),
+            (Self::CsiStart, b'2') => (Self::PastePrefix(1), Step::More),
+            (Self::CsiStart, 0x40..=0x7e) => (Self::Csi, Step::Done),
+            (Self::CsiStart, _) => (Self::Csi, Step::More),
+            (Self::PastePrefix(1 | 2), b'0') => match *self {
+                Self::PastePrefix(seen) => (Self::PastePrefix(seen + 1), Step::More),
+                _ => (Self::Csi, Step::More),
+            },
+            (Self::PastePrefix(3), b'~') => (Self::Paste, Step::Done),
+            (Self::PastePrefix(_), 0x40..=0x7e) => (Self::Csi, Step::Done),
+            (Self::PastePrefix(_), _) => (Self::Csi, Step::More),
+            (Self::Paste, _) => (Self::Paste, Step::Done),
+            (Self::Mouse(1), _) => (Self::Mouse(0), Step::Done),
+            (Self::Mouse(left), _) => (Self::Mouse(left.saturating_sub(1)), Step::More),
+            (Self::Start, b'O') => (Self::Ss3, Step::More),
+            (Self::Start, b']' | b'P' | b'_') => (Self::Text, Step::More),
+            (Self::Start, _) => (Self::Start, Step::NotSequence),
+            (Self::Csi, 0x40..=0x7e) => (Self::Csi, Step::Done),
+            (Self::Csi, _) => (Self::Csi, Step::More),
+            (Self::Ss3, _) => (Self::Ss3, Step::Done),
+            (Self::Text, 7) => (Self::Text, Step::Done),
+            (Self::Text, 27) => (Self::TextEscape, Step::More),
+            (Self::Text, _) => (Self::Text, Step::More),
+            (Self::TextEscape, b'\\') => (Self::Text, Step::Done),
+            (Self::TextEscape, _) => (Self::Text, Step::More),
+        };
+        *self = next;
+        step
+    }
+}
+
+/// What a byte does to a tab number being typed after the prefix.
+#[derive(Debug, PartialEq, Eq)]
+enum NumberKey {
+    /// A digit or a correction: keep typing.
+    Typing,
+    /// Esc: forget the number.
+    Cancel,
+    /// Enter on the number of an existing tab.
+    Open(usize),
+    /// Enter on a number with no tab; carries what was typed.
+    Missing(String),
+    /// Any other key forgets the number and acts as usual.
+    Other,
+}
+/// Tab numbers have at most two digits.
+const TAB_NUMBER_DIGITS: usize = 2;
+/// Digits kept while typing: more than a number has, so that a number typed
+/// too long is refused whole instead of being cut to a shorter one.
+const TAB_NUMBER_TYPED: usize = 8;
+/// Marks a number typed past that: nothing typed after it, Backspace
+/// included, can make it a number again, and Enter refuses it.
+pub(crate) const TOO_LONG: char = '…';
+fn number_key(digits: &mut String, byte: u8, tabs: usize) -> NumberKey {
+    match byte {
+        b'0'..=b'9' => {
+            if !digits.ends_with(TOO_LONG) {
+                digits.push(char::from(byte));
+                if digits.len() > TAB_NUMBER_TYPED {
+                    digits.pop();
+                    digits.push(TOO_LONG);
+                }
+            }
+            NumberKey::Typing
+        }
+        // A number already too long stays so until Enter or Esc.
+        127 | 8 if digits.ends_with(TOO_LONG) => NumberKey::Typing,
+        127 | 8 => {
+            digits.pop();
+            if digits.is_empty() {
+                NumberKey::Cancel
+            } else {
+                NumberKey::Typing
+            }
+        }
+        b'\r' | b'\n' => match digits.parse::<usize>() {
+            Ok(index) if digits.len() <= TAB_NUMBER_DIGITS && index < tabs => {
+                NumberKey::Open(index)
+            }
+            _ => NumberKey::Missing(std::mem::take(digits)),
+        },
+        27 | 3 => NumberKey::Cancel,
+        _ => NumberKey::Other,
+    }
 }
 
 async fn prompt(
@@ -676,6 +894,86 @@ impl PasteRouter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sequences_end_where_the_terminal_ends_them() {
+        let length = |bytes: &[u8]| {
+            let mut sequence = Sequence::Start;
+            bytes
+                .iter()
+                .position(|&byte| sequence.next(byte) != Step::More)
+                .map(|at| at + 1)
+        };
+        // After the Esc: an arrow, a mouse report, focus, a colour reply.
+        assert_eq!(length(b"[A1"), Some(2));
+        assert_eq!(length(b"[<0;10;5M1"), Some(9));
+        assert_eq!(length(b"OP1"), Some(2));
+        assert_eq!(length(b"]11;rgb:0/0/0\x071"), Some(14));
+        assert_eq!(length(b"]11;rgb:0/0/0\x1b\\1"), Some(15));
+        assert_eq!(Sequence::Start.next(b'x'), Step::NotSequence);
+        assert_eq!(length(b"[12;"), None);
+        // A legacy mouse report ends three bytes after its `M`, whatever
+        // they are.
+        assert_eq!(length(b"[M #!1"), Some(5));
+        assert_eq!(length(b"[MM[A1"), Some(5));
+        // A paste opener is told apart from other sequences that start alike.
+        let mut sequence = Sequence::Start;
+        for &byte in b"[200~" {
+            sequence.next(byte);
+        }
+        assert_eq!(sequence, Sequence::Paste);
+        for other in [&b"[201~"[..], b"[20~", b"[2004h"] {
+            let mut sequence = Sequence::Start;
+            for &byte in other {
+                sequence.next(byte);
+            }
+            assert_ne!(sequence, Sequence::Paste, "{other:?}");
+        }
+    }
+    #[test]
+    fn a_tab_number_is_typed_corrected_and_opened_with_enter() {
+        let feed = |keys: &[u8], tabs: usize| -> Vec<NumberKey> {
+            let mut digits = String::new();
+            keys.iter()
+                .map(|&key| number_key(&mut digits, key, tabs))
+                .collect()
+        };
+        use NumberKey::*;
+        assert_eq!(feed(b"12\r", 13), [Typing, Typing, Open(12)]);
+        assert_eq!(feed(b"0\r", 1), [Typing, Open(0)]);
+        assert_eq!(feed(b"99\x7f\r", 10), [Typing, Typing, Typing, Open(9)]);
+        // A number with no tab, and one too long to be any: never cut short.
+        assert_eq!(feed(b"13\r", 13), [Typing, Typing, Missing("13".into())]);
+        assert_eq!(
+            feed(b"1000\r", 200),
+            [Typing, Typing, Typing, Typing, Missing("1000".into())]
+        );
+        // Past eight digits the number is too long for good: Backspace does
+        // not make it shorter, and its Enter is used up, not passed on.
+        let mut keys = b"123456789".to_vec();
+        keys.extend([0x7f; 7]);
+        keys.push(b'\r');
+        let steps = feed(&keys, 200);
+        assert!(steps[..16].iter().all(|step| *step == Typing), "{steps:?}");
+        assert_eq!(steps[16], Missing("12345678…".into()));
+        // Correcting a number typed too long does not make a shorter one.
+        assert_eq!(
+            feed(b"1234\x7f\r", 200),
+            [
+                Typing,
+                Typing,
+                Typing,
+                Typing,
+                Typing,
+                Missing("123".into())
+            ]
+        );
+        // Esc, Ctrl+C or erasing every digit forgets it.
+        assert_eq!(feed(b"1\x1b", 5), [Typing, Cancel]);
+        assert_eq!(feed(b"1\x03", 5), [Typing, Cancel]);
+        assert_eq!(feed(b"1\x7f", 5), [Typing, Cancel]);
+        // Anything else leaves it and goes on as a key.
+        assert_eq!(feed(b"1x", 5), [Typing, Other]);
+    }
     #[test]
     fn split_paste_and_terminal_replies_preserve_bytes() {
         let mut router = PasteRouter::default();

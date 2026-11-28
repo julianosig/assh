@@ -56,7 +56,23 @@ struct App {
     /// Where a backup reads from, and the one that may be running.
     paths: Paths,
     backup: Background,
+    /// A tab number being typed, until Enter opens that tab.
+    tab_number: Option<TabNumber>,
 }
+/// The digits typed so far, and the tabs they were typed against: a tab that
+/// ends meanwhile renumbers the rest, and the number would open another one.
+struct TabNumber {
+    digits: String,
+    tabs: Vec<(String, String)>,
+    /// The tabs changed after the first digit: Enter opens nothing.
+    stale: bool,
+}
+/// Tab numbers have at most two digits.
+const TAB_NUMBER_DIGITS: usize = 2;
+/// Digits kept while typing: more than a number has, so that a number typed
+/// too long is refused whole instead of being cut to a shorter one.
+const TAB_NUMBER_TYPED: usize = 8;
+use crate::terminal::direct::TOO_LONG;
 struct PortPrompt {
     host: String,
     input: String,
@@ -285,16 +301,98 @@ impl App {
                 self.cycle(1)
             }
             KeyCode::Char('[') | KeyCode::Left | KeyCode::BackTab => self.cycle(-1),
-            KeyCode::Char(c @ '1'..='9') => {
-                let i = (c as u8 - b'1') as usize;
-                if i < self.sessions.len() {
-                    self.active = Some(i);
-                    self.direct_requested = true;
-                }
-            }
+            KeyCode::Char(c) if c.is_ascii_digit() => self.begin_tab_number(c),
             _ => {}
         }
         Ok(true)
+    }
+    fn tab_ids(&self) -> Vec<(String, String)> {
+        self.sessions
+            .iter()
+            .map(|s| (s.saved.host.clone(), s.saved.name.clone()))
+            .collect()
+    }
+    fn begin_tab_number(&mut self, digit: char) {
+        self.tab_number = Some(TabNumber {
+            digits: digit.to_string(),
+            tabs: self.tab_ids(),
+            stale: false,
+        });
+        self.message = (self.text.ui.tab_number)(&digit.to_string());
+    }
+    /// Handles a key while a tab number is being typed. Returns whether the
+    /// key was used; any other key cancels the number and acts as usual.
+    fn tab_number_key(&mut self, code: KeyCode) -> bool {
+        let Some(number) = &mut self.tab_number else {
+            return false;
+        };
+        match code {
+            KeyCode::Char(c) if c.is_ascii_digit() => {
+                if !number.digits.ends_with(TOO_LONG) {
+                    number.digits.push(c);
+                    if number.digits.len() > TAB_NUMBER_TYPED {
+                        number.digits.pop();
+                        number.digits.push(TOO_LONG);
+                    }
+                }
+                if !number.stale {
+                    self.message = (self.text.ui.tab_number)(&number.digits);
+                }
+            }
+            // A number already too long stays so until Enter or Esc.
+            KeyCode::Backspace if number.digits.ends_with(TOO_LONG) => {}
+            KeyCode::Backspace => {
+                number.digits.pop();
+                if number.digits.is_empty() {
+                    self.tab_number = None;
+                    self.message.clear();
+                } else if !number.stale {
+                    self.message = (self.text.ui.tab_number)(&number.digits);
+                }
+            }
+            KeyCode::Enter => {
+                let Some(number) = self.tab_number.take() else {
+                    return false;
+                };
+                let index = number
+                    .digits
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|_| number.digits.len() <= TAB_NUMBER_DIGITS);
+                if number.stale || number.tabs != self.tab_ids() {
+                    self.message = self.text.ui.tabs_changed.into();
+                } else if let Some(i) = index.filter(|&i| i < self.sessions.len()) {
+                    self.message.clear();
+                    self.active = Some(i);
+                    self.direct_requested = true;
+                } else {
+                    self.message = (self.text.ui.no_such_tab)(&number.digits);
+                }
+            }
+            KeyCode::Esc => {
+                self.tab_number = None;
+                self.message.clear();
+            }
+            _ => {
+                self.tab_number = None;
+                self.message.clear();
+                return false;
+            }
+        }
+        true
+    }
+    /// Marks a number typed against tabs that have changed since. It stays
+    /// pending, so the Enter meant for it is used up instead of opening a
+    /// new tab, but it opens nothing.
+    fn drop_stale_tab_number(&mut self) {
+        let ids = self.tab_ids();
+        if let Some(number) = &mut self.tab_number
+            && !number.stale
+            && number.tabs != ids
+        {
+            number.stale = true;
+            self.message = self.text.ui.tabs_changed.into();
+        }
     }
     fn cycle(&mut self, delta: isize) {
         if !self.sessions.is_empty() {
@@ -338,6 +436,9 @@ impl App {
                 }
                 _ => {}
             }
+            return Ok(true);
+        }
+        if self.tab_number_key(key.code) {
             return Ok(true);
         }
         if self.prefix {
@@ -432,9 +533,7 @@ impl App {
                     self.selected_host = self.selected_host.min(self.hosts.len().saturating_sub(1));
                     self.message = self.text.ui.aliases_reloaded.into();
                 }
-                KeyCode::Char(c @ '1'..='9') => {
-                    self.control(KeyCode::Char(c))?;
-                }
+                KeyCode::Char(c) if c.is_ascii_digit() => self.begin_tab_number(c),
                 _ => {}
             }
         }
@@ -452,6 +551,7 @@ impl App {
         self.lock = Some(lock::Lock::default());
         self.prefix = false;
         self.port_prompt = None;
+        self.tab_number = None;
     }
     /// Applies the idle deadline. Returns whether the interface was locked
     /// just now, in which case whatever input is at hand must be dropped.
@@ -735,6 +835,7 @@ pub async fn run(
         idle: Idle::new(Duration::from_secs(auto_lock_seconds)),
         paths,
         backup: Background::default(),
+        tab_number: None,
     };
     app.save()?;
     app.back_up(local);
@@ -776,6 +877,7 @@ pub async fn run(
         {
             app.message = notice;
         }
+        app.drop_stale_tab_number();
         // A locked interface attaches to nothing; the request waits.
         let direct_ready = if app.direct_requested && app.lock.is_none() {
             if let Some(i) = app.active {
@@ -913,7 +1015,7 @@ pub async fn run(
                         });
                         app.active = None;
                         app.message =
-                            (app.text.ui.resume_failed_tab)(i + 1, code, diagnostic.trim());
+                            (app.text.ui.resume_failed_tab)(i, code, diagnostic.trim());
                     }
                     Ok(crate::terminal::direct::Exit::Locked) => {
                         // The tab stays selected and is attached again once
@@ -1114,9 +1216,131 @@ mod tests {
             idle: Idle::new(Duration::from_secs(300)),
             paths: test_paths(dir),
             backup: Background::default(),
+            tab_number: None,
         };
         app.engage_lock();
         app
+    }
+
+    /// The dashboard of `locked_app`, unlocked, with `count` tabs and none
+    /// of them open.
+    fn dashboard_with_tabs(dir: &Path, count: usize) -> App {
+        let mut app = locked_app(dir);
+        app.lock = None;
+        app.active = None;
+        app.sessions = (0..count)
+            .map(|i| {
+                Session::new(SavedSession {
+                    host: "dev".into(),
+                    name: format!("assh-{i}"),
+                    title: None,
+                })
+            })
+            .collect();
+        app
+    }
+    fn type_keys(app: &mut App, keys: &[KeyCode]) {
+        for &code in keys {
+            app.event(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn a_tab_number_opens_on_enter_and_only_then() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 13);
+        type_keys(&mut app, &[KeyCode::Char('1'), KeyCode::Char('2')]);
+        assert_eq!(app.active, None, "a digit alone opens nothing");
+        assert_eq!(app.message, (app.text.ui.tab_number)("12"));
+        type_keys(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.active, Some(12));
+        assert!(app.direct_requested);
+        assert_eq!(app.sessions.len(), 13, "Enter did not open a new tab");
+        // Tab 0 is the first one.
+        app.active = None;
+        type_keys(&mut app, &[KeyCode::Char('0'), KeyCode::Enter]);
+        assert_eq!(app.active, Some(0));
+        // Backspace corrects the number.
+        app.active = None;
+        type_keys(
+            &mut app,
+            &[
+                KeyCode::Char('9'),
+                KeyCode::Char('9'),
+                KeyCode::Backspace,
+                KeyCode::Enter,
+            ],
+        );
+        assert_eq!(app.active, Some(9));
+    }
+
+    #[test]
+    fn a_tab_number_that_does_not_fit_opens_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 13);
+        // Too long: refused as a whole, not cut to tab 10.
+        let typed = [
+            KeyCode::Char('1'),
+            KeyCode::Char('0'),
+            KeyCode::Char('0'),
+            KeyCode::Enter,
+        ];
+        type_keys(&mut app, &typed);
+        assert_eq!(app.active, None);
+        assert_eq!(app.message, (app.text.ui.no_such_tab)("100"));
+        type_keys(
+            &mut app,
+            &[KeyCode::Char('1'), KeyCode::Char('3'), KeyCode::Enter],
+        );
+        assert_eq!(app.active, None);
+        assert_eq!(app.message, (app.text.ui.no_such_tab)("13"));
+        // Past eight digits the number is too long for good: Backspace does
+        // not make it shorter, and its Enter opens no new tab either.
+        let mut keys: Vec<KeyCode> = "123456789".chars().map(KeyCode::Char).collect();
+        keys.extend([KeyCode::Backspace; 7]);
+        keys.push(KeyCode::Enter);
+        type_keys(&mut app, &keys);
+        assert_eq!(app.active, None);
+        assert_eq!(app.sessions.len(), 13);
+        assert_eq!(app.message, (app.text.ui.no_such_tab)("12345678…"));
+        // Esc forgets the number; the Enter after it acts as usual.
+        type_keys(&mut app, &[KeyCode::Char('1'), KeyCode::Esc]);
+        assert!(app.tab_number.is_none());
+        // Another key forgets it and does its own work.
+        type_keys(&mut app, &[KeyCode::Char('1'), KeyCode::Down]);
+        assert!(app.tab_number.is_none());
+        assert_eq!(app.selected_host, 1);
+    }
+
+    #[test]
+    fn a_tab_number_is_abandoned_when_the_tabs_change_or_the_lock_engages() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 3);
+        type_keys(&mut app, &[KeyCode::Char('2')]);
+        // Tab 0 ends meanwhile: tab 2 would now be what was tab 3.
+        app.sessions.remove(0);
+        app.drop_stale_tab_number();
+        assert_eq!(app.message, app.text.ui.tabs_changed);
+        // The Enter meant for the number is used up: no tab opens, and no
+        // new one is created either.
+        type_keys(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.active, None);
+        assert_eq!(app.sessions.len(), 2);
+        assert!(app.tab_number.is_none());
+        // Typed against the old tabs, checked again on Enter.
+        drop(app);
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 3);
+        type_keys(&mut app, &[KeyCode::Char('1')]);
+        app.sessions.swap(0, 1);
+        type_keys(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.active, None);
+        assert_eq!(app.message, app.text.ui.tabs_changed);
+        // The lock throws away a half typed number.
+        type_keys(&mut app, &[KeyCode::Char('1')]);
+        app.engage_lock();
+        assert!(app.tab_number.is_none());
     }
 
     #[test]
@@ -1269,6 +1493,7 @@ mod tests {
             idle: Idle::new(Duration::from_secs(300)),
             paths: test_paths(dir.path()),
             backup: Background::default(),
+            tab_number: None,
         };
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         let l = key(KeyCode::Char('l'));
@@ -1327,6 +1552,7 @@ mod tests {
             idle: Idle::new(Duration::from_secs(300)),
             paths: test_paths(dir.path()),
             backup: Background::default(),
+            tab_number: None,
         };
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         app.key(key(KeyCode::Char('t'))).unwrap();

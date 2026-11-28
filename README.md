@@ -61,7 +61,7 @@ In the dashboard, `←`/`→` select a tunnel, **Space** enables or pauses it an
 
 Selecting a server and pressing `Enter` creates a session and opens the **direct terminal**, with an always-on help footer. The original output reaches the local terminal without being redrawn cell by cell: colors, mouse, hyperlinks, OSC 52 and image protocols pass through SSH. The dashboard uses Ratatui; the active terminal uses pass-through.
 
-A fixed frame at the top shows the tab name, its position (for example, “Tab 2 of 3”) and the list of tabs, highlighting the current one. The list works like a browser's tab strip: every tab is shown, in order, while there is room; then long names are shortened with `…`; and only when there are too many even so does it show the tabs around the current one, with `‹3` and `5›` counting the ones hidden on each side. The footer has three rows: the connection state with the prefix reminder, the keys that act on tabs, and the keys that act on the session. Labels get shorter on narrow terminals before any key is dropped, and a terminal too short for three rows shows one row of essentials. Top and footer are reserved outside the usable shell area. The remote PTY area follows that reservation and window resizes. Pressing the prefix shows `PREFIX ACTIVE`. The footer is also redrawn after clears and screen switches; it is never inserted inside fragmented graphics or clipboard sequences.
+A fixed frame at the top shows the tab name, its number and how many tabs are open (for example, “Tab 1 · 3 open”) and the list of tabs, highlighting the current one. Tabs are numbered from 0, the number shown next to each name. The list works like a browser's tab strip: every tab is shown, in order, while there is room; then long names are shortened with `…`; and only when there are too many even so does it show the tabs around the current one, with `‹3` and `5›` counting the ones hidden on each side. The footer has three rows: the connection state with the prefix reminder, the keys that act on tabs, and the keys that act on the session. Labels get shorter on narrow terminals before any key is dropped, and a terminal too short for three rows shows one row of essentials. Top and footer are reserved outside the usable shell area. The remote PTY area follows that reservation and window resizes. Pressing the prefix shows `PREFIX ACTIVE`. The footer is also redrawn after clears and screen switches; it is never inserted inside fragmented graphics or clipboard sequences.
 
 Returning to the dashboard and switching tabs keeps the SSH transports open. Inactive tabs keep following their output in the background. On resume, the client draws a single textual image of the current viewport and continues with live output; selecting the already active tab does not reconnect. This textual restoration does not rebuild old images: graphical programs may need to redraw their content. Live image and clipboard protocols keep being forwarded directly. Reconnecting the transport or reopening the client still uses the agent restoration described below.
 
@@ -115,7 +115,7 @@ In the direct terminal, press **`Ctrl+B`**, release, and press one of the keys b
 | `[` | Previous tab |
 | `]` or `/` | Next tab |
 | `,` | Rename the current tab; Enter saves, Esc cancels |
-| `1`–`9` | Open an existing tab |
+| `0`–`99`, Enter | Open the tab with that number; Backspace corrects, Esc cancels |
 | `m` | Toggle local selection to copy text; `Esc` returns to live output |
 | `p` | Paste the native Mac clipboard: files, image or text |
 | `g` | Download a remote path and copy it to the Mac clipboard |
@@ -132,7 +132,7 @@ In the dashboard:
 | --- | --- |
 | `↑` / `↓`, `j` / `k` | Select a server |
 | `Enter`, `n` | New session on the selected server |
-| `Tab`, `1`–`9` | Open an existing session |
+| `Tab`; `0`–`99`, Enter | Open an existing session; a number opens only on Enter |
 | `t` | Mirror a port of the selected host |
 | `←` / `→` | Select the previous / next tunnel |
 | `Space` | Enable or pause the mirror; the state is saved automatically |

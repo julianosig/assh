@@ -109,6 +109,9 @@ pub struct Ui {
     pub language_changed: fn(&str) -> String,
     pub language_not_saved: fn(&str) -> String,
     pub last_not_saved: fn(&str) -> String,
+    pub tab_number: fn(&str) -> String,
+    pub no_such_tab: fn(&str) -> String,
+    pub tabs_changed: &'static str,
 }
 
 /// States of tunnels and sessions.
@@ -157,6 +160,8 @@ pub struct Term {
     pub rename_error: fn(&str) -> String,
     pub unknown_shortcut: &'static str,
     pub tab_name_prompt: fn(&str) -> String,
+    pub tab_number: fn(&str) -> String,
+    pub no_such_tab: fn(&str) -> String,
     pub download_prompt: &'static str,
     pub selection: &'static str,
     pub history: fn(usize) -> String,

@@ -124,7 +124,7 @@ fn header(app: &App, frame: &mut Frame, area: Rect) {
     )];
     for (i, session) in app.sessions.iter().enumerate() {
         tabs.push(span("  │ ", BORDER));
-        let title = format!("{} {}", i + 1, fit(session.saved.display_title(), 20));
+        let title = format!("{} {}", i, fit(session.saved.display_title(), 20));
         tabs.push(if app.active == Some(i) {
             Span::styled(
                 title,
@@ -397,7 +397,7 @@ fn sessions(app: &App, frame: &mut Frame, area: Rect) {
             };
             let width = inner.width.saturating_sub(badge.width() as u16 + 9) as usize;
             let mut lines = vec![Line::from(vec![
-                bold(format!(" {} ", i + 1), PURPLE),
+                bold(format!(" {} ", i), PURPLE),
                 bold(fit(s.saved.display_title(), width), TEXT),
                 span(format!("  [{badge}]"), color),
             ])];
@@ -476,7 +476,7 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
                 },
                 Row {
                     title: "",
-                    hints: vec![("[ ]", k.switch_tab), ("1–9", k.open_tab), ("q", k.quit)],
+                    hints: vec![("[ ]", k.switch_tab), ("0–99↵", k.open_tab), ("q", k.quit)],
                 },
             ]],
             vec![AMBER, AMBER],
@@ -532,7 +532,7 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
                 },
                 Row {
                     title: sessions,
-                    hints: vec![("1–9", k.open), ("Tab", k.next), ("r", k.reconnect_short)],
+                    hints: vec![("0–99↵", k.open), ("Tab", k.next), ("r", k.reconnect_short)],
                 },
             ]
         };
@@ -554,7 +554,7 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
                     },
                     Row {
                         title: t.sessions_title,
-                        hints: vec![("1–9", k.open), ("Tab", k.next), ("r", k.reconnect)],
+                        hints: vec![("0–99↵", k.open), ("Tab", k.next), ("r", k.reconnect)],
                     },
                 ],
                 short(t.hosts_title, t.tunnels_title, t.sessions_title),
@@ -767,6 +767,7 @@ mod tests {
             idle: crate::terminal::idle::Idle::new(std::time::Duration::from_secs(300)),
             paths: crate::ui::test_paths(dir.path()),
             backup: crate::backup::Background::default(),
+            tab_number: None,
             port_prompt: None,
         };
         // Full layout: every key, grouped, above the notice.
@@ -780,7 +781,7 @@ mod tests {
                 " h ",
                 "←→",
                 " x ",
-                "1–9",
+                "0–99↵",
                 "Tab",
                 " r ",
                 " b backup",
@@ -851,6 +852,7 @@ mod tests {
             idle: crate::terminal::idle::Idle::new(std::time::Duration::from_secs(300)),
             paths: crate::ui::test_paths(dir.path()),
             backup: crate::backup::Background::default(),
+            tab_number: None,
             port_prompt: Some(PortPrompt {
                 host: "dev".into(),
                 input: String::new(),
@@ -902,6 +904,7 @@ mod tests {
             idle: crate::terminal::idle::Idle::new(std::time::Duration::from_secs(300)),
             paths: crate::ui::test_paths(dir.path()),
             backup: crate::backup::Background::default(),
+            tab_number: None,
             port_prompt: None,
         };
         for lang in Lang::ALL {
@@ -981,6 +984,7 @@ mod tests {
             idle: crate::terminal::idle::Idle::new(std::time::Duration::from_secs(300)),
             paths: crate::ui::test_paths(dir.path()),
             backup: crate::backup::Background::default(),
+            tab_number: None,
             port_prompt: None,
         };
         let english = screen(&mut app, 120, 40).join("\n");
@@ -988,7 +992,7 @@ mod tests {
             "paused",
             "reconnecting in 4s",
             "ssh exited: exit status: 255",
-            "tab saved · 1–9 to resume",
+            "tab saved · number + Enter to resume",
             "Mirror saved.",
             "language: en",
         ] {
@@ -1000,7 +1004,7 @@ mod tests {
             "pausado",
             "reconecta em 4s",
             "ssh terminou: exit status: 255",
-            "aba salva · 1–9 para retomar",
+            "aba salva · número + Enter para retomar",
             "Idioma: Português (Brasil)",
             "idioma: pt-BR",
             "SESSÕES",
@@ -1054,6 +1058,7 @@ mod tests {
             idle: crate::terminal::idle::Idle::new(std::time::Duration::from_secs(300)),
             paths: crate::ui::test_paths(dir.path()),
             backup: crate::backup::Background::default(),
+            tab_number: None,
             port_prompt: None,
         };
         for (port, enabled, state) in [
@@ -1196,6 +1201,7 @@ mod tests {
             idle: crate::terminal::idle::Idle::new(std::time::Duration::from_secs(300)),
             paths: crate::ui::test_paths(dir.path()),
             backup: crate::backup::Background::default(),
+            tab_number: None,
             port_prompt: None,
         };
         for (name, failed) in [
@@ -1329,7 +1335,7 @@ mod tests {
             .draw(|f| render_terminal(f, f.area(), physical.screen()))
             .unwrap();
         let text = physical.screen().contents();
-        assert!(text.contains("Tab 2 of 3"));
+        assert!(text.contains("Tab 1 · 3 open"));
         assert!(text.contains("Logs de aplicação"));
         assert!(text.contains("Validação do workspace SSH"));
         assert!(text.contains("Ctrl+B"));

@@ -108,6 +108,9 @@ pub static TEXT: Text = Text {
         last_not_saved: |error: &str| {
             format!("Could not remember this tab as the last one: {error}")
         },
+        tab_number: |digits: &str| format!("Tab {digits}▏ · Enter opens · Esc cancels"),
+        no_such_tab: |digits: &str| format!("There is no tab {digits}"),
+        tabs_changed: "The tabs changed while you typed; type the number again",
     },
     status: Status {
         waiting: "waiting",
@@ -124,7 +127,7 @@ pub static TEXT: Text = Text {
         ended_on_server: "ended on the server",
         running: "SSH running",
         session_retry_in: |seconds| format!("reconnecting in {seconds}s · Ctrl+B, r to try now"),
-        saved: "tab saved · 1–9 to resume",
+        saved: "tab saved · number + Enter to resume",
         saved_connected: "tab saved · SSH connection kept",
         restore_paused: "restore paused · r to connect",
         check_failed: |error: &str| format!("Check failed: {error}"),
@@ -134,7 +137,7 @@ pub static TEXT: Text = Text {
         },
     },
     term: Term {
-        tab_legend: |index, count, title: &str| format!("Tab {index} of {count}: {title}"),
+        tab_legend: |index, count, title: &str| format!("Tab {index} · {count} open: {title}"),
         prefix_hint: "Ctrl+B → key",
         prefix_active: "PREFIX ACTIVE",
         tabs_title: "TABS",
@@ -154,6 +157,8 @@ pub static TEXT: Text = Text {
         rename_error: |error: &str| format!("could not rename: {error}"),
         unknown_shortcut: "Unknown shortcut. See the keys below.",
         tab_name_prompt: |current: &str| format!("Tab name (current: {current}): "),
+        tab_number: |digits: &str| format!("Tab {digits}▏ · Enter opens · Esc cancels"),
+        no_such_tab: |digits: &str| format!("There is no tab {digits}"),
         download_prompt: "Download remote path: ",
         selection: "SELECTION · drag and copy in the terminal · Esc returns to live",
         history: |lines| format!("HISTORY · {lines} lines above · Esc live · Ctrl+B,m select"),

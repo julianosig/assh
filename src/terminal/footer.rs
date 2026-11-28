@@ -543,7 +543,7 @@ impl Footer {
         let count = self.tabs.len().max(1);
         let index = self.current_tab.min(count - 1);
         let title = self.tabs.get(index).map(String::as_str).unwrap_or(host);
-        let legend = format!(" {} ", (self.text.term.tab_legend)(index + 1, count, title));
+        let legend = format!(" {} ", (self.text.term.tab_legend)(index, count, title));
         let inner = self.cols.saturating_sub(3);
         let title = fit(&legend, inner);
         let padding = usize::from(inner).saturating_sub(text_width(&title));
@@ -727,7 +727,7 @@ fn help_rows(text: &Text) -> Vec<Vec<Row<'_>>> {
             hints: vec![
                 ("d", k.dashboard),
                 ("[ ]", k.switch),
-                ("1-9", k.open),
+                ("0-99↵", k.open),
                 (",", k.rename),
             ],
         },
@@ -750,7 +750,7 @@ fn help_rows(text: &Text) -> Vec<Vec<Row<'_>>> {
                 hints: vec![
                     ("d", k.dashboard),
                     ("[ ]", k.switch),
-                    ("1-9", k.open),
+                    ("0-99↵", k.open),
                     (",", k.rename_short),
                 ],
             },
@@ -905,7 +905,7 @@ fn tab_strip(titles: &[String], current: usize, width: usize) -> Vec<Piece> {
     }
     let current = current.min(titles.len() - 1);
     let names = titles;
-    let label = |i: usize, cap: usize| tab_label(i + 1, &names[i], i == current, cap);
+    let label = |i: usize, cap: usize| tab_label(i, &names[i], i == current, cap);
     let whole: Vec<String> = (0..names.len()).map(|i| label(i, usize::MAX)).collect();
     let full: Vec<usize> = whole.iter().map(|label| text_width(label)).collect();
     if full.iter().sum::<usize>() <= width {
@@ -929,7 +929,7 @@ fn tab_strip(titles: &[String], current: usize, width: usize) -> Vec<Piece> {
                 .find(|width| *width > 0)
                 .unwrap_or(0);
             // The bare label, `: `, what starts the name and the `…`.
-            let shortest = text_width(&bare_tab_label(i + 1, i == current)) + 3 + first;
+            let shortest = text_width(&bare_tab_label(i, i == current)) + 3 + first;
             full[i].min(shortest)
         })
         .collect();
@@ -1109,7 +1109,7 @@ mod tests {
                 .rows(0, 90)
                 .next()
                 .unwrap()
-                .contains("Tab 1 of 1")
+                .contains("Tab 0 · 1 open")
         );
         assert!(p.screen().rows(0, 90).nth(12).unwrap().contains("Ctrl+B"));
         let mut view = l.screen().clone();
@@ -1122,7 +1122,7 @@ mod tests {
                 .rows(0, 90)
                 .next()
                 .unwrap()
-                .contains("Tab 1 of 1")
+                .contains("Tab 0 · 1 open")
         );
         assert!(p.screen().rows(0, 90).nth(12).unwrap().contains("Ctrl+B"));
         let mut out = Vec::new();
@@ -1200,7 +1200,7 @@ mod tests {
                     session.contains(t.term.session_title),
                     "{cols}: {session:?}"
                 );
-                for key in [" d ", "[ ]", "1-9", " , "] {
+                for key in [" d ", "[ ]", "0-99↵", " , "] {
                     assert!(tabs.contains(key), "{cols}: {key:?} in {tabs:?}");
                 }
                 for key in [" p ", " g ", " t ", " m ", " r ", " q "] {
@@ -1230,11 +1230,15 @@ mod tests {
     #[test]
     fn frame_and_prefix_chip_are_translated() {
         let english = drawn(80, 24, "dev", Lang::En);
-        assert!(english[0].contains("Tab 1 of 1: dev"), "{:?}", english[0]);
+        assert!(
+            english[0].contains("Tab 0 · 1 open: dev"),
+            "{:?}",
+            english[0]
+        );
         assert!(english[21].contains("Ctrl+B → key"), "{:?}", english[21]);
         let portuguese = drawn(80, 24, "dev", Lang::PtBr);
         assert!(
-            portuguese[0].contains("Aba 1 de 1: dev"),
+            portuguese[0].contains("Aba 0 · 1 abertas: dev"),
             "{:?}",
             portuguese[0]
         );
@@ -1384,9 +1388,9 @@ mod tests {
             let row = row(&pieces);
             for (i, name) in tabs.iter().enumerate() {
                 let label = if i == current {
-                    format!(" [{}: {name}] ", i + 1)
+                    format!(" [{}: {name}] ", i)
                 } else {
-                    format!(" {}: {name} ", i + 1)
+                    format!(" {}: {name} ", i)
                 };
                 assert!(row.contains(&label), "{current}: {label:?} in {row:?}");
             }
@@ -1394,7 +1398,7 @@ mod tests {
         }
         // Nothing to show and a position past the end are both tolerated.
         assert_eq!(tab_strip(&[], 3, 87), []);
-        assert_eq!(row(&tab_strip(&titles(&["web"]), 9, 87)), " [1: web] ");
+        assert_eq!(row(&tab_strip(&titles(&["web"]), 9, 87)), " [0: web] ");
         assert_eq!(tab_strip(&tabs, 0, 0), []);
     }
 
@@ -1405,8 +1409,8 @@ mod tests {
         for current in 0..tabs.len() {
             let pieces = tab_strip(&tabs, current, 87);
             let (numbers, before, after, active) = read_strip(&pieces);
-            assert_eq!(numbers, [1, 2, 3, 4, 5, 6, 7, 8]);
-            assert_eq!((before, after, active), (0, 0, Some(current + 1)));
+            assert_eq!(numbers, [0, 1, 2, 3, 4, 5, 6, 7]);
+            assert_eq!((before, after, active), (0, 0, Some(current)));
             let used = text_width(&row(&pieces));
             // Within the row, and wasting less than a cell per long name.
             assert!((83..=87).contains(&used), "{used}");
@@ -1432,9 +1436,9 @@ mod tests {
             let pieces = tab_strip(&tabs, current, 60);
             assert!(text_width(&row(&pieces)) <= 60);
             let (numbers, before, after, active) = read_strip(&pieces);
-            assert_eq!(active, Some(current + 1));
+            assert_eq!(active, Some(current));
             assert_eq!(before + numbers.len() + after, 40);
-            assert_eq!(numbers[0], before + 1);
+            assert_eq!(numbers[0], before);
             assert!(numbers.windows(2).all(|pair| pair[1] == pair[0] + 1));
             assert!(numbers.len() >= 4, "{pieces:?}");
             // A count appears only where something is hidden.
@@ -1459,7 +1463,7 @@ mod tests {
                 .iter()
                 .map(|piece| piece.text.as_str())
                 .collect::<Vec<_>>(),
-            ["‹2", " [3: a…] ", "2›"]
+            ["‹2", " [2: a…] ", "2›"]
         );
         // Short of that the name goes, and the counts stay for as long
         // as the tab's number fits between them.
@@ -1467,35 +1471,35 @@ mod tests {
             pieces.iter().map(|piece| piece.text.clone()).collect()
         };
         for width in 9..=12 {
-            assert_eq!(texts(&tab_strip(&tabs, 2, width)), ["‹2", " [3] ", "2›"]);
+            assert_eq!(texts(&tab_strip(&tabs, 2, width)), ["‹2", " [2] ", "2›"]);
         }
         let alone = tab_strip(&tabs, 2, 8);
-        assert_eq!(texts(&alone), [" [3] "]);
+        assert_eq!(texts(&alone), [" [2] "]);
         assert!(alone[0].active);
         // At either end there is one count to keep, not two.
-        assert_eq!(texts(&tab_strip(&tabs, 0, 7)), [" [1] ", "4›"]);
-        assert_eq!(texts(&tab_strip(&tabs, 4, 7)), ["‹4", " [5] "]);
+        assert_eq!(texts(&tab_strip(&tabs, 0, 7)), [" [0] ", "4›"]);
+        assert_eq!(texts(&tab_strip(&tabs, 4, 7)), ["‹4", " [4] "]);
         // A tab is hidden only when it would not fit with one character
         // of its name: sixteen cells hold two tabs, fifteen do not.
         let two = titles(&["abcdefghij"; 2]);
-        assert_eq!(row(&tab_strip(&two, 1, 16)), " 1: a…  [2: a…] ");
-        assert_eq!(row(&tab_strip(&two, 1, 15)), "‹1 [2: abcde…] ");
+        assert_eq!(row(&tab_strip(&two, 1, 16)), " 0: a…  [1: a…] ");
+        assert_eq!(row(&tab_strip(&two, 1, 15)), "‹1 [1: abcde…] ");
         // Numbers with more digits need more, and get it.
         let tabs = vec!["abcdefghij".to_string(); 1200];
         assert_eq!(
-            tab_strip(&tabs, 999, 20)
+            tab_strip(&tabs, 1000, 21)
                 .iter()
                 .map(|piece| piece.text.as_str())
                 .collect::<Vec<_>>(),
-            ["‹999", " [1000: a…] ", "200›"]
+            ["‹1000", " [1000: a…] ", "199›"]
         );
-        for width in [16, 19] {
-            assert_eq!(row(&tab_strip(&tabs, 999, width)), "‹999 [1000] 200›");
+        for width in [17, 20] {
+            assert_eq!(row(&tab_strip(&tabs, 1000, width)), "‹1000 [1000] 199›");
         }
-        assert_eq!(row(&tab_strip(&tabs, 999, 15)), " [1000: abcd…] ");
+        assert_eq!(row(&tab_strip(&tabs, 1000, 16)), " [1000: abcde…] ");
         // Less than a whole label: the name goes, then the label is cut.
-        assert_eq!(row(&tab_strip(&tabs, 999, 8)), " [1000] ");
-        assert_eq!(row(&tab_strip(&tabs, 999, 3)), " [1");
+        assert_eq!(row(&tab_strip(&tabs, 1000, 8)), " [1000] ");
+        assert_eq!(row(&tab_strip(&tabs, 1000, 3)), " [1");
     }
 
     #[test]
@@ -1504,11 +1508,11 @@ mod tests {
         // takes a cell more to keep a character that is two cells wide.
         let mut tabs = vec!["abcdefghijk".to_string(); 9];
         tabs.push("服务器服务器".into());
-        let narrowest = 9 * 7 + 11;
+        let narrowest = 9 * 7 + 10;
         let pieces = tab_strip(&tabs, 9, narrowest);
         assert_eq!(pieces.len(), 10, "{pieces:?}");
-        assert_eq!(pieces[9].text, " [10: 服…] ");
-        assert_eq!(pieces[0].text, " 1: a… ");
+        assert_eq!(pieces[9].text, " [9: 服…] ");
+        assert_eq!(pieces[0].text, " 0: a… ");
         // One cell short, and a tab leaves the row instead of a name.
         let pieces = tab_strip(&tabs, 9, narrowest - 1);
         assert!(pieces[0].text.starts_with('‹'), "{pieces:?}");
@@ -1519,8 +1523,8 @@ mod tests {
         // and the other name keeps a character it has room for.
         let tabs = titles(&["服务器服务器", "abcdefghijk"]);
         let pieces = tab_strip(&tabs, 0, 21);
-        assert_eq!(pieces[0].text, " [1: 服…] ");
-        assert_eq!(pieces[1].text, " 2: abcde… ");
+        assert_eq!(pieces[0].text, " [0: 服…] ");
+        assert_eq!(pieces[1].text, " 1: abcde… ");
         assert_eq!(text_width(&row(&pieces)), 21);
     }
 
@@ -1566,14 +1570,14 @@ mod tests {
                         assert_eq!(active, 1, "{}", seen());
                         if let [alone] = &pieces[..] {
                             // The current tab alone, cut to the width.
-                            let label = tab_label(current + 1, &tabs[current], true, width);
+                            let label = tab_label(current, &tabs[current], true, width);
                             assert_eq!(alone.text, label, "{}", seen());
                             continue;
                         }
                         let (numbers, before, after, active) = read_strip(&pieces);
-                        assert_eq!(active, Some(current + 1), "{}", seen());
+                        assert_eq!(active, Some(current), "{}", seen());
                         assert_eq!(before + numbers.len() + after, count, "{}", seen());
-                        assert_eq!(numbers[0], before + 1, "{}", seen());
+                        assert_eq!(numbers[0], before, "{}", seen());
                         assert!(
                             numbers.windows(2).all(|pair| pair[1] == pair[0] + 1),
                             "{}",
@@ -1635,7 +1639,7 @@ mod tests {
             };
             let row = tabs(&physical, 90);
             assert!(
-                row.contains(" 1: web  2: db  3: logs  4: cache  5: queue  [6: deploy] "),
+                row.contains(" 0: web  1: db  2: logs  3: cache  4: queue  [5: deploy] "),
                 "{row:?}"
             );
             // The current tab is the one in the current tab's colours.
@@ -1644,14 +1648,14 @@ mod tests {
 
             footer.rename_current("deploy-production".into());
             redraw(&mut footer, &logical, &mut physical);
-            assert!(tabs(&physical, 90).contains(" 5: queue  [6: deploy-production] "));
+            assert!(tabs(&physical, 90).contains(" 4: queue  [5: deploy-production] "));
 
             // Narrower: the long name shortens, every tab stays.
             footer.resize(60, 15);
             let mut physical = crate::terminal::parser::new_parser(15, 60);
             redraw(&mut footer, &logical, &mut physical);
             let row = tabs(&physical, 60);
-            for label in [" 1: web ", " 2: db ", " 5: queue ", " [6: deplo…] "] {
+            for label in [" 0: web ", " 1: db ", " 4: queue ", " [5: deplo…] "] {
                 assert!(row.contains(label), "{label:?} in {row:?}");
             }
 
@@ -1660,7 +1664,7 @@ mod tests {
             let mut physical = crate::terminal::parser::new_parser(15, 30);
             redraw(&mut footer, &logical, &mut physical);
             let row = tabs(&physical, 30);
-            assert_eq!(row, "│‹3 4: ca…  5: qu…  [6: d…] │");
+            assert_eq!(row, "│‹3 3: ca…  4: qu…  [5: d…] │");
         }
     }
 
@@ -1732,11 +1736,11 @@ mod tests {
         // One letter, and tied to it more than the row can hold.
         let tied = format!("a{}", "\u{200d}b".repeat(14));
         let pieces = tab_strip(&[tied], 0, 12);
-        assert_eq!(row(&pieces), " [1] ");
+        assert_eq!(row(&pieces), " [0] ");
         // The same with room for it is the name itself.
         let tied = format!("a{}", "\u{200d}b".repeat(2));
         let pieces = tab_strip(std::slice::from_ref(&tied), 0, 12);
-        assert_eq!(row(&pieces), format!(" [1: {tied}] "));
+        assert_eq!(row(&pieces), format!(" [0: {tied}] "));
     }
 
     #[test]
@@ -1783,8 +1787,8 @@ mod tests {
         );
         feed(&mut f, &mut l, &mut p, b"\x1b[Hshell");
         let rows = p.screen().rows(0, 90).collect::<Vec<_>>();
-        assert!(rows[0].contains("Tab 2 of 3: Banco principal"));
-        assert!(rows[1].contains("[2: Banco principal]"));
+        assert!(rows[0].contains("Tab 1 · 3 open: Banco principal"));
+        assert!(rows[1].contains("[1: Banco principal]"));
         assert!(rows[3].starts_with("shell"));
         assert_eq!(f.input(b"\x1b[5;10R").unwrap(), b"\x1b[2;10R");
         assert_eq!(f.input(b"\x1b[8;15;90t").unwrap(), b"\x1b[8;9;90t");
