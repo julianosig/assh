@@ -229,6 +229,7 @@ assh password                      # Changes the access password
 assh backup status                 # See "Encrypted backup to Cloudflare R2"
 assh dashboard --no-restore        # Enabled tunnels still start
 assh connect devbox --name work    # Opens directly; Ctrl+B,d reaches the dashboard
+assh c devbox                      # `c` is short for `connect`
 assh upload devbox ./image.png     # Prints the remote path created
 assh download devbox /remote/path  # Prints the local path created
 ```

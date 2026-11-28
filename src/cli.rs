@@ -61,6 +61,7 @@ enum Action {
         binary: PathBuf,
     },
     /// Terminal with direct protocol pass-through, with no emulation in between.
+    #[command(visible_alias = "c")]
     Connect {
         host: String,
         #[arg(long)]
@@ -851,5 +852,24 @@ mod tests {
             startup_language(&remote, env(&[]), || panic!("must not be read")),
             Lang::En
         );
+    }
+
+    #[test]
+    fn c_is_a_short_name_for_connect() {
+        for lang in Lang::ALL {
+            let matches = localized(lang.text())
+                .try_get_matches_from(args(&["assh", "c", "devbox", "--name", "work"]))
+                .unwrap();
+            let (name, sub) = matches.subcommand().unwrap();
+            assert_eq!(name, "connect");
+            assert_eq!(sub.get_one::<String>("host").unwrap(), "devbox");
+            // `assh help c` shows the help of connect.
+            assert_eq!(
+                help(localized(lang.text()), &["c"]),
+                help(localized(lang.text()), &["connect"])
+            );
+        }
+        let cli = Cli::try_parse_from(args(&["assh", "c", "devbox"])).unwrap();
+        assert!(matches!(cli.command, Some(Action::Connect { host, .. }) if host == "devbox"));
     }
 }

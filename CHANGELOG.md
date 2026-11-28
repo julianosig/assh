@@ -26,6 +26,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Brazilian Portuguese, chosen by `--lang`, `ASSH_LANG`, the dashboard's `l`
   key (saved in `settings.json`) or the locale.
 - `assh help <command>...` prints the help of nested commands.
+- `assh c` is a short name for `assh connect`.
 - MIT license, contribution guide, security policy and this changelog.
 - `AGENTS.md` with the project conventions and a Codex review step
   (`scripts/review.sh`) before and after each change.
