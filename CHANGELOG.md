@@ -55,6 +55,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A mirror whose local port `ssh` cannot open moves on to the next free
+  port instead of retrying the same one, and the reason `ssh` gives is no
+  longer lost when it exits quickly.
 - The tab list above an attached terminal shows every tab, as a browser
   does, instead of only the current one and its neighbours. Long names are
   shortened before any tab is hidden, and hidden tabs are counted.
