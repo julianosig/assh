@@ -548,8 +548,15 @@ async fn workspace(
     let signal = running.clone();
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    // Closing the terminal window hangs up: end as on a quit, so what is
+    // saved on the way out is saved.
+    let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
     let _signals = async_io::Task(tokio::spawn(async move {
-        tokio::select! { _ = interrupt.recv() => {}, _ = terminate.recv() => {} }
+        tokio::select! {
+            _ = interrupt.recv() => {},
+            _ = terminate.recv() => {},
+            _ = hangup.recv() => {},
+        }
         signal.store(false, Ordering::Relaxed);
         async_io::changed();
     }));

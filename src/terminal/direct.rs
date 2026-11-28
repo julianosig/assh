@@ -210,6 +210,7 @@ async fn run_inner(
                     status = Notice::ok(t.active);
                     awaiting_output = false;
                 }
+                session.attached = true;
                 let start = output.len();
                 footer.output(&bytes, &mut session.parser, &mut output)?;
                 if viewport.active() {
@@ -239,6 +240,7 @@ async fn run_inner(
                     });
                 }
                 session.process = None;
+                session.attached = false;
                 retry_at = Instant::now() + backoff.next(config.reconnect_max_seconds);
                 footer.reset_stream(&mut output)?;
                 status = Notice::busy(t.reconnecting_retry);
@@ -485,6 +487,7 @@ async fn run_inner(
                     }
                     b'r' => {
                         session.process = None;
+                        session.attached = false;
                         retry_at = Instant::now();
                         backoff.reset();
                         footer.reset_stream(&mut output)?;
@@ -785,6 +788,7 @@ async fn prompt(
 fn write_input(session: &mut Session, bytes: &[u8]) -> Result<()> {
     if session.write(bytes).is_err() {
         session.process = None;
+        session.attached = false;
     }
     Ok(())
 }

@@ -768,6 +768,7 @@ mod tests {
             paths: crate::ui::test_paths(dir.path()),
             backup: crate::backup::Background::default(),
             tab_number: None,
+            last_used: None,
             port_prompt: None,
         };
         // Full layout: every key, grouped, above the notice.
@@ -853,6 +854,7 @@ mod tests {
             paths: crate::ui::test_paths(dir.path()),
             backup: crate::backup::Background::default(),
             tab_number: None,
+            last_used: None,
             port_prompt: Some(PortPrompt {
                 host: "dev".into(),
                 input: String::new(),
@@ -905,6 +907,7 @@ mod tests {
             paths: crate::ui::test_paths(dir.path()),
             backup: crate::backup::Background::default(),
             tab_number: None,
+            last_used: None,
             port_prompt: None,
         };
         for lang in Lang::ALL {
@@ -985,6 +988,7 @@ mod tests {
             paths: crate::ui::test_paths(dir.path()),
             backup: crate::backup::Background::default(),
             tab_number: None,
+            last_used: None,
             port_prompt: None,
         };
         let english = screen(&mut app, 120, 40).join("\n");
@@ -1059,6 +1063,7 @@ mod tests {
             paths: crate::ui::test_paths(dir.path()),
             backup: crate::backup::Background::default(),
             tab_number: None,
+            last_used: None,
             port_prompt: None,
         };
         for (port, enabled, state) in [
@@ -1202,6 +1207,7 @@ mod tests {
             paths: crate::ui::test_paths(dir.path()),
             backup: crate::backup::Background::default(),
             tab_number: None,
+            last_used: None,
             port_prompt: None,
         };
         for (name, failed) in [

@@ -374,11 +374,17 @@ fn connect_command_keeps_dashboard_and_history_available() {
 
 #[test]
 fn c_last_reopens_the_tab_used_most_recently_but_not_one_that_failed() {
-    // Every attachment is logged; the tab named `broken` fails to attach.
+    // Every attachment is logged. The tab named `broken` fails to attach,
+    // `flaky` keeps losing its transport, so it keeps reconnecting, and
+    // `silent` connects but never shows anything.
     let dir = fixture(
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ASSH_TEST_DIR/calls\"\ncase \"$*\" in *broken*) printf 'refused\\n' >&2; exit 7;; esac\nprintf 'READY\\r\\n'\nexec sleep 30\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ASSH_TEST_DIR/calls\"\ncase \"$*\" in *broken*) printf 'refused\\n' >&2; exit 7;; *flaky*) exit 255;; *silent*) exec sleep 30;; esac\nprintf 'READY\\r\\n'\nexec sleep 30\n",
         false,
     );
+    // Only the tab that is asked for attaches on start.
+    let config = dir.path().join("config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("{text}restore_sessions = false\n")).unwrap();
     let attached = |name: &str| {
         fs::read_to_string(dir.path().join("calls"))
             .unwrap_or_default()
@@ -396,13 +402,61 @@ fn c_last_reopens_the_tab_used_most_recently_but_not_one_that_failed() {
     wait_until(|| attached("broken") > 0);
     workspace.wait_text("refused");
     workspace.quit();
-    let before = attached("second");
+    // Nor does one left while it was still reconnecting.
+    let mut workspace = Workspace::start_args(dir.path(), &["c", "fixture", "--name", "flaky"]);
+    wait_until(|| attached("flaky") > 0);
+    workspace.wait_text("reconnecting");
+    workspace.quit();
+    // Nor one quit before anything arrived over its transport.
+    let mut workspace = Workspace::start_args(dir.path(), &["c", "fixture", "--name", "silent"]);
+    wait_until(|| attached("silent") > 0);
+    workspace.quit();
+    let (first, second) = (attached("first"), attached("second"));
     let mut workspace = Workspace::start_args(dir.path(), &["c", "--last"]);
     workspace.wait_text("READY");
     workspace.quit();
     assert!(
-        attached("second") > before,
+        attached("second") > second,
         "--last must open the second tab"
+    );
+    assert_eq!(attached("first"), first, "only the last tab attaches");
+}
+
+#[test]
+fn closing_the_terminal_still_saves_the_last_tab() {
+    let dir = fixture(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ASSH_TEST_DIR/calls\"\nprintf 'READY\\r\\n'\nexec sleep 30\n",
+        false,
+    );
+    let config = dir.path().join("config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("{text}restore_sessions = false\n")).unwrap();
+    let attached = |name: &str| {
+        fs::read_to_string(dir.path().join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains(name) && !line.contains("agent list"))
+            .count()
+    };
+    let mut workspace = Workspace::start_args(dir.path(), &["c", "fixture", "--name", "kept"]);
+    workspace.wait_text("READY");
+    // What the system sends when the window is closed.
+    let pid = workspace.child.process_id().unwrap();
+    assert!(
+        Command::new("kill")
+            .args(["-HUP", &pid.to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    wait_until(|| workspace.child.try_wait().unwrap().is_some());
+    let before = attached("kept");
+    let mut workspace = Workspace::start_args(dir.path(), &["c", "--last"]);
+    workspace.wait_text("READY");
+    workspace.quit();
+    assert!(
+        attached("kept") > before,
+        "--last must open the tab left by the hang-up"
     );
 }
 

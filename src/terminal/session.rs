@@ -51,6 +51,9 @@ pub struct Session {
     rows: u16,
     cols: u16,
     pub deferred_input: Option<Vec<u8>>,
+    /// The attached terminal has received output over the current transport:
+    /// the tab has shown it works, which a transport just spawned has not.
+    pub attached: bool,
 }
 struct Preparation {
     result: oneshot::Receiver<Result<bool>>,
@@ -98,6 +101,7 @@ impl Session {
             rows: 24,
             cols: 80,
             deferred_input: None,
+            attached: false,
         }
     }
     /// Poll preparation without waiting for a network connection on the UI thread.
@@ -192,6 +196,8 @@ impl Session {
         });
         self.started = Instant::now();
         self.status = SessionStatus::Running;
+        // A new transport has shown nothing yet.
+        self.attached = false;
         Ok(())
     }
     pub async fn tick(&mut self, config: &Config) {
@@ -201,6 +207,7 @@ impl Session {
                     break;
                 };
                 self.parser.process(&output);
+                self.attached = true;
             }
             match process.child.try_wait() {
                 Ok(None) => {
@@ -234,6 +241,7 @@ impl Session {
                 }
             }
             self.process = None;
+            self.attached = false;
             self.retry_at = Instant::now() + self.backoff.next(config.reconnect_max_seconds);
         }
         if self.stopped {
@@ -265,12 +273,14 @@ impl Session {
     pub fn pause(&mut self) {
         self.preparation = None;
         self.process = None;
+        self.attached = false;
         self.stopped = true;
         self.status = SessionStatus::Saved;
     }
     pub fn reconnect(&mut self) {
         self.preparation = None;
         self.process = None;
+        self.attached = false;
         self.stopped = false;
         self.ended = false;
         self.failed = false;

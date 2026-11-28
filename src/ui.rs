@@ -58,6 +58,9 @@ struct App {
     backup: Background,
     /// A tab number being typed, until Enter opens that tab.
     tab_number: Option<TabNumber>,
+    /// The tab used most recently in this run, saved for `connect --last`
+    /// when assh ends rather than on every switch.
+    last_used: Option<SavedSession>,
 }
 /// The digits typed so far, and the tabs they were typed against: a tab that
 /// ends meanwhile renumbers the rest, and the number would open another one.
@@ -836,6 +839,7 @@ pub async fn run(
         paths,
         backup: Background::default(),
         tab_number: None,
+        last_used: None,
     };
     app.save()?;
     app.back_up(local);
@@ -914,12 +918,6 @@ pub async fn run(
                 if let Some(index) = app.hosts.iter().position(|host| host == &saved.host) {
                     app.selected_host = index;
                 }
-                // The tab is about to be used: it becomes the one `connect
-                // --last` opens, unless it fails or ends below.
-                let previous_last = app.store.last().ok().flatten();
-                if let Err(error) = app.store.set_last(&saved) {
-                    app.message = (app.text.ui.last_not_saved)(&error.to_string());
-                }
                 let titles = app
                     .sessions
                     .iter()
@@ -983,22 +981,36 @@ pub async fn run(
                     result
                 };
                 let result = tokio::try_join!(supervisor, direct).map(|(_, result)| result);
+                // A tab left with its transport open, after output arrived
+                // over it, was usable: it is the one `connect --last` opens.
+                // One that failed, ended, or was still connecting is not.
+                if matches!(
+                    &result,
+                    Ok(exit) if !matches!(
+                        exit,
+                        crate::terminal::direct::Exit::SessionEnded
+                            | crate::terminal::direct::Exit::Failed(..)
+                    )
+                ) && app.sessions[i].process.is_some()
+                    && app.sessions[i].attached
+                {
+                    app.last_used = Some(app.sessions[i].saved.clone());
+                }
+                // Ending, perhaps because the terminal is gone: save it now,
+                // before anything below touches the terminal and fails. A
+                // failure here is reported by the same write at the end.
+                if !running.load(Ordering::Relaxed)
+                    && let Some(last) = &app.last_used
+                {
+                    let store = &app.store;
+                    let _ = tokio::task::block_in_place(|| store.set_last(last));
+                }
                 if let Some(error) = save_error {
                     app.message = (app.text.ui.language_not_saved)(&error.to_string());
                 }
                 terminal = ratatui::init();
                 events = Some(crate::terminal::async_io::TerminalFd::duplicate(0)?);
                 execute!(io::stdout(), event::EnableBracketedPaste)?;
-                if matches!(
-                    result,
-                    Ok(crate::terminal::direct::Exit::SessionEnded
-                        | crate::terminal::direct::Exit::Failed(..))
-                        | Err(_)
-                ) && let Some(previous) = &previous_last
-                    && let Err(error) = app.store.set_last(previous)
-                {
-                    app.message = (app.text.ui.last_not_saved)(&error.to_string());
-                }
                 match result {
                     Ok(crate::terminal::direct::Exit::SessionEnded) => {
                         app.sessions[i].ended = true;
@@ -1093,6 +1105,14 @@ pub async fn run(
         saver.request(lang);
     }
     let unsaved = saver.finish().await;
+    // Saved before anything else can fail, so a run that ends in an error
+    // still remembers its last tab. Sealing and syncing the vault blocks, so
+    // it runs where blocking is allowed.
+    let last_saved = tokio::task::block_in_place(|| {
+        app.last_used
+            .as_ref()
+            .map_or(Ok(()), |last| app.store.set_last(last))
+    });
     outcome?;
     app.save()?;
     app.store
@@ -1100,7 +1120,7 @@ pub async fn run(
     if let Some(error) = unsaved {
         anyhow::bail!((app.text.ui.language_not_saved)(&error.to_string()));
     }
-    Ok(())
+    last_saved.map_err(|error| anyhow::anyhow!((app.text.ui.last_not_saved)(&error.to_string())))
 }
 
 /// Paths for tests that never run a backup.
@@ -1217,6 +1237,7 @@ mod tests {
             paths: test_paths(dir),
             backup: Background::default(),
             tab_number: None,
+            last_used: None,
         };
         app.engage_lock();
         app
@@ -1494,6 +1515,7 @@ mod tests {
             paths: test_paths(dir.path()),
             backup: Background::default(),
             tab_number: None,
+            last_used: None,
         };
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         let l = key(KeyCode::Char('l'));
@@ -1553,6 +1575,7 @@ mod tests {
             paths: test_paths(dir.path()),
             backup: Background::default(),
             tab_number: None,
+            last_used: None,
         };
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         app.key(key(KeyCode::Char('t'))).unwrap();
