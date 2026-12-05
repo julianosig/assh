@@ -813,8 +813,10 @@ fn unprefixed_l_in_a_session_reaches_the_remote_shell() {
     workspace.send(b"echo l-reached-the-shell\n");
     workspace.wait_text("l-reached-the-shell");
     workspace.quit();
-    // Nothing was interpreted as the language key.
-    assert!(!dir.path().join("state/settings.json").exists());
+    // Nothing was interpreted as the language key. The file may exist for
+    // the last tab's hint, but it holds no language.
+    let settings = fs::read_to_string(dir.path().join("state/settings.json")).unwrap_or_default();
+    assert!(!settings.contains("language"), "{settings}");
 }
 
 #[test]

@@ -102,7 +102,7 @@ On the server, you can inspect and end a specific session:
 ~/.local/bin/assh agent kill NAME
 ```
 
-The client stores the host, the remote identifier and the custom title of each tab, which tab was used most recently (for `assh connect --last`), and the mirrors created from the interface, in the sealed file `~/.local/state/assh/vault` (see [Password and lock](#password-and-lock)). Every change replaces the file atomically and the directory has an instance lock. Terminal content is not written to this history.
+The client stores the host, the remote identifier and the custom title of each tab, and the mirrors created from the interface, in the sealed file `~/.local/state/assh/vault` (see [Password and lock](#password-and-lock)). Every change replaces the file atomically and the directory has an instance lock. Terminal content is not written to this history. Which tab was used most recently, for `assh connect --last`, is kept in `settings.json` beside it, as a fingerprint keyed by the vault that names neither host nor tab; it does not change the vault, so earlier versions keep opening it.
 
 ## Shortcuts
 

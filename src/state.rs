@@ -114,51 +114,22 @@ struct Open {
     has_backup: bool,
 }
 
-/// Which tab was used most recently, by its host and remote name.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-struct LastTab {
-    host: String,
-    name: String,
-}
-impl LastTab {
-    fn is(&self, session: &SavedSession) -> bool {
-        self.host == session.host && self.name == session.name
-    }
-}
-
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Image {
     sessions: Vec<SavedSession>,
     tunnels: Vec<SavedTunnel>,
-    /// Absent from vaults written before it existed, and left out when
-    /// empty so those stay as they were.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    last: Option<LastTab>,
+    /// A development build kept the last tab here, which earlier builds
+    /// refuse to read. It is still accepted and never written again: the
+    /// next save gives the vault the layout every build reads.
+    #[serde(default, rename = "last", skip_serializing)]
+    _last: Option<serde::de::IgnoredAny>,
 }
 
 impl Image {
-    /// Forgets the last tab once it is no longer saved, so a tab removed and
-    /// later restored from a backup does not come back as the last one.
-    fn forget_missing_last(&mut self) {
-        if let Some(last) = &self.last
-            && !self.sessions.iter().any(|session| last.is(session))
-        {
-            self.last = None;
-        }
-    }
     fn validate(&self) -> Result<()> {
         for session in &self.sessions {
             session.validate()?;
-        }
-        if let Some(last) = &self.last {
-            SavedSession {
-                host: last.host.clone(),
-                name: last.name.clone(),
-                title: None,
-            }
-            .validate()?;
         }
         let mut keys = std::collections::HashSet::new();
         for tunnel in &self.tunnels {
@@ -211,12 +182,12 @@ impl Store {
         let mut inner = self.inner();
         let vault = inner.vault.as_ref().context(i18n::t().msg.vault_locked)?;
         let key = vault.state_key(local);
-        let mut image: Image = match vault.open_state(&key)? {
+        let image: Image = match vault.open_state(&key)? {
             Some(bytes) => serde_json::from_slice(&bytes).context(i18n::t().msg.history_invalid)?,
             None => Image::default(),
         };
         image.validate()?;
-        image.forget_missing_last();
+        let legacy = image._last.is_some();
         // The backup settings are opened too, although nothing here needs
         // them: this is the one moment their key exists, and a section that
         // was cut or altered must stop the start, not quietly end backups.
@@ -227,6 +198,12 @@ impl Store {
             has_backup,
         });
         drop(inner);
+        // A vault with the development layout is written again at once, in
+        // the layout every build reads, before a password change or a backup
+        // could carry the old bytes along.
+        if legacy {
+            self.write(|_| {})?;
+        }
         // Plaintext left by a migration that was interrupted after the vault
         // was committed; the vault already holds its content.
         self.remove_plaintext();
@@ -244,7 +221,7 @@ impl Store {
                     .context(i18n::t().msg.history_invalid)?,
                 tunnels: read_plaintext(&self.dir.join(PLAIN_TUNNELS))
                     .context(i18n::t().msg.tunnel_history_invalid)?,
-                last: None,
+                _last: None,
             };
             image.validate()?;
             vault.seal_state(&key, &serde_json::to_vec(&image)?)?;
@@ -282,32 +259,62 @@ impl Store {
     pub fn save(&self, sessions: &[SavedSession]) -> Result<()> {
         self.write(|image| image.sessions = sessions.to_vec())
     }
-    /// The saved tab used most recently, if it is still saved.
-    pub fn last(&self) -> Result<Option<SavedSession>> {
-        self.read(|image| {
-            let last = image.last.as_ref()?;
-            image.sessions.iter().find(|s| last.is(s)).cloned()
-        })
+    /// The fingerprint of `session` under this vault's state key.
+    fn fingerprint(&self, session: &SavedSession) -> Result<String> {
+        let inner = self.inner();
+        let open = inner.open.as_ref().context(i18n::t().msg.vault_locked)?;
+        Ok(vault::tab_fingerprint(
+            &open.key,
+            &session.host,
+            &session.name,
+        ))
     }
-    /// Records `session` as the tab used most recently. Writes nothing when
-    /// it already is, or when it is not a saved tab.
+    /// The saved tab used most recently, if it is still saved. The hint
+    /// lives in the preferences file, not in the vault, so that every build
+    /// keeps reading the vault; a tab removed since is simply not found.
+    /// It reads that file: call it off the async runtime.
+    pub fn last(&self) -> Result<Option<SavedSession>> {
+        let Some(wanted) = saved_last_tab(&self.dir) else {
+            return Ok(None);
+        };
+        for session in self.load()? {
+            if self.fingerprint(&session)? == wanted {
+                return Ok(Some(session));
+            }
+        }
+        Ok(None)
+    }
+    /// Records `session` as the tab used most recently, if it is a saved
+    /// tab. Off the async runtime: it writes and syncs a file.
     pub fn set_last(&self, session: &SavedSession) -> Result<()> {
-        let unchanged = self.read(|image| {
-            image.last.as_ref().is_some_and(|last| last.is(session))
-                || !image
-                    .sessions
-                    .iter()
-                    .any(|s| s.host == session.host && s.name == session.name)
-        })?;
-        if unchanged {
+        let saved = self
+            .load()?
+            .iter()
+            .any(|s| s.host == session.host && s.name == session.name);
+        if !saved {
             return Ok(());
         }
-        self.write(|image| {
-            image.last = Some(LastTab {
-                host: session.host.clone(),
-                name: session.name.clone(),
-            })
-        })
+        let fingerprint = self.fingerprint(session)?;
+        if saved_last_tab(&self.dir).as_deref() == Some(&fingerprint) {
+            return Ok(());
+        }
+        update_settings(&self.dir, LAST_TAB, fingerprint)
+    }
+    /// After a password change the state key is new, and so is every
+    /// fingerprint: the hint written under `old_key` is written again under
+    /// the current one.
+    pub fn carry_last_over(&self, old_key: &Key) -> Result<()> {
+        let Some(wanted) = saved_last_tab(&self.dir) else {
+            return Ok(());
+        };
+        let found = self
+            .load()?
+            .into_iter()
+            .find(|s| vault::tab_fingerprint(old_key, &s.host, &s.name) == wanted);
+        match found {
+            Some(session) => self.set_last(&session),
+            None => Ok(()),
+        }
     }
     /// Replaces the tabs and the tunnels in one write: both change, or
     /// neither does.
@@ -315,7 +322,7 @@ impl Store {
         let image = Image {
             sessions: sessions.to_vec(),
             tunnels: tunnels.to_vec(),
-            last: None,
+            _last: None,
         };
         image.validate()?;
         self.write(|current| {
@@ -369,10 +376,9 @@ impl Store {
         let mut image = Image {
             sessions: open.image.sessions.clone(),
             tunnels: open.image.tunnels.clone(),
-            last: open.image.last.clone(),
+            _last: None,
         };
         change(&mut image);
-        image.forget_missing_last();
         let mut next = vault.clone();
         next.seal_state(&open.key, &serde_json::to_vec(&image)?)?;
         let synced = self.commit(&next)?;
@@ -500,22 +506,46 @@ fn read_private(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-/// Preferences chosen in the interface, kept beside the session history.
-#[derive(Default, Serialize, Deserialize)]
-struct Settings {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    language: Option<String>,
+/// Preferences chosen in the interface, kept beside the session history,
+/// as a JSON object. Each one is read on its own, so a malformed one does
+/// not cost the others; every build keeps the fields it does not know, so
+/// fields added later survive a run of an earlier build.
+type Settings = serde_json::Map<String, serde_json::Value>;
+
+/// The language field, as written by every build.
+const LANGUAGE: &str = "language";
+/// The fingerprint of the tab used most recently, see
+/// [`vault::tab_fingerprint`].
+const LAST_TAB: &str = "last_tab";
+
+fn read_settings(dir: &Path) -> Settings {
+    settings_bytes(dir)
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// Changes the preferences file and keeps everything else in it. Writers in
+/// this process take turns; the instance lock keeps other processes out.
+fn update_settings(dir: &Path, field: &str, value: String) -> Result<()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(|poison| poison.into_inner());
+    let mut settings = read_settings(dir);
+    settings.insert(field.to_string(), value.into());
+    write_json(&settings_path(dir), &settings)
 }
 
 /// Saves the language chosen in the dashboard. Call it while the [`Store`]
 /// of `dir` is open, and off the async runtime: it syncs the file to disk.
 pub fn save_language(dir: &Path, lang: Lang) -> Result<()> {
-    write_json(
-        &settings_path(dir),
-        &Settings {
-            language: Some(lang.code().to_string()),
-        },
-    )
+    update_settings(dir, LANGUAGE, lang.code().to_string())
+}
+
+/// The last tab's fingerprint in the preferences file, if it looks like one.
+fn saved_last_tab(dir: &Path) -> Option<String> {
+    let fingerprint = read_settings(dir).remove(LAST_TAB)?;
+    let fingerprint = fingerprint.as_str()?;
+    (fingerprint.len() == 32 && fingerprint.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| fingerprint.to_string())
 }
 
 fn settings_path(dir: &Path) -> PathBuf {
@@ -531,8 +561,7 @@ const SETTINGS_LIMIT: u64 = 64 * 1024;
 /// malformed, larger than [`SETTINGS_LIMIT`], or anything but a regular file
 /// at that exact path. It still reads from disk, so call it off the runtime.
 pub fn saved_language(dir: &Path) -> Option<Lang> {
-    let settings: Settings = serde_json::from_slice(&settings_bytes(dir)?).ok()?;
-    Lang::parse(&settings.language?)
+    Lang::parse(read_settings(dir).get(LANGUAGE)?.as_str()?)
 }
 
 /// The preferences file as it is on disk, under the same conditions as
@@ -1300,52 +1329,109 @@ mod tests {
         assert!(store.last().unwrap().is_none());
         store.save(&[session("assh-a"), session("assh-b")]).unwrap();
         store.set_last(&session("assh-b")).unwrap();
-        // Replacing tabs and tunnels together keeps it.
-        store
-            .save_all(&[session("assh-a"), session("assh-b")], &[])
-            .unwrap();
         drop(store);
         let store = wait_for_lock(dir.path());
         store.unlock(&test_vault().1).unwrap();
         assert_eq!(store.last().unwrap().unwrap().name, "assh-b");
-        // Removing the tab forgets it in the same write, so restoring the
-        // tab later does not bring it back as the last one.
+        // A tab removed since is not found.
         store.save(&[session("assh-a")]).unwrap();
-        assert!(store.last().unwrap().is_none());
-        store.save(&[session("assh-a"), session("assh-b")]).unwrap();
         assert!(store.last().unwrap().is_none());
     }
     #[test]
-    fn a_vault_without_a_last_tab_is_written_as_before() {
+    fn the_vault_keeps_the_layout_every_build_reads() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open_unlocked(dir.path());
         store.save(&[session("assh-a")]).unwrap();
+        store.set_last(&session("assh-a")).unwrap();
+        // The decrypted state has exactly the fields earlier builds know.
         let image = store
-            .read(|image| serde_json::to_string(image).unwrap())
+            .read(|image| serde_json::to_value(image).unwrap())
             .unwrap();
-        assert!(!image.contains("last"), "{image}");
-        // What earlier versions wrote still opens.
-        let old: Image = serde_json::from_str(r#"{"sessions":[],"tunnels":[]}"#).unwrap();
-        assert!(old.last.is_none());
+        let keys: Vec<&String> = image.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["sessions", "tunnels"]);
+        // A vault a development build wrote with the last tab inside opens,
+        // and is written again at once without it, before anything else
+        // (a password change, a backup) could carry those bytes along.
+        let dir = tempfile::tempdir().unwrap();
+        let (mut vault, local) = test_vault();
+        let key = vault.state_key(&local);
+        let legacy = br#"{"sessions":[{"host":"prod","name":"assh-a"}],"tunnels":[],"last":{"host":"prod","name":"assh-a"}}"#;
+        vault.seal_state(&key, legacy).unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store.install(vault, &local).unwrap();
+        assert_eq!(store.load().unwrap()[0].name, "assh-a");
+        let on_disk = VaultFile::parse(&fs::read(dir.path().join(VAULT_FILE)).unwrap()).unwrap();
+        let state = on_disk.open_state(&key).unwrap().unwrap();
+        let state: serde_json::Value = serde_json::from_slice(&state).unwrap();
+        let keys: Vec<&String> = state.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["sessions", "tunnels"]);
     }
     #[test]
-    fn a_hostile_last_tab_stops_the_vault_from_opening() {
-        for (host, name, opens) in [
-            ("prod", "assh-a", true),
-            ("-oProxyCommand=evil", "assh-a", false),
-            ("prod", "a;rm -rf ~", false),
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            let (mut vault, local) = test_vault();
-            let image = serde_json::json!({
-                "sessions": [], "tunnels": [], "last": {"host": host, "name": name}
-            });
-            let key = vault.state_key(&local);
-            vault
-                .seal_state(&key, &serde_json::to_vec(&image).unwrap())
-                .unwrap();
-            let store = Store::open(dir.path()).unwrap();
-            assert_eq!(store.install(vault, &local).is_ok(), opens, "{host} {name}");
+    fn the_preferences_file_names_the_last_tab_without_revealing_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_unlocked(dir.path());
+        let tab = SavedSession {
+            host: "db-internal".into(),
+            name: "assh-secret-name".into(),
+            title: None,
+        };
+        store.save(std::slice::from_ref(&tab)).unwrap();
+        save_language(dir.path(), Lang::PtBr).unwrap();
+        store.set_last(&tab).unwrap();
+        let text = fs::read_to_string(settings_path(dir.path())).unwrap();
+        for secret in ["db-internal", "assh-secret-name"] {
+            assert!(!text.contains(secret), "{text}");
         }
+        // The language survives the last tab, and the last tab survives a
+        // language change, as does anything a later build adds.
+        assert_eq!(saved_language(dir.path()), Some(Lang::PtBr));
+        let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        value["theme"] = "dark".into();
+        fs::write(settings_path(dir.path()), value.to_string()).unwrap();
+        save_language(dir.path(), Lang::En).unwrap();
+        assert_eq!(store.last().unwrap().unwrap().name, "assh-secret-name");
+        let text = fs::read_to_string(settings_path(dir.path())).unwrap();
+        assert!(text.contains("\"theme\""), "{text}");
+        // What an earlier build writes when it changes the language: the
+        // hint is gone, and there is simply no last tab.
+        fs::write(settings_path(dir.path()), r#"{"language":"en"}"#).unwrap();
+        assert!(store.last().unwrap().is_none());
+        // A malformed hint costs nothing else: the language still reads and
+        // survives the next write.
+        fs::write(
+            settings_path(dir.path()),
+            r#"{"language":"pt-BR","last_tab":5}"#,
+        )
+        .unwrap();
+        assert!(store.last().unwrap().is_none());
+        assert_eq!(saved_language(dir.path()), Some(Lang::PtBr));
+        store.set_last(&tab).unwrap();
+        assert_eq!(saved_language(dir.path()), Some(Lang::PtBr));
+        assert_eq!(store.last().unwrap().unwrap().name, "assh-secret-name");
+        // Not a fingerprint: no last tab, no error.
+        for junk in [r#"{"last_tab":"zz"}"#, r#"{"last_tab":5}"#, "garbage"] {
+            fs::write(settings_path(dir.path()), junk).unwrap();
+            assert!(store.last().unwrap().is_none(), "{junk}");
+        }
+    }
+    #[test]
+    fn a_new_password_keeps_the_last_tab() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_unlocked(dir.path());
+        store.save(&[session("assh-a"), session("assh-b")]).unwrap();
+        store.set_last(&session("assh-b")).unwrap();
+        let (vault, local) = test_vault();
+        let old_state = vault.state_key(&local);
+        let (vault, local) = store
+            .vault()
+            .unwrap()
+            .rekeyed(&local, "another password for tests")
+            .unwrap();
+        store.install(vault, &local).unwrap();
+        // Under the new key the old hint matches nothing...
+        assert!(store.last().unwrap().is_none());
+        // ...until it is written again.
+        store.carry_last_over(&old_state).unwrap();
+        assert_eq!(store.last().unwrap().unwrap().name, "assh-b");
     }
 }

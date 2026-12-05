@@ -43,8 +43,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking:** tabs are numbered from 0, and a number opens its tab only
   on Enter, in the dashboard and after `Ctrl+B`. Numbers go up to 99
   instead of 9.
-- **Breaking:** the vault remembers the tab used most recently. Once it
-  does, an older assh refuses to open that vault.
 - A mirror whose local port is taken keeps trying the ports above it, up to
   100 ports counting the original, instead of stopping after port + 1.
 - **Breaking:** saved tabs and mirrors moved from `sessions.json` and

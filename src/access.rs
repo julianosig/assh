@@ -67,16 +67,22 @@ pub async fn change(store: &Store) -> Result<()> {
         return Ok(());
     };
     crate::platform::disable_core_dumps()?;
-    let (vault, local) = tokio::task::spawn_blocking(move || {
+    let (vault, local, old_state) = tokio::task::spawn_blocking(move || {
         let local = ask(&vault)?;
+        let old_state = vault.state_key(&local);
         let password = choose()?;
         let (mut vault, local) = vault.rekeyed(&local, &password)?;
         // The backup must keep opening with this installation's password.
         crate::backup::password_changed(&mut vault, &local, &password)?;
-        Ok::<_, anyhow::Error>((vault, local))
+        Ok::<_, anyhow::Error>((vault, local, old_state))
     })
     .await??;
     store.install(vault, &local)?;
+    // The last tab's hint was written under the old key. The new password
+    // is in place whatever happens here, so a failure is only reported.
+    if let Err(error) = tokio::task::block_in_place(|| store.carry_last_over(&old_state)) {
+        eprintln!("{}", (i18n::t().ui.last_not_saved)(&error.to_string()));
+    }
     println!("{}", i18n::t().access.changed);
     if store.has_backup() {
         println!("{}", i18n::t().backup.password_changed_note);

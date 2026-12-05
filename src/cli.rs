@@ -657,7 +657,9 @@ fn initial_session(
         return Ok(None);
     };
     if last {
-        return Ok(Some(store.last()?.context(i18n::t().msg.no_last_tab)?));
+        // It reads the preferences file, which blocks.
+        let last = tokio::task::block_in_place(|| store.last())?;
+        return Ok(Some(last.context(i18n::t().msg.no_last_tab)?));
     }
     // Clap requires a host unless `--last` is given.
     let host = host.context(i18n::t().msg.no_last_tab)?;

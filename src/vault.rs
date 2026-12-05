@@ -143,6 +143,21 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
+/// A name for a saved tab that only the holder of `state_key` can compute:
+/// 32 hexadecimal digits, from HKDF-SHA256 keyed by the vault's state key.
+/// It lets a plaintext file point at a tab without saying its host or name.
+pub fn tab_fingerprint(state_key: &Key, host: &str, name: &str) -> String {
+    let mut salt = Vec::with_capacity(host.len() + 1 + name.len());
+    salt.extend_from_slice(host.as_bytes());
+    salt.push(0);
+    salt.extend_from_slice(name.as_bytes());
+    let key = state_key.derive(&salt, "assh/v1/last-tab");
+    key.expose()[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// Argon2id cost. Stored beside each slot, and bounded when read: a hostile
 /// file must not be able to ask for unbounded memory or time, nor to weaken
 /// a slot written later with the parameters copied from it.
