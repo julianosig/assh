@@ -234,3 +234,70 @@ fn metrics_stream_samples_and_need_no_runtime() {
     assert!(status.success(), "{status}");
     assert!(!runtime.exists(), "the runtime directory was created");
 }
+
+/// A server whose agent is another build of this version gets this build in
+/// its place on the next connection, and the connection goes on with it.
+#[test]
+fn an_outdated_agent_is_replaced_by_this_build() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("server");
+    let bin = home.join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    // The server: runs the remote command locally, at home, as sshd would.
+    let ssh = dir.path().join("ssh");
+    fs::write(
+        &ssh,
+        format!(
+            "#!/bin/sh\nfor arg; do last=$arg; done\ncd '{home}'\nHOME='{home}' exec sh -c \"$last\"\n",
+            home = home.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+    // Another build of the same version, already installed.
+    let version = format!("assh {}", env!("CARGO_PKG_VERSION"));
+    let outdated = format!("#!/bin/sh\nprintf '%s\\n' '{version}'\nexit 3\n");
+    fs::write(bin.join("assh"), &outdated).unwrap();
+    fs::set_permissions(bin.join("assh"), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        dir.path().join("ssh_config"),
+        "Host fixture\n  HostName example.invalid\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("config.toml"),
+        format!(
+            "ssh_config = {:?}\n",
+            dir.path().join("ssh_config").to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    let file = dir.path().join("note.txt");
+    fs::write(&file, "hello").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_assh"))
+        .args(["--config"])
+        .arg(dir.path().join("config.toml"))
+        .args(["--state-dir"])
+        .arg(dir.path().join("state"))
+        .args(["upload", "fixture"])
+        .arg(&file)
+        .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+        .env("HOME", dir.path())
+        .env("ASSH_LANG", "en")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // The agent there is now this very build, and the upload went through it.
+    assert_eq!(
+        fs::read(bin.join("assh")).unwrap(),
+        fs::read(env!("CARGO_BIN_EXE_assh")).unwrap()
+    );
+    let remote = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(fs::read_to_string(remote.trim()).unwrap(), "hello");
+}

@@ -221,6 +221,9 @@ pub static TEXT: Text = Text {
                 "This client has no bundled agent for {a}/{b}. Use the distributed binary or place {c} next to the executable"
             )
         },
+        agent_update_directory: "The agent's destination on the server is a directory",
+        agent_update_damaged: "The agent sent to the server arrived damaged",
+        agent_update_broken: "The agent sent to the server does not run there",
         auto_install_failed: |a: &str| format!("Automatic installation failed: {a}"),
         select_regular_file: |a: &str| format!("Select a regular file: {a}"),
         upload_failed: |a: &str| format!("Upload failed: {a}"),

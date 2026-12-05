@@ -227,6 +227,9 @@ pub static TEXT: Text = Text {
                 "Cliente sem agente incluído para {a}/{b}. Use o binário distribuído ou coloque {c} ao lado do executável"
             )
         },
+        agent_update_directory: "O destino do agente no servidor é um diretório",
+        agent_update_damaged: "O agente enviado ao servidor chegou danificado",
+        agent_update_broken: "O agente enviado ao servidor não executa lá",
         auto_install_failed: |a: &str| format!("Instalação automática falhou: {a}"),
         select_regular_file: |a: &str| format!("Selecione um arquivo regular: {a}"),
         upload_failed: |a: &str| format!("Upload falhou: {a}"),

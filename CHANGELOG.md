@@ -29,9 +29,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `assh c` is a short name for `assh connect`.
 - The attached terminal's footer shows the server's CPU, memory and disk
   live, as coloured bars with human-readable numbers. They come from the new
-  `assh agent metrics` over a separate SSH connection per server; agents
-  installed before it need updating (`assh deploy`) to show them, and until
-  then the gauges stay empty. The row takes one line from the shell.
+  `assh agent metrics` over a separate SSH connection per server. The row
+  takes one line from the shell.
+- A server's agent of the same version but another build is replaced by
+  the client's own on the first connection of each run, checked by SHA-256
+  before it takes the old one's place; open sessions stay open.
 - `assh connect --last` reopens the tab used most recently. A tab that
   fails to attach or whose shell ends does not take that place.
 - MIT license, contribution guide, security policy and this changelog.
