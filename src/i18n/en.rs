@@ -108,7 +108,9 @@ pub static TEXT: Text = Text {
         last_not_saved: |error: &str| {
             format!("Could not remember this tab as the last one: {error}")
         },
-        tab_number: |digits: &str| format!("Tab {digits}▏ · Enter opens · Esc cancels"),
+        tab_number: |digits: &str| {
+            format!("Tab {digits}▏ · opens in a moment, or Enter · Esc cancels")
+        },
         no_such_tab: |digits: &str| format!("There is no tab {digits}"),
         tabs_changed: "The tabs changed while you typed; type the number again",
     },
@@ -127,7 +129,7 @@ pub static TEXT: Text = Text {
         ended_on_server: "ended on the server",
         running: "SSH running",
         session_retry_in: |seconds| format!("reconnecting in {seconds}s · Ctrl+B, r to try now"),
-        saved: "tab saved · number + Enter to resume",
+        saved: "tab saved · its number to resume",
         saved_connected: "tab saved · SSH connection kept",
         restore_paused: "restore paused · r to connect",
         check_failed: |error: &str| format!("Check failed: {error}"),
@@ -160,7 +162,9 @@ pub static TEXT: Text = Text {
         rename_error: |error: &str| format!("could not rename: {error}"),
         unknown_shortcut: "Unknown shortcut. See the keys below.",
         tab_name_prompt: |current: &str| format!("Tab name (current: {current}): "),
-        tab_number: |digits: &str| format!("Tab {digits}▏ · Enter opens · Esc cancels"),
+        tab_number: |digits: &str| {
+            format!("Tab {digits}▏ · opens in a moment, or Enter · Esc cancels")
+        },
         no_such_tab: |digits: &str| format!("There is no tab {digits}"),
         download_prompt: "Download remote path: ",
         selection: "SELECTION · drag and copy in the terminal · Esc returns to live",

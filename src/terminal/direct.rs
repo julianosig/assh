@@ -175,6 +175,14 @@ async fn run_inner(
     // lives in this loop, so a number and its Enter that arrive in one read
     // are handled like keys typed one by one.
     let mut tab_number: Option<String> = None;
+    // When the number opens by itself, if no other digit comes first.
+    let mut number_due: Option<Instant> = None;
+    // Until when an Enter is taken as meant for a number that opened
+    // nothing by itself, instead of reaching the shell.
+    let mut late_enter: Option<Instant> = None;
+    // Since when the number has been waiting for a sequence to settle; one
+    // whose end never comes stops being waited for.
+    let mut number_postponed: Option<Instant> = None;
     // A sequence the terminal sent while a number is being typed, such as a
     // reply or a mouse report: skipped whole, and the number stays.
     // Bounded, so a sequence that never ends cannot swallow the keyboard.
@@ -357,8 +365,43 @@ async fn run_inner(
             .map(|time| {
                 tokio::time::Instant::from_std(time + std::time::Duration::from_millis(30))
             });
+        let number_deadline = number_due
+            .filter(|_| tab_number.is_some())
+            .map(tokio::time::Instant::from_std);
         let n = tokio::select! {
             n = input.read(&mut bytes) => n?,
+            _ = async { if let Some(deadline) = number_deadline { tokio::time::sleep_until(deadline).await; } else { std::future::pending::<()>().await; } } => {
+                // The lock comes first, and an Esc still being told apart
+                // from a sequence decides before the number does.
+                if idle.expired() {
+                    return Ok(Exit::Locked);
+                }
+                // A sequence still arriving (an Esc, a paste's opener) is
+                // settled first: it may end the number.
+                let since = *number_postponed.get_or_insert_with(Instant::now);
+                if skipping.is_some() && since.elapsed() < std::time::Duration::from_millis(250) {
+                    number_due = Some(Instant::now() + std::time::Duration::from_millis(31));
+                    continue;
+                }
+                skipping = None;
+                number_escape = None;
+                number_postponed = None;
+                number_due = None;
+                footer.invalidate();
+                if let Some(mut digits) = tab_number.take() {
+                    match number_key(&mut digits, b'\r', titles_len) {
+                        NumberKey::Open(index) if index != tab_index => {
+                            return Ok(Exit::Select(index));
+                        }
+                        NumberKey::Missing(typed) => {
+                            status = Notice::error((t.no_such_tab)(&typed));
+                            late_enter = Some(Instant::now() + std::time::Duration::from_secs(1));
+                        }
+                        _ => {}
+                    }
+                }
+                continue;
+            },
             _ = async { if let Some(deadline) = lone_escape { tokio::time::sleep_until(deadline).await; } else { std::future::pending::<()>().await; } } => {
                 skipping = None;
                 number_escape = None;
@@ -386,6 +429,13 @@ async fn run_inner(
         // number skipped can be handed back to the paste handling below.
         let mut queue: std::collections::VecDeque<u8> = bytes[..n].iter().copied().collect();
         while let Some(byte) = queue.pop_front() {
+            // Only the very next key may be the late Enter.
+            if let Some(until) = late_enter.take()
+                && matches!(byte, b'\r' | b'\n')
+                && Instant::now() < until
+            {
+                continue;
+            }
             // Neither a skipped sequence nor the Esc that starts one counts
             // as typing: the terminal sends them by itself, and they must not
             // keep an unattended terminal from locking.
@@ -436,7 +486,10 @@ async fn run_inner(
                 idle.touch();
                 footer.invalidate();
                 match number_key(digits, byte, titles_len) {
-                    NumberKey::Typing => continue,
+                    NumberKey::Typing => {
+                        number_due = Some(Instant::now() + TAB_NUMBER_IDLE);
+                        continue;
+                    }
                     NumberKey::Cancel => {
                         tab_number = None;
                         continue;
@@ -488,7 +541,11 @@ async fn run_inner(
                     b'q' => return Ok(Exit::Quit),
                     b']' | b'/' => return Ok(Exit::Next),
                     b'[' => return Ok(Exit::Previous),
-                    digit @ b'0'..=b'9' => tab_number = Some(char::from(digit).to_string()),
+                    digit @ b'0'..=b'9' => {
+                        tab_number = Some(char::from(digit).to_string());
+                        number_due = Some(Instant::now() + TAB_NUMBER_IDLE);
+                        number_postponed = None;
+                    }
                     b',' => {
                         let Some(title) = prompt(
                             &(t.tab_name_prompt)(&current_title),
@@ -729,6 +786,10 @@ enum NumberKey {
     /// Any other key forgets the number and acts as usual.
     Other,
 }
+/// How long a tab number waits for another digit before it opens by
+/// itself: longer than the pause between two keys typed one after the
+/// other, short enough not to feel like waiting. Enter opens it at once.
+pub const TAB_NUMBER_IDLE: std::time::Duration = std::time::Duration::from_millis(600);
 /// Tab numbers have at most two digits.
 const TAB_NUMBER_DIGITS: usize = 2;
 /// Digits kept while typing: more than a number has, so that a number typed

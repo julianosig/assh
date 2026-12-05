@@ -108,7 +108,9 @@ pub static TEXT: Text = Text {
         last_not_saved: |error: &str| {
             format!("Não foi possível lembrar esta aba como a última: {error}")
         },
-        tab_number: |digits: &str| format!("Aba {digits}▏ · Enter abre · Esc cancela"),
+        tab_number: |digits: &str| {
+            format!("Aba {digits}▏ · abre em instantes, ou Enter · Esc cancela")
+        },
         no_such_tab: |digits: &str| format!("Não existe a aba {digits}"),
         tabs_changed: "As abas mudaram enquanto você digitava; digite o número de novo",
     },
@@ -131,7 +133,7 @@ pub static TEXT: Text = Text {
         session_retry_in: |seconds| {
             format!("reconecta em {seconds}s · Ctrl+B, r para tentar agora")
         },
-        saved: "aba salva · número + Enter para retomar",
+        saved: "aba salva · o número para retomar",
         saved_connected: "aba salva · conexão SSH preservada",
         restore_paused: "restauração pausada · r para conectar",
         check_failed: |error: &str| format!("Falha ao verificar: {error}"),
@@ -164,7 +166,9 @@ pub static TEXT: Text = Text {
         rename_error: |error: &str| format!("erro ao renomear: {error}"),
         unknown_shortcut: "Atalho desconhecido. Veja as teclas abaixo.",
         tab_name_prompt: |current: &str| format!("Nome da aba (atual: {current}): "),
-        tab_number: |digits: &str| format!("Aba {digits}▏ · Enter abre · Esc cancela"),
+        tab_number: |digits: &str| {
+            format!("Aba {digits}▏ · abre em instantes, ou Enter · Esc cancela")
+        },
         no_such_tab: |digits: &str| format!("Não existe a aba {digits}"),
         download_prompt: "Baixar caminho remoto: ",
         selection: "SELEÇÃO · arraste e copie no terminal · Esc volta ao vivo",

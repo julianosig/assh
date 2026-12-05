@@ -785,7 +785,7 @@ fn help_rows(text: &Text) -> Vec<Vec<Row<'_>>> {
             hints: vec![
                 ("d", k.dashboard),
                 ("[ ]", k.switch),
-                ("0-99↵", k.open),
+                ("0-99", k.open),
                 (",", k.rename),
             ],
         },
@@ -808,7 +808,7 @@ fn help_rows(text: &Text) -> Vec<Vec<Row<'_>>> {
                 hints: vec![
                     ("d", k.dashboard),
                     ("[ ]", k.switch),
-                    ("0-99↵", k.open),
+                    ("0-99", k.open),
                     (",", k.rename_short),
                 ],
             },
@@ -1263,7 +1263,7 @@ mod tests {
                     session.contains(t.term.session_title),
                     "{cols}: {session:?}"
                 );
-                for key in [" d ", "[ ]", "0-99↵", " , "] {
+                for key in [" d ", "[ ]", "0-99", " , "] {
                     assert!(tabs.contains(key), "{cols}: {key:?} in {tabs:?}");
                 }
                 for key in [" p ", " g ", " t ", " m ", " r ", " q "] {

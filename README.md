@@ -115,7 +115,7 @@ In the direct terminal, press **`Ctrl+B`**, release, and press one of the keys b
 | `[` | Previous tab |
 | `]` or `/` | Next tab |
 | `,` | Rename the current tab; Enter saves, Esc cancels |
-| `0`–`99`, Enter | Open the tab with that number; Backspace corrects, Esc cancels |
+| `0`–`99` | Open the tab with that number: it opens once no other digit follows for 0.6 s, or at once on Enter; Backspace corrects, Esc cancels. An Enter pressed after the switch goes to the new tab's shell; after a number with no tab, an Enter is dropped if it is the very next key, within a second |
 | `m` | Toggle local selection to copy text; `Esc` returns to live output |
 | `p` | Paste the native Mac clipboard: files, image or text |
 | `g` | Download a remote path and copy it to the Mac clipboard |
@@ -132,7 +132,7 @@ In the dashboard:
 | --- | --- |
 | `↑` / `↓`, `j` / `k` | Select a server |
 | `Enter`, `n` | New session on the selected server |
-| `Tab`; `0`–`99`, Enter | Open an existing session; a number opens only on Enter |
+| `Tab`; `0`–`99` | Open an existing session; a number opens after 0.6 s without another digit, or on Enter |
 | `t` | Mirror a port of the selected host |
 | `←` / `→` | Select the previous / next tunnel |
 | `Space` | Enable or pause the mirror; the state is saved automatically |

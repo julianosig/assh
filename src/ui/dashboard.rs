@@ -476,7 +476,7 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
                 },
                 Row {
                     title: "",
-                    hints: vec![("[ ]", k.switch_tab), ("0–99↵", k.open_tab), ("q", k.quit)],
+                    hints: vec![("[ ]", k.switch_tab), ("0–99", k.open_tab), ("q", k.quit)],
                 },
             ]],
             vec![AMBER, AMBER],
@@ -532,7 +532,7 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
                 },
                 Row {
                     title: sessions,
-                    hints: vec![("0–99↵", k.open), ("Tab", k.next), ("r", k.reconnect_short)],
+                    hints: vec![("0–99", k.open), ("Tab", k.next), ("r", k.reconnect_short)],
                 },
             ]
         };
@@ -554,7 +554,7 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
                     },
                     Row {
                         title: t.sessions_title,
-                        hints: vec![("0–99↵", k.open), ("Tab", k.next), ("r", k.reconnect)],
+                        hints: vec![("0–99", k.open), ("Tab", k.next), ("r", k.reconnect)],
                     },
                 ],
                 short(t.hosts_title, t.tunnels_title, t.sessions_title),
@@ -770,6 +770,7 @@ mod tests {
             tab_number: None,
             last_used: None,
             watchers: Default::default(),
+            late_enter: None,
             port_prompt: None,
         };
         // Full layout: every key, grouped, above the notice.
@@ -783,7 +784,7 @@ mod tests {
                 " h ",
                 "←→",
                 " x ",
-                "0–99↵",
+                "0–99",
                 "Tab",
                 " r ",
                 " b backup",
@@ -857,6 +858,7 @@ mod tests {
             tab_number: None,
             last_used: None,
             watchers: Default::default(),
+            late_enter: None,
             port_prompt: Some(PortPrompt {
                 host: "dev".into(),
                 input: String::new(),
@@ -911,6 +913,7 @@ mod tests {
             tab_number: None,
             last_used: None,
             watchers: Default::default(),
+            late_enter: None,
             port_prompt: None,
         };
         for lang in Lang::ALL {
@@ -993,6 +996,7 @@ mod tests {
             tab_number: None,
             last_used: None,
             watchers: Default::default(),
+            late_enter: None,
             port_prompt: None,
         };
         let english = screen(&mut app, 120, 40).join("\n");
@@ -1000,7 +1004,7 @@ mod tests {
             "paused",
             "reconnecting in 4s",
             "ssh exited: exit status: 255",
-            "tab saved · number + Enter to resume",
+            "tab saved · its number to resume",
             "Mirror saved.",
             "language: en",
         ] {
@@ -1012,7 +1016,7 @@ mod tests {
             "pausado",
             "reconecta em 4s",
             "ssh terminou: exit status: 255",
-            "aba salva · número + Enter para retomar",
+            "aba salva · o número para retomar",
             "Idioma: Português (Brasil)",
             "idioma: pt-BR",
             "SESSÕES",
@@ -1069,6 +1073,7 @@ mod tests {
             tab_number: None,
             last_used: None,
             watchers: Default::default(),
+            late_enter: None,
             port_prompt: None,
         };
         for (port, enabled, state) in [
@@ -1214,6 +1219,7 @@ mod tests {
             tab_number: None,
             last_used: None,
             watchers: Default::default(),
+            late_enter: None,
             port_prompt: None,
         };
         for (name, failed) in [

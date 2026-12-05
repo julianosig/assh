@@ -483,6 +483,15 @@ fn a_tab_number_and_its_enter_in_one_read_switch_tabs_and_reach_no_shell() {
     // not end the number.
     workspace.send(b"\x021\x1b[<35;10;5M\r");
     workspace.wait_text("Tab 1 · 2 open");
+    // With no Enter, the number opens by itself once no digit follows.
+    workspace.send(b"\x020");
+    workspace.wait_text("Tab 0 · 2 open");
+    workspace.send(b"\x021");
+    workspace.wait_text("Tab 1 · 2 open");
+    // A number with no tab: the Enter typed for it does not reach the shell.
+    workspace.send(b"\x029");
+    workspace.wait_text("There is no tab 9");
+    workspace.send(b"\r");
     // A paste ends the number and reaches the shell as a paste.
     workspace.send(b"\x020\x1b[200~pasted\x1b[201~");
     workspace.send(b"marker\n");

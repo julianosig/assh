@@ -42,9 +42,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- **Breaking:** tabs are numbered from 0, and a number opens its tab only
-  on Enter, in the dashboard and after `Ctrl+B`. Numbers go up to 99
-  instead of 9.
+- **Breaking:** tabs are numbered from 0, and numbers go up to 99 instead
+  of 9, in the dashboard and after `Ctrl+B`. A number opens its tab once
+  no other digit follows for 0.6 s, or at once on Enter.
 - A mirror whose local port is taken keeps trying the ports above it, up to
   100 ports counting the original, instead of stopping after port + 1.
 - **Breaking:** saved tabs and mirrors moved from `sessions.json` and

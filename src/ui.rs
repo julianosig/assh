@@ -28,7 +28,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 struct App {
@@ -65,6 +65,8 @@ struct App {
     /// following its load for the terminal's gauges. Kept across tab
     /// switches, dropped with the server's last tab.
     watchers: std::collections::HashMap<String, crate::remote::metrics::Watcher>,
+    /// Until when an Enter belongs to a number that opened nothing.
+    late_enter: Option<Instant>,
 }
 /// The digits typed so far, and the tabs they were typed against: a tab that
 /// ends meanwhile renumbers the rest, and the number would open another one.
@@ -73,7 +75,12 @@ struct TabNumber {
     tabs: Vec<(String, String)>,
     /// The tabs changed after the first digit: Enter opens nothing.
     stale: bool,
+    /// When it opens by itself, unless another digit comes first.
+    due: Instant,
 }
+/// How long after a number that opened nothing an Enter is still taken as
+/// meant for it, instead of opening a new tab.
+const LATE_ENTER: Duration = Duration::from_secs(1);
 /// Tab numbers have at most two digits.
 const TAB_NUMBER_DIGITS: usize = 2;
 /// Digits kept while typing: more than a number has, so that a number typed
@@ -324,15 +331,32 @@ impl App {
             digits: digit.to_string(),
             tabs: self.tab_ids(),
             stale: false,
+            due: Instant::now() + crate::terminal::direct::TAB_NUMBER_IDLE,
         });
         self.message = (self.text.ui.tab_number)(&digit.to_string());
     }
     /// Handles a key while a tab number is being typed. Returns whether the
     /// key was used; any other key cancels the number and acts as usual.
     fn tab_number_key(&mut self, code: KeyCode) -> bool {
+        // A number past its pause opens before the key is looked at, and
+        // that key, typed for the dashboard, is not passed on to the tab.
+        if self.expire_tab_number(Instant::now()) {
+            return true;
+        }
+        // Only the very next key may be the Enter of a number that opened
+        // nothing by itself.
+        if let Some(until) = self.late_enter.take()
+            && code == KeyCode::Enter
+            && Instant::now() < until
+        {
+            return true;
+        }
         let Some(number) = &mut self.tab_number else {
             return false;
         };
+        if matches!(code, KeyCode::Char(c) if c.is_ascii_digit()) || code == KeyCode::Backspace {
+            number.due = Instant::now() + crate::terminal::direct::TAB_NUMBER_IDLE;
+        }
         match code {
             KeyCode::Char(c) if c.is_ascii_digit() => {
                 if !number.digits.ends_with(TOO_LONG) {
@@ -358,23 +382,7 @@ impl App {
                 }
             }
             KeyCode::Enter => {
-                let Some(number) = self.tab_number.take() else {
-                    return false;
-                };
-                let index = number
-                    .digits
-                    .parse::<usize>()
-                    .ok()
-                    .filter(|_| number.digits.len() <= TAB_NUMBER_DIGITS);
-                if number.stale || number.tabs != self.tab_ids() {
-                    self.message = self.text.ui.tabs_changed.into();
-                } else if let Some(i) = index.filter(|&i| i < self.sessions.len()) {
-                    self.message.clear();
-                    self.active = Some(i);
-                    self.direct_requested = true;
-                } else {
-                    self.message = (self.text.ui.no_such_tab)(&number.digits);
-                }
+                self.open_tab_number();
             }
             KeyCode::Esc => {
                 self.tab_number = None;
@@ -387,6 +395,46 @@ impl App {
             }
         }
         true
+    }
+    /// Opens the tab the number names, if it still names one. Returns
+    /// whether it did.
+    fn open_tab_number(&mut self) -> bool {
+        let Some(number) = self.tab_number.take() else {
+            return false;
+        };
+        let index = number
+            .digits
+            .parse::<usize>()
+            .ok()
+            .filter(|_| number.digits.len() <= TAB_NUMBER_DIGITS);
+        if number.stale || number.tabs != self.tab_ids() {
+            self.message = self.text.ui.tabs_changed.into();
+        } else if let Some(i) = index.filter(|&i| i < self.sessions.len()) {
+            self.message.clear();
+            self.active = Some(i);
+            self.direct_requested = true;
+            return true;
+        } else {
+            self.message = (self.text.ui.no_such_tab)(&number.digits);
+        }
+        false
+    }
+    /// Opens a number nobody added a digit to for a moment, as Enter would.
+    /// One that opens nothing still takes the Enter that may follow it.
+    /// Returns whether it opened a tab.
+    fn expire_tab_number(&mut self, now: Instant) -> bool {
+        if !self
+            .tab_number
+            .as_ref()
+            .is_some_and(|number| now >= number.due)
+        {
+            return false;
+        }
+        let opened = self.open_tab_number();
+        if !opened {
+            self.late_enter = Some(now + LATE_ENTER);
+        }
+        opened
     }
     /// Ends the connections of servers that no longer have a tab.
     fn drop_unused_watchers(&mut self) {
@@ -851,6 +899,7 @@ pub async fn run(
         tab_number: None,
         last_used: None,
         watchers: Default::default(),
+        late_enter: None,
     };
     app.save()?;
     app.back_up(local);
@@ -893,6 +942,7 @@ pub async fn run(
             app.message = notice;
         }
         app.drop_stale_tab_number();
+        app.expire_tab_number(Instant::now());
         app.drop_unused_watchers();
         // A locked interface attaches to nothing; the request waits.
         let direct_ready = if app.direct_requested && app.lock.is_none() {
@@ -1220,9 +1270,9 @@ mod tests {
         release.send(()).unwrap();
         // Polling alone, as the supervisor does while a terminal is attached,
         // completes both writes in order.
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(5);
         while written.lock().unwrap().len() < 2 {
-            assert!(std::time::Instant::now() < deadline);
+            assert!(Instant::now() < deadline);
             assert!(saver.poll().await.is_none());
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -1264,6 +1314,7 @@ mod tests {
             tab_number: None,
             last_used: None,
             watchers: Default::default(),
+            late_enter: None,
         };
         app.engage_lock();
         app
@@ -1320,6 +1371,50 @@ mod tests {
             ],
         );
         assert_eq!(app.active, Some(9));
+    }
+
+    #[test]
+    fn a_tab_number_opens_by_itself_once_no_digit_follows() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 13);
+        let idle = crate::terminal::direct::TAB_NUMBER_IDLE;
+        type_keys(&mut app, &[KeyCode::Char('1')]);
+        // Still within the pause between two keys: it waits.
+        app.expire_tab_number(Instant::now() + idle / 2);
+        assert_eq!(app.active, None);
+        // Another digit starts the wait again: a pause that was about to
+        // end is pushed back by a whole one.
+        app.tab_number.as_mut().unwrap().due = Instant::now() + idle / 4;
+        type_keys(&mut app, &[KeyCode::Char('2')]);
+        app.expire_tab_number(Instant::now() + idle / 2);
+        assert_eq!(app.active, None);
+        app.expire_tab_number(Instant::now() + idle * 2);
+        assert_eq!(app.active, Some(12));
+        assert!(app.direct_requested);
+        assert!(app.tab_number.is_none());
+    }
+
+    #[test]
+    fn a_number_that_opened_nothing_by_itself_takes_its_late_enter() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 3);
+        let idle = crate::terminal::direct::TAB_NUMBER_IDLE;
+        type_keys(&mut app, &[KeyCode::Char('7')]);
+        app.expire_tab_number(Instant::now() + idle * 2);
+        assert_eq!(app.message, (app.text.ui.no_such_tab)("7"));
+        // The Enter typed for it opens no new tab...
+        type_keys(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.sessions.len(), 3);
+        assert_eq!(app.active, None);
+        // ...but only that one Enter, and only as the very next key.
+        type_keys(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.sessions.len(), 4);
+        app.active = None;
+        app.direct_requested = false;
+        type_keys(&mut app, &[KeyCode::Char('7')]);
+        app.expire_tab_number(Instant::now() + idle * 2);
+        type_keys(&mut app, &[KeyCode::Down, KeyCode::Enter]);
+        assert_eq!(app.sessions.len(), 5, "the Enter after another key opens");
     }
 
     #[test]
@@ -1543,6 +1638,7 @@ mod tests {
             tab_number: None,
             last_used: None,
             watchers: Default::default(),
+            late_enter: None,
         };
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         let l = key(KeyCode::Char('l'));
@@ -1604,6 +1700,7 @@ mod tests {
             tab_number: None,
             last_used: None,
             watchers: Default::default(),
+            late_enter: None,
         };
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         app.key(key(KeyCode::Char('t'))).unwrap();
