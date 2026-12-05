@@ -61,6 +61,22 @@ fn operation(future: impl Future<Output = Result<OperationResult>> + Send + 'sta
 pub struct Tabs {
     pub current: usize,
     pub titles: Vec<String>,
+    /// The latest load sample of the tab's server, kept by a watcher that
+    /// outlives this attachment; `None` shows no gauges.
+    pub gauges: Option<crate::remote::metrics::Slot>,
+}
+
+/// A sample older than this is drawn as no longer current.
+const GAUGES_STALE: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// What the gauges' row shows from `slot`: nothing yet, a current sample or
+/// an old one.
+fn gauges_view(slot: &crate::remote::metrics::Slot) -> crate::terminal::gauges::View {
+    let latest = *slot.lock().unwrap_or_else(|poison| poison.into_inner());
+    crate::terminal::gauges::View {
+        sample: latest.map(|(sample, _)| sample),
+        stale: latest.is_some_and(|(_, at)| at.elapsed() > GAUGES_STALE),
+    }
 }
 
 pub async fn run(
@@ -107,7 +123,14 @@ async fn run_inner(
     let Tabs {
         current: tab_index,
         titles,
+        gauges,
     } = tabs;
+    // The gauges' row is there from the start, filled in as samples come,
+    // so the shell is never resized for it in the middle of its output.
+    if let Some(slot) = &gauges {
+        footer = footer.with_gauges_row();
+        footer.set_gauges(gauges_view(slot));
+    }
     let mut current_title = titles
         .get(tab_index)
         .cloned()
@@ -200,6 +223,14 @@ async fn run_inner(
         if resized {
             viewport.resize(footer.content_rows(), cols);
             footer.reserve(session.parser.screen(), &mut output)?;
+        }
+        // The gauges follow every sample. Under a frozen view only their row
+        // is drawn again; otherwise the footer draws it with the rest.
+        if let Some(slot) = &gauges
+            && footer.set_gauges(gauges_view(slot))
+            && viewport.active()
+        {
+            footer.draw_gauges_only(&mut output)?;
         }
         if let Some(process) = &mut session.process {
             for _ in 0..4 {

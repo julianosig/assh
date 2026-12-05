@@ -172,3 +172,65 @@ fn a_runtime_path_cannot_forge_the_stopped_daemon_report() {
         "{stderr}"
     );
 }
+
+/// `agent metrics` prints samples without touching the runtime directory,
+/// and stops once nobody reads them. Off Linux it has nothing to sample.
+#[test]
+fn metrics_stream_samples_and_need_no_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("never-created");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_assh"))
+        .args(["agent", "--runtime"])
+        .arg(&runtime)
+        .arg("metrics")
+        .env("HOME", dir.path())
+        .env("ASSH_LANG", "en")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    // Killed and reaped whatever happens below.
+    let mut agent = Agent(child);
+    // The output is read on a thread, so every wait has a deadline.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = thread::spawn(move || {
+        let mut line = Vec::new();
+        let mut byte = [0];
+        while !line.ends_with(b"\n") && line.len() <= 160 {
+            match stdout.read(&mut byte) {
+                Ok(1) => line.push(byte[0]),
+                _ => break,
+            }
+        }
+        let _ = tx.send(line);
+        // Dropped here: nobody reads any more.
+    });
+    let line = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("no output in time");
+    reader.join().unwrap();
+    if cfg!(target_os = "linux") {
+        let line = String::from_utf8(line).unwrap();
+        let fields: Vec<&str> = line.trim_end().split(';').collect();
+        assert_eq!(fields.len(), 7, "{line}");
+        assert_eq!(fields[0], "1", "{line}");
+        assert!(
+            fields[1..].iter().all(|f| f.parse::<u64>().is_ok()),
+            "{line}"
+        );
+    } else {
+        assert!(line.is_empty(), "{line:?}");
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = agent.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "metrics kept running unread");
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(status.success(), "{status}");
+    assert!(!runtime.exists(), "the runtime directory was created");
+}

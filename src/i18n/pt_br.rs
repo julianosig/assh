@@ -142,6 +142,9 @@ pub static TEXT: Text = Text {
     },
     term: Term {
         tab_legend: |index, count, title: &str| format!("Aba {index} · {count} abertas: {title}"),
+        metrics_cpu: "CPU",
+        metrics_memory: "RAM",
+        metrics_disk: "DISCO",
         prefix_hint: "Ctrl+B → tecla",
         prefix_active: "PREFIXO ATIVO",
         tabs_title: "ABAS",

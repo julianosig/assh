@@ -3,6 +3,51 @@
 pub mod clipboard;
 pub mod share;
 
+/// Space on the filesystem that holds `path`, as `df` counts it: bytes in
+/// use, and bytes in use plus those an unprivileged user may still take.
+pub fn filesystem_usage(path: &std::path::Path) -> Option<(u64, u64)> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `path` is a NUL-terminated string that outlives the call, and
+    // `stat` points to writable memory sized for one `statvfs`.
+    if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: statvfs returned 0, so it filled in the whole structure.
+    let stat = unsafe { stat.assume_init() };
+    #[allow(
+        clippy::unnecessary_cast,
+        reason = "the field types differ between Linux and macOS"
+    )]
+    let (fragment, blocks, free, available) = (
+        stat.f_frsize as u64,
+        stat.f_blocks as u64,
+        stat.f_bfree as u64,
+        stat.f_bavail as u64,
+    );
+    let used = blocks.saturating_sub(free).checked_mul(fragment)?;
+    let total = used.checked_add(available.checked_mul(fragment)?)?;
+    Some((used, total))
+}
+
+/// Makes the program `command` starts lead a session of its own, with no
+/// controlling terminal: nothing it starts, an SSH `ProxyCommand` included,
+/// can read the user's terminal, and its whole group can be killed at once.
+pub fn detach_session(command: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: the closure runs between fork and exec and only calls setsid,
+    // which is async-signal-safe, without allocating.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
 /// The effective user id of this process.
 pub fn effective_uid() -> u32 {
     // SAFETY: geteuid has no preconditions and cannot fail.

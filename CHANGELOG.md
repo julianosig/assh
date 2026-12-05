@@ -27,6 +27,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   key (saved in `settings.json`) or the locale.
 - `assh help <command>...` prints the help of nested commands.
 - `assh c` is a short name for `assh connect`.
+- The attached terminal's footer shows the server's CPU, memory and disk
+  live, as coloured bars with human-readable numbers. They come from the new
+  `assh agent metrics` over a separate SSH connection per server; agents
+  installed before it need updating (`assh deploy`) to show them, and until
+  then the gauges stay empty. The row takes one line from the shell.
 - `assh connect --last` reopens the tab used most recently. A tab that
   fails to attach or whose shell ends does not take that place.
 - MIT license, contribution guide, security policy and this changelog.

@@ -103,6 +103,7 @@ enum Action {
 enum AgentAction {
     Serve,
     Attach { name: String },
+    Metrics,
     List,
     Kill { name: String },
 }
@@ -483,10 +484,26 @@ pub async fn run() -> Result<()> {
 }
 
 fn run_agent(runtime: Option<PathBuf>, action: AgentAction) -> Result<()> {
+    if let AgentAction::Metrics = action {
+        // Needs no runtime directory and must not create one. It sleeps
+        // between samples, so it runs where blocking is allowed; a stdout
+        // nobody drains cannot keep it alive past its lifetime.
+        if cfg!(target_os = "linux") {
+            std::thread::spawn(|| {
+                std::thread::sleep(crate::metrics::LIFETIME);
+                std::process::exit(0);
+            });
+        }
+        let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
+        return tokio::task::block_in_place(|| {
+            crate::metrics::stream(&mut std::io::stdout().lock(), &home)
+        });
+    }
     let dir = agent::runtime(runtime)?;
     match action {
         AgentAction::Serve => agent::serve(&dir),
         AgentAction::Attach { name } => agent::attach(&dir, name),
+        AgentAction::Metrics => Ok(()),
         AgentAction::List => agent::query(&dir, b'l', ""),
         AgentAction::Kill { name } => agent::query(&dir, b'k', &name),
     }

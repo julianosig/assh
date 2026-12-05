@@ -13,7 +13,10 @@ use std::{
 
 pub(crate) fn fixture(script: &str, tunnels: bool) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let routing = "#!/bin/sh\ncase \"$*\" in *'agent list'*) if [ -f \"$ASSH_TEST_DIR/remote-sessions.json\" ]; then cat \"$ASSH_TEST_DIR/remote-sessions.json\"; else printf '[]\\n'; fi; exit 0;; esac\n";
+    // `agent metrics` has a connection of its own: it repeats the lines in
+    // `metrics` when a test writes that file, and otherwise answers like an
+    // agent that does not know the command, so other tests never see it.
+    let routing = "#!/bin/sh\ncase \"$*\" in *'agent list'*) if [ -f \"$ASSH_TEST_DIR/remote-sessions.json\" ]; then cat \"$ASSH_TEST_DIR/remote-sessions.json\"; else printf '[]\\n'; fi; exit 0;; *'agent metrics'*) [ -f \"$ASSH_TEST_DIR/metrics\" ] || exit 2; printf '%s\\n' \"$$\" >> \"$ASSH_TEST_DIR/metrics-connections\"; while :; do cat \"$ASSH_TEST_DIR/metrics\" || exit 0; sleep 2; done;; esac\n";
     fs::write(
         dir.path().join("ssh"),
         script.replacen("#!/bin/sh\n", routing, 1),
@@ -496,6 +499,50 @@ fn a_tab_number_and_its_enter_in_one_read_switch_tabs_and_reach_no_shell() {
         "the number or its Enter reached a shell"
     );
     workspace.quit();
+}
+
+#[test]
+fn the_server_gauges_fill_the_footer_and_go_with_the_last_tab() {
+    let dir = fixture("#!/bin/sh\nexec /bin/sh -i\n", false);
+    fs::write(
+        dir.path().join("metrics"),
+        "1;8;355;3328599654;8267812454;47244640256;85899345920\n",
+    )
+    .unwrap();
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text("Tab 0 · 1 open");
+    workspace.wait_text("CPU 8×");
+    workspace.wait_text("3.1/7.7 GiB");
+    workspace.wait_text("44/80 GiB");
+    let connection = fs::read_to_string(dir.path().join("metrics-connections")).unwrap();
+    let pid = connection.lines().next().unwrap().to_string();
+    // The shell sees the row the gauges took: a terminal one line shorter.
+    workspace.send(b"stty size\n");
+    workspace.wait_text("23 120");
+    // The server's last tab ends, and its connection with it, for good.
+    workspace.send(b"\x04");
+    wait_until(|| history(dir.path()) == "[]");
+    wait_until(|| {
+        !Command::new("kill")
+            .args(["-0", &pid])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    });
+    let connections = |dir: &Path| {
+        fs::read_to_string(dir.join("metrics-connections"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    let before = connections(dir.path());
+    workspace.quit();
+    assert_eq!(
+        connections(dir.path()),
+        before,
+        "a connection was opened again"
+    );
 }
 
 #[test]

@@ -61,6 +61,10 @@ struct App {
     /// The tab used most recently in this run, saved for `connect --last`
     /// when assh ends rather than on every switch.
     last_used: Option<SavedSession>,
+    /// One connection per server that has tabs and has been attached to,
+    /// following its load for the terminal's gauges. Kept across tab
+    /// switches, dropped with the server's last tab.
+    watchers: std::collections::HashMap<String, crate::remote::metrics::Watcher>,
 }
 /// The digits typed so far, and the tabs they were typed against: a tab that
 /// ends meanwhile renumbers the rest, and the number would open another one.
@@ -383,6 +387,12 @@ impl App {
             }
         }
         true
+    }
+    /// Ends the connections of servers that no longer have a tab.
+    fn drop_unused_watchers(&mut self) {
+        let sessions = &self.sessions;
+        self.watchers
+            .retain(|host, _| sessions.iter().any(|s| &s.saved.host == host));
     }
     /// Marks a number typed against tabs that have changed since. It stays
     /// pending, so the Enter meant for it is used up instead of opening a
@@ -840,6 +850,7 @@ pub async fn run(
         backup: Background::default(),
         tab_number: None,
         last_used: None,
+        watchers: Default::default(),
     };
     app.save()?;
     app.back_up(local);
@@ -882,6 +893,7 @@ pub async fn run(
             app.message = notice;
         }
         app.drop_stale_tab_number();
+        app.drop_unused_watchers();
         // A locked interface attaches to nothing; the request waits.
         let direct_ready = if app.direct_requested && app.lock.is_none() {
             if let Some(i) = app.active {
@@ -923,6 +935,15 @@ pub async fn run(
                     .iter()
                     .map(|session| session.saved.display_title().to_string())
                     .collect();
+                let config = &app.config;
+                let gauges = Some(
+                    app.watchers
+                        .entry(saved.host.clone())
+                        .or_insert_with(|| {
+                            crate::remote::metrics::Watcher::start(config, &saved.host)
+                        })
+                        .slot(),
+                );
                 let mut metadata = app
                     .sessions
                     .iter()
@@ -963,7 +984,11 @@ pub async fn run(
                         config,
                         session,
                         &running,
-                        crate::terminal::direct::Tabs { current: i, titles },
+                        crate::terminal::direct::Tabs {
+                            current: i,
+                            titles,
+                            gauges,
+                        },
                         text,
                         idle,
                         |title| {
@@ -1238,6 +1263,7 @@ mod tests {
             backup: Background::default(),
             tab_number: None,
             last_used: None,
+            watchers: Default::default(),
         };
         app.engage_lock();
         app
@@ -1516,6 +1542,7 @@ mod tests {
             backup: Background::default(),
             tab_number: None,
             last_used: None,
+            watchers: Default::default(),
         };
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         let l = key(KeyCode::Char('l'));
@@ -1576,6 +1603,7 @@ mod tests {
             backup: Background::default(),
             tab_number: None,
             last_used: None,
+            watchers: Default::default(),
         };
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         app.key(key(KeyCode::Char('t'))).unwrap();

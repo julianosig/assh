@@ -769,6 +769,7 @@ mod tests {
             backup: crate::backup::Background::default(),
             tab_number: None,
             last_used: None,
+            watchers: Default::default(),
             port_prompt: None,
         };
         // Full layout: every key, grouped, above the notice.
@@ -855,6 +856,7 @@ mod tests {
             backup: crate::backup::Background::default(),
             tab_number: None,
             last_used: None,
+            watchers: Default::default(),
             port_prompt: Some(PortPrompt {
                 host: "dev".into(),
                 input: String::new(),
@@ -908,6 +910,7 @@ mod tests {
             backup: crate::backup::Background::default(),
             tab_number: None,
             last_used: None,
+            watchers: Default::default(),
             port_prompt: None,
         };
         for lang in Lang::ALL {
@@ -989,6 +992,7 @@ mod tests {
             backup: crate::backup::Background::default(),
             tab_number: None,
             last_used: None,
+            watchers: Default::default(),
             port_prompt: None,
         };
         let english = screen(&mut app, 120, 40).join("\n");
@@ -1064,6 +1068,7 @@ mod tests {
             backup: crate::backup::Background::default(),
             tab_number: None,
             last_used: None,
+            watchers: Default::default(),
             port_prompt: None,
         };
         for (port, enabled, state) in [
@@ -1208,6 +1213,7 @@ mod tests {
             backup: crate::backup::Background::default(),
             tab_number: None,
             last_used: None,
+            watchers: Default::default(),
             port_prompt: None,
         };
         for (name, failed) in [

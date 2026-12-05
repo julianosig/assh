@@ -141,6 +141,10 @@ pub struct Status {
 pub struct Term {
     /// The legend of the tab frame: position, tab count and title.
     pub tab_legend: fn(usize, usize, &str) -> String,
+    /// The server's gauges: processors with their count, memory, disk.
+    pub metrics_cpu: &'static str,
+    pub metrics_memory: &'static str,
+    pub metrics_disk: &'static str,
     pub prefix_hint: &'static str,
     pub prefix_active: &'static str,
     pub tabs_title: &'static str,

@@ -12,6 +12,7 @@ mod cli;
 mod config;
 mod hints;
 mod i18n;
+mod metrics;
 mod platform;
 mod remote;
 mod state;

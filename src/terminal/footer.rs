@@ -1,6 +1,7 @@
 //! Reserve help rows while forwarding the original terminal protocols.
 use crate::hints::{self, Row};
 use crate::i18n::Text;
+use crate::terminal::gauges;
 use crate::terminal::status::{Notice, Tone};
 use std::io::{self, Write};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -40,10 +41,14 @@ pub struct Footer {
     selection: bool,
     /// The catalog the frame and the help rows are drawn with.
     text: &'static Text,
+    /// The server's gauges and whether they have a row: decided when the
+    /// attachment starts, so the shell area never changes for them later.
+    gauges: gauges::View,
+    gauges_row: bool,
 }
 impl Footer {
     pub fn new(cols: u16, rows: u16, text: &'static Text) -> Self {
-        let content = content_rows(rows);
+        let content = content_rows(rows, false);
         Self {
             text,
             tabs: vec![],
@@ -65,10 +70,49 @@ impl Footer {
             needs_reserve: true,
             owned_screen: false,
             selection: false,
+            gauges: gauges::View::default(),
+            gauges_row: false,
         }
     }
     pub fn content_rows(&self) -> u16 {
-        content_rows(self.rows)
+        content_rows(self.rows, self.gauges_row)
+    }
+    /// Shows `view` in the gauges' row, if there is one. Returns whether
+    /// the row has to be drawn again.
+    pub fn set_gauges(&mut self, view: gauges::View) -> bool {
+        if view == self.gauges {
+            return false;
+        }
+        self.gauges = view;
+        self.dirty = self.dirty || self.gauges_row;
+        self.gauges_row
+    }
+    /// Draws the gauges' row alone and leaves the cursor hidden: for a
+    /// frozen view, where nothing else of the footer changed and the live
+    /// cursor and margins must not be restored over it.
+    pub fn draw_gauges_only(&self, out: &mut impl Write) -> io::Result<()> {
+        if !self.gauges_row || self.rows < GAUGES_MIN_ROWS {
+            return Ok(());
+        }
+        write!(
+            out,
+            "\x1b[?25l\x1b[?6l\x1b]8;;\x1b\\\x1b[{};1H\x1b[0;48;5;235;38;5;252m\x1b[2K{}\x1b[0m",
+            self.rows,
+            gauges::row(
+                &self.gauges,
+                self.text,
+                usize::from(self.cols.saturating_sub(1))
+            )
+        )?;
+        out.flush()
+    }
+    /// Gives the gauges a row of their own. Only before the attachment
+    /// draws anything: the shell area is sized once, with the row in it.
+    pub fn with_gauges_row(mut self) -> Self {
+        let old = self.content_rows();
+        self.gauges_row = true;
+        self.relayout(old);
+        self
     }
     pub fn header_rows(&self) -> u16 {
         header_rows(self.rows)
@@ -92,6 +136,12 @@ impl Footer {
         let old = self.content_rows();
         self.cols = cols;
         self.rows = rows;
+        self.relayout(old);
+        true
+    }
+    /// Moves the scroll margins from a shell area `old` rows tall to the
+    /// current one, keeping a margin the application set inside it.
+    fn relayout(&mut self, old: u16) {
         let content = self.content_rows();
         for margin in &mut self.margins {
             margin.top = margin.top.min(content.saturating_sub(1).max(1));
@@ -103,7 +153,6 @@ impl Footer {
         }
         self.dirty = true;
         self.needs_reserve = true;
-        true
     }
     pub fn invalidate(&mut self) {
         self.dirty = true;
@@ -502,13 +551,22 @@ impl Footer {
         }
         out.write_all(b"\x1b[?25l\x1b[?6l\x1b]8;;\x1b\\\x1b[0m\x1b[48;5;236m\x1b[38;5;252m")?;
         self.draw_header(host, out)?;
+        // The gauges take the last row, so status, keys and prompts stay
+        // where they always are.
+        let gauges = self.gauges_row && self.rows >= GAUGES_MIN_ROWS;
+        let help = height - u16::from(gauges);
         for offset in 0..height {
             write!(
                 out,
                 "\x1b[{};1H\x1b[0;48;5;235;38;5;252m\x1b[2K",
                 self.header_rows() + self.content_rows() + offset + 1
             )?;
-            self.draw_help_row(offset, height, host, status, prefix, out)?;
+            if offset < help {
+                self.draw_help_row(offset, help, host, status, prefix, out)?;
+            } else {
+                let width = usize::from(self.cols.saturating_sub(1));
+                out.write_all(gauges::row(&self.gauges, self.text, width).as_bytes())?;
+            }
         }
         self.restore(screen, out)?;
         out.flush()?;
@@ -789,8 +847,13 @@ fn essential_rows(text: &Text) -> Vec<Row<'_>> {
 fn header_rows(rows: u16) -> u16 {
     3.min(rows.saturating_sub(5))
 }
-pub fn content_rows(rows: u16) -> u16 {
-    rows.saturating_sub(header_rows(rows) + 3.min(rows.saturating_sub(2)))
+/// The fewest rows a terminal needs for the gauges to get a row.
+const GAUGES_MIN_ROWS: u16 = 12;
+fn footer_rows(rows: u16, gauges: bool) -> u16 {
+    3.min(rows.saturating_sub(2)) + u16::from(gauges && rows >= GAUGES_MIN_ROWS)
+}
+pub fn content_rows(rows: u16, gauges: bool) -> u16 {
+    rows.saturating_sub(header_rows(rows) + footer_rows(rows, gauges))
         .max(1)
 }
 /// The pieces of `text` a terminal draws in one place: a character with
