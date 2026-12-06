@@ -93,29 +93,36 @@ struct PortPrompt {
     error: String,
 }
 
-type WriteLanguage = dyn Fn(&Path, Lang) -> Result<()> + Send + Sync;
+type Write<T> = dyn Fn(&Path, T) -> Result<()> + Send + Sync;
 
-/// Saves the chosen language in the background, one write at a time, so the
+/// Saves a preference in the background, one write at a time, so the
 /// dashboard keeps drawing and reading keys while a file is synced to disk.
-struct LanguageSaver {
+/// Only the latest choice is written; an older one still pending is dropped.
+struct Saver<T> {
     dir: PathBuf,
     /// The latest choice not yet handed to a write; older ones are obsolete.
-    pending: Option<Lang>,
+    pending: Option<T>,
     running: Option<tokio::task::JoinHandle<Result<()>>>,
     /// Performs one write; replaced in tests to control its timing.
-    write: Arc<WriteLanguage>,
+    write: Arc<Write<T>>,
 }
+type LanguageSaver = Saver<Lang>;
 impl LanguageSaver {
     fn new(dir: &Path) -> Self {
+        Saver::with(dir, Arc::new(crate::state::save_language))
+    }
+}
+impl<T: Send + 'static> Saver<T> {
+    fn with(dir: &Path, write: Arc<Write<T>>) -> Self {
         Self {
             dir: dir.to_path_buf(),
             pending: None,
             running: None,
-            write: Arc::new(crate::state::save_language),
+            write,
         }
     }
-    fn request(&mut self, lang: Lang) {
-        self.pending = Some(lang);
+    fn request(&mut self, value: T) {
+        self.pending = Some(value);
     }
     /// Collects a write that has finished and starts the next one. Never
     /// waits for the disk. Returns the error of a write that failed.
@@ -131,12 +138,12 @@ impl LanguageSaver {
                 .err();
         }
         if self.running.is_none()
-            && let Some(lang) = self.pending.take()
+            && let Some(value) = self.pending.take()
         {
             let dir = self.dir.clone();
             let write = self.write.clone();
             self.running = Some(tokio::task::spawn_blocking(move || {
-                let saved = write(&dir, lang);
+                let saved = write(&dir, value);
                 // Wake the dashboard so it collects the result.
                 crate::terminal::async_io::changed();
                 saved
