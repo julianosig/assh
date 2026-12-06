@@ -9,6 +9,8 @@ pub static TEXT: Text = Text {
     keys: Keys {
         space: "Espaço",
         select: "selecionar",
+        header: "topo",
+        footer: "rodapé",
         open_ssh: "abrir SSH",
         mirror_port: "espelhar porta",
         reload: "recarregar",
@@ -104,6 +106,9 @@ pub static TEXT: Text = Text {
         language_changed: |name: &str| format!("Idioma: {name}. Salvo para a próxima abertura."),
         language_not_saved: |error: &str| {
             format!("O idioma mudou, mas não foi possível salvá-lo: {error}")
+        },
+        layout_not_saved: |error: &str| {
+            format!("O layout mudou, mas não foi possível salvá-lo: {error}")
         },
         last_not_saved: |error: &str| {
             format!("Não foi possível lembrar esta aba como a última: {error}")

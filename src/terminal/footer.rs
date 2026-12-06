@@ -45,10 +45,13 @@ pub struct Footer {
     /// attachment starts, so the shell area never changes for them later.
     gauges: gauges::View,
     gauges_row: bool,
+    /// Which parts of the frame are shown; chosen before the attachment
+    /// draws anything, like the gauges' row.
+    chrome: Chrome,
 }
 impl Footer {
     pub fn new(cols: u16, rows: u16, text: &'static Text) -> Self {
-        let content = content_rows(rows, false);
+        let content = content_rows(rows, false, Chrome::default());
         Self {
             text,
             tabs: vec![],
@@ -72,10 +75,19 @@ impl Footer {
             selection: false,
             gauges: gauges::View::default(),
             gauges_row: false,
+            chrome: Chrome::default(),
         }
     }
     pub fn content_rows(&self) -> u16 {
-        content_rows(self.rows, self.gauges_row)
+        content_rows(self.rows, self.gauges_row, self.chrome)
+    }
+    /// Shows or hides the tab frame and the footer. Only before the
+    /// attachment draws anything: the shell area is sized once with it.
+    pub fn with_chrome(mut self, chrome: Chrome) -> Self {
+        let old = self.content_rows();
+        self.chrome = chrome;
+        self.relayout(old);
+        self
     }
     /// Shows `view` in the gauges' row, if there is one. Returns whether
     /// the row has to be drawn again.
@@ -91,7 +103,7 @@ impl Footer {
     /// frozen view, where nothing else of the footer changed and the live
     /// cursor and margins must not be restored over it.
     pub fn draw_gauges_only(&self, out: &mut impl Write) -> io::Result<()> {
-        if !self.gauges_row || self.rows < GAUGES_MIN_ROWS {
+        if !self.gauges_row || !self.chrome.footer || self.rows < GAUGES_MIN_ROWS {
             return Ok(());
         }
         write!(
@@ -115,7 +127,7 @@ impl Footer {
         self
     }
     pub fn header_rows(&self) -> u16 {
-        header_rows(self.rows)
+        header_rows(self.rows, self.chrome)
     }
     pub fn set_tabs(&mut self, current: usize, titles: Vec<String>) {
         self.tabs = titles;
@@ -546,15 +558,18 @@ impl Footer {
         let height = self
             .rows
             .saturating_sub(self.content_rows() + self.header_rows());
-        if height == 0 {
+        if height == 0 && self.header_rows() == 0 {
+            self.dirty = false;
             return Ok(());
         }
         out.write_all(b"\x1b[?25l\x1b[?6l\x1b]8;;\x1b\\\x1b[0m\x1b[48;5;236m\x1b[38;5;252m")?;
+        // The header is drawn even when the footer is hidden, and the other
+        // way round.
         self.draw_header(host, out)?;
         // The gauges take the last row, so status, keys and prompts stay
         // where they always are.
-        let gauges = self.gauges_row && self.rows >= GAUGES_MIN_ROWS;
-        let help = height - u16::from(gauges);
+        let gauges = self.gauges_row && self.chrome.footer && self.rows >= GAUGES_MIN_ROWS;
+        let help = height.saturating_sub(u16::from(gauges));
         for offset in 0..height {
             write!(
                 out,
@@ -585,13 +600,47 @@ impl Footer {
         let line = fit(&format!("{label}{text}"), self.cols.saturating_sub(1));
         write!(
             out,
-            "\x1b[?6l\x1b[0m\x1b[48;5;236m\x1b[38;5;252m\x1b[{};1H\x1b[2K{}\x1b[?25h",
-            self.header_rows() + self.content_rows() + 1,
+            // A hyperlink the shell left open must not take the prompt in.
+            "\x1b[?6l\x1b]8;;\x1b\\\x1b[0m\x1b[48;5;236m\x1b[38;5;252m\x1b[{};1H\x1b[2K{}\x1b[?25h",
+            self.prompt_row(),
             line
         )?;
         out.flush()?;
         self.invalidate();
         Ok(())
+    }
+    /// The row a prompt is typed on: the footer's first, or, with the footer
+    /// hidden, the shell's last, which the caller paints back afterwards.
+    fn prompt_row(&self) -> u16 {
+        self.header_rows()
+            .saturating_add(self.content_rows())
+            .saturating_add(1)
+            .min(self.rows)
+    }
+    /// Paints the shell's last row back from `screen`, after a prompt wrote
+    /// over it with the footer hidden.
+    pub fn repaint_prompt_row(
+        &self,
+        screen: &vt100::Screen,
+        out: &mut impl Write,
+    ) -> io::Result<()> {
+        if self.chrome.footer {
+            return Ok(());
+        }
+        let row = self.prompt_row() - self.header_rows() - 1;
+        write!(
+            out,
+            // The row comes back without the shell's open hyperlink, which
+            // the restore below opens again for what the shell writes next.
+            "\x1b[?25l\x1b[?6l\x1b]8;;\x1b\\\x1b[0m\x1b[{};1H\x1b[2K",
+            self.prompt_row()
+        )?;
+        if let Some(line) = screen.rows_formatted(0, self.cols).nth(usize::from(row)) {
+            out.write_all(line.as_ref())?;
+        }
+        out.write_all(b"\x1b[0m")?;
+        self.restore(screen, out)?;
+        out.flush()
     }
     fn draw_header(&self, host: &str, out: &mut impl Write) -> io::Result<()> {
         let height = self.header_rows();
@@ -787,6 +836,8 @@ fn help_rows(text: &Text) -> Vec<Vec<Row<'_>>> {
                 ("[ ]", k.switch),
                 ("0-99", k.open),
                 (",", k.rename),
+                ("h", k.header),
+                ("f", k.footer),
             ],
         },
         Row {
@@ -810,6 +861,8 @@ fn help_rows(text: &Text) -> Vec<Vec<Row<'_>>> {
                     ("[ ]", k.switch),
                     ("0-99", k.open),
                     (",", k.rename_short),
+                    ("h", k.header),
+                    ("f", k.footer),
                 ],
             },
             Row {
@@ -844,16 +897,39 @@ fn essential_rows(text: &Text) -> Vec<Row<'_>> {
     }]
 }
 
-fn header_rows(rows: u16) -> u16 {
+/// Which parts of the attached terminal's frame are shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Chrome {
+    /// The tab frame at the top.
+    pub header: bool,
+    /// Status, keys and gauges at the bottom.
+    pub footer: bool,
+}
+impl Default for Chrome {
+    fn default() -> Self {
+        Self {
+            header: true,
+            footer: true,
+        }
+    }
+}
+
+fn header_rows(rows: u16, chrome: Chrome) -> u16 {
+    if !chrome.header {
+        return 0;
+    }
     3.min(rows.saturating_sub(5))
 }
 /// The fewest rows a terminal needs for the gauges to get a row.
 const GAUGES_MIN_ROWS: u16 = 12;
-fn footer_rows(rows: u16, gauges: bool) -> u16 {
+fn footer_rows(rows: u16, gauges: bool, chrome: Chrome) -> u16 {
+    if !chrome.footer {
+        return 0;
+    }
     3.min(rows.saturating_sub(2)) + u16::from(gauges && rows >= GAUGES_MIN_ROWS)
 }
-pub fn content_rows(rows: u16, gauges: bool) -> u16 {
-    rows.saturating_sub(header_rows(rows) + footer_rows(rows, gauges))
+pub fn content_rows(rows: u16, gauges: bool, chrome: Chrome) -> u16 {
+    rows.saturating_sub(header_rows(rows, chrome) + footer_rows(rows, gauges, chrome))
         .max(1)
 }
 /// The pieces of `text` a terminal draws in one place: a character with
@@ -1265,6 +1341,13 @@ mod tests {
                 );
                 for key in [" d ", "[ ]", "0-99", " , "] {
                     assert!(tabs.contains(key), "{cols}: {key:?} in {tabs:?}");
+                }
+                // The frame's keys come last and are there once there is room.
+                if cols >= 120 {
+                    for (key, label) in [(" h ", t.keys.header), (" f ", t.keys.footer)] {
+                        assert!(tabs.contains(key), "{cols}: {key:?} in {tabs:?}");
+                        assert!(tabs.contains(label), "{cols}: {label:?} in {tabs:?}");
+                    }
                 }
                 for key in [" p ", " g ", " t ", " m ", " r ", " q "] {
                     assert!(session.contains(key), "{cols}: {key:?} in {session:?}");
@@ -1861,5 +1944,105 @@ mod tests {
         f.rename_current("Produção".into());
         feed(&mut f, &mut l, &mut p, b"\x1b[2J");
         assert!(p.screen().rows(0, 90).next().unwrap().contains("Produção"));
+    }
+
+    #[test]
+    fn hiding_the_frame_gives_its_rows_to_the_shell() {
+        let text = Lang::En.text();
+        let content = |header, footer, gauges: bool| {
+            let mut f = Footer::new(120, 30, text).with_chrome(Chrome { header, footer });
+            if gauges {
+                f = f.with_gauges_row();
+            }
+            f.content_rows()
+        };
+        assert_eq!(content(true, true, false), 24);
+        assert_eq!(content(false, true, false), 27);
+        assert_eq!(content(true, false, false), 27);
+        assert_eq!(content(false, false, false), 30);
+        // The gauges belong to the footer and go with it.
+        assert_eq!(content(true, true, true), 23);
+        assert_eq!(content(true, false, true), 27);
+        // Tiny terminals keep at least one row of shell, whatever is shown.
+        for rows in 1..8 {
+            for header in [false, true] {
+                for footer in [false, true] {
+                    let f = Footer::new(40, rows, text).with_chrome(Chrome { header, footer });
+                    assert!(f.content_rows() >= 1);
+                    assert!(f.content_rows() + f.header_rows() <= rows.max(1));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_hidden_is_not_drawn_and_the_rest_still_is() {
+        for lang in Lang::ALL {
+            what_is_hidden_is_not_drawn_in(lang);
+        }
+    }
+    fn what_is_hidden_is_not_drawn_in(lang: Lang) {
+        let text = lang.text();
+        let legend = (text.term.tab_legend)(0, 1, "web");
+        let chip = text.term.prefix_hint;
+        let screen = |chrome: Chrome| {
+            // With the gauges' row too, which goes with the footer.
+            let mut f = Footer::new(90, 20, text)
+                .with_chrome(chrome)
+                .with_gauges_row();
+            f.set_tabs(0, vec!["web".into()]);
+            let logical = crate::terminal::parser::new_parser(f.content_rows(), 90);
+            let mut physical = crate::terminal::parser::new_parser(20, 90);
+            let mut out = vec![];
+            f.draw(
+                logical.screen(),
+                "web",
+                &Notice::ok("ready"),
+                false,
+                &mut out,
+            )
+            .unwrap();
+            physical.process(&out);
+            physical.screen().contents()
+        };
+        let both = screen(Chrome::default());
+        assert!(both.contains(&legend) && both.contains(chip), "{both}");
+        let no_footer = screen(Chrome {
+            header: true,
+            footer: false,
+        });
+        assert!(no_footer.contains(&legend), "{no_footer}");
+        assert!(!no_footer.contains(chip), "{no_footer}");
+        let no_header = screen(Chrome {
+            header: false,
+            footer: true,
+        });
+        assert!(!no_header.contains(&legend), "{no_header}");
+        assert!(no_header.contains(chip), "{no_header}");
+        let none = screen(Chrome {
+            header: false,
+            footer: false,
+        });
+        assert!(none.trim().is_empty(), "{none:?}");
+    }
+
+    #[test]
+    fn with_the_header_hidden_the_shell_starts_at_the_first_row() {
+        let f = Footer::new(90, 20, Lang::En.text()).with_chrome(Chrome {
+            header: false,
+            footer: true,
+        });
+        assert_eq!(f.header_rows(), 0);
+        // A click on the first row is the shell's first row, unchanged.
+        assert_eq!(
+            f.input(b"\x1b[<0;5;1M").as_deref(),
+            Some(&b"\x1b[<0;5;1M"[..])
+        );
+        // With the footer hidden, a prompt goes on the last row.
+        let f = Footer::new(90, 20, Lang::En.text()).with_chrome(Chrome {
+            header: true,
+            footer: false,
+        });
+        assert_eq!(f.prompt_row(), 20);
     }
 }

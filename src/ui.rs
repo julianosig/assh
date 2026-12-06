@@ -67,6 +67,9 @@ struct App {
     watchers: std::collections::HashMap<String, crate::remote::metrics::Watcher>,
     /// Until when an Enter belongs to a number that opened nothing.
     late_enter: Option<Instant>,
+    /// Which parts of the attached terminal's frame are shown; kept across
+    /// attachments and saved when it changes.
+    chrome: crate::terminal::footer::Chrome,
 }
 /// The digits typed so far, and the tabs they were typed against: a tab that
 /// ends meanwhile renumbers the rest, and the number would open another one.
@@ -111,6 +114,15 @@ impl LanguageSaver {
     fn new(dir: &Path) -> Self {
         Saver::with(dir, Arc::new(crate::state::save_language))
     }
+}
+/// Saves which parts of the attached terminal's frame are hidden.
+fn chrome_saver(dir: &Path) -> Saver<crate::terminal::footer::Chrome> {
+    Saver::with(
+        dir,
+        Arc::new(|dir: &Path, chrome: crate::terminal::footer::Chrome| {
+            crate::state::save_hidden(dir, !chrome.header, !chrome.footer)
+        }),
+    )
 }
 impl<T: Send + 'static> Saver<T> {
     fn with(dir: &Path, write: Arc<Write<T>>) -> Self {
@@ -884,6 +896,9 @@ pub async fn run(
         .or_else(|| tunnels.iter().position(|t| t.mirror.is_some()))
         .unwrap_or(0);
     let auto_lock_seconds = config.auto_lock_seconds;
+    // The frame as it was left; reading the file blocks.
+    let (hide_header, hide_footer) =
+        tokio::task::block_in_place(|| crate::state::saved_hidden(store.dir()));
     let mut app = App {
         config,
         hosts,
@@ -907,6 +922,10 @@ pub async fn run(
         last_used: None,
         watchers: Default::default(),
         late_enter: None,
+        chrome: crate::terminal::footer::Chrome {
+            header: !hide_header,
+            footer: !hide_footer,
+        },
     };
     app.save()?;
     app.back_up(local);
@@ -918,6 +937,7 @@ pub async fn run(
     let mut refresh = tokio::time::interval(Duration::from_millis(100));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut saver = LanguageSaver::new(app.store.dir());
+    let mut chrome_saver = chrome_saver(app.store.dir());
     // The loop runs in a block so that every way out of it, errors included,
     // reaches the code below that waits for pending writes.
     let outcome: Result<()> = async {
@@ -927,6 +947,9 @@ pub async fn run(
         }
         if let Some(error) = saver.poll().await {
             app.message = (app.text.ui.language_not_saved)(&error.to_string());
+        }
+        if let Some(error) = chrome_saver.poll().await {
+            app.message = (app.text.ui.layout_not_saved)(&error.to_string());
         }
         if app.enforce_idle() {
             discard_pending_input()?;
@@ -992,6 +1015,7 @@ pub async fn run(
                     .iter()
                     .map(|session| session.saved.display_title().to_string())
                     .collect();
+                let chosen = Arc::new(std::sync::Mutex::new(app.chrome));
                 let config = &app.config;
                 let gauges = Some(
                     app.watchers
@@ -1015,6 +1039,7 @@ pub async fn run(
                 let text = app.text;
                 let idle = &mut app.idle;
                 let mut save_error = None;
+                let mut chrome_error = None;
                 let supervisor = async {
                     let mut timer = tokio::time::interval(Duration::from_millis(100));
                     loop {
@@ -1025,6 +1050,9 @@ pub async fn run(
                                 // wait for the user to leave the terminal.
                                 if let Some(error) = saver.poll().await {
                                     save_error = Some(error);
+                                }
+                                if let Some(error) = chrome_saver.poll().await {
+                                    chrome_error = Some(error);
                                 }
                                 crate::tunnel::tick_all(config, tunnels, store)?;
                                 for session in before.iter_mut().chain(after.iter_mut()) {
@@ -1045,6 +1073,7 @@ pub async fn run(
                             current: i,
                             titles,
                             gauges,
+                            chrome: chosen.clone(),
                         },
                         text,
                         idle,
@@ -1063,6 +1092,13 @@ pub async fn run(
                     result
                 };
                 let result = tokio::try_join!(supervisor, direct).map(|(_, result)| result);
+                // A frame chosen in the attachment is kept and saved, whatever
+                // ended it.
+                let chosen = *chosen.lock().unwrap_or_else(|poison| poison.into_inner());
+                if chosen != app.chrome {
+                    app.chrome = chosen;
+                    chrome_saver.request(chosen);
+                }
                 // A tab left with its transport open, after output arrived
                 // over it, was usable: it is the one `connect --last` opens.
                 // One that failed, ended, or was still connecting is not.
@@ -1089,6 +1125,9 @@ pub async fn run(
                 }
                 if let Some(error) = save_error {
                     app.message = (app.text.ui.language_not_saved)(&error.to_string());
+                }
+                if let Some(error) = chrome_error {
+                    app.message = (app.text.ui.layout_not_saved)(&error.to_string());
                 }
                 terminal = ratatui::init();
                 events = Some(crate::terminal::async_io::TerminalFd::duplicate(0)?);
@@ -1120,6 +1159,11 @@ pub async fn run(
                     }
                     Ok(crate::terminal::direct::Exit::Quit) => {
                         running.store(false, Ordering::Relaxed)
+                    }
+                    Ok(crate::terminal::direct::Exit::Relayout) => {
+                        // The same tab, attached again with the new frame.
+                        app.active = Some(i);
+                        app.direct_requested = true;
                     }
                     Ok(crate::terminal::direct::Exit::Next) => app.cycle(1),
                     Ok(crate::terminal::direct::Exit::Previous) => app.cycle(-1),
@@ -1187,6 +1231,7 @@ pub async fn run(
         saver.request(lang);
     }
     let unsaved = saver.finish().await;
+    let chrome_unsaved = chrome_saver.finish().await;
     // Saved before anything else can fail, so a run that ends in an error
     // still remembers its last tab. Sealing and syncing the vault blocks, so
     // it runs where blocking is allowed.
@@ -1201,6 +1246,9 @@ pub async fn run(
         .save_tunnels(&crate::tunnel::saved(&app.tunnels))?;
     if let Some(error) = unsaved {
         anyhow::bail!((app.text.ui.language_not_saved)(&error.to_string()));
+    }
+    if let Some(error) = chrome_unsaved {
+        anyhow::bail!((app.text.ui.layout_not_saved)(&error.to_string()));
     }
     last_saved.map_err(|error| anyhow::anyhow!((app.text.ui.last_not_saved)(&error.to_string())))
 }
@@ -1322,6 +1370,7 @@ mod tests {
             last_used: None,
             watchers: Default::default(),
             late_enter: None,
+            chrome: Default::default(),
         };
         app.engage_lock();
         app
@@ -1646,6 +1695,7 @@ mod tests {
             last_used: None,
             watchers: Default::default(),
             late_enter: None,
+            chrome: Default::default(),
         };
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         let l = key(KeyCode::Char('l'));
@@ -1708,6 +1758,7 @@ mod tests {
             last_used: None,
             watchers: Default::default(),
             late_enter: None,
+            chrome: Default::default(),
         };
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         app.key(key(KeyCode::Char('t'))).unwrap();

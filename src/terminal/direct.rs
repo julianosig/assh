@@ -35,6 +35,10 @@ pub enum Exit {
     Next,
     Previous,
     Select(usize),
+    /// The tab frame or the footer was shown or hidden: the caller attaches
+    /// this same tab again, which lays the screen out anew as a tab switch
+    /// does. The choice itself is in [`Tabs::chrome`].
+    Relayout,
 }
 
 enum OperationResult {
@@ -64,6 +68,9 @@ pub struct Tabs {
     /// The latest load sample of the tab's server, kept by a watcher that
     /// outlives this attachment; `None` shows no gauges.
     pub gauges: Option<crate::remote::metrics::Slot>,
+    /// Which parts of the frame are shown. A toggle writes the new choice
+    /// here at once, so the caller keeps it whatever ends the attachment.
+    pub chrome: std::sync::Arc<std::sync::Mutex<crate::terminal::footer::Chrome>>,
 }
 
 /// A sample older than this is drawn as no longer current.
@@ -98,6 +105,7 @@ pub async fn run(
             | Exit::Next
             | Exit::Previous
             | Exit::Select(_)
+            | Exit::Relayout
             | Exit::Locked)
     ) {
         session.status = SessionStatus::SavedConnected;
@@ -124,7 +132,11 @@ async fn run_inner(
         current: tab_index,
         titles,
         gauges,
+        chrome: chosen,
     } = tabs;
+    // The frame this attachment is laid out with.
+    let chrome = *chosen.lock().unwrap_or_else(|poison| poison.into_inner());
+    footer = footer.with_chrome(chrome);
     // The gauges' row is there from the start, filled in as samples come,
     // so the shell is never resized for it in the middle of its output.
     if let Some(slot) = &gauges {
@@ -175,6 +187,8 @@ async fn run_inner(
     // lives in this loop, so a number and its Enter that arrive in one read
     // are handled like keys typed one by one.
     let mut tab_number: Option<String> = None;
+    // Whether a change of the frame waits to be applied.
+    let mut relayout = false;
     // When the number opens by itself, if no other digit comes first.
     let mut number_due: Option<Instant> = None;
     // Until when an Enter is taken as meant for a number that opened
@@ -302,6 +316,9 @@ async fn run_inner(
                 }
             }
         }
+        // A frame change asked for: the tab is attached again with it, but
+        // never in the middle of a sequence of the shell's output, nor while
+        // a transfer it would cancel is under way.
         if footer.boundary() {
             if live_requested {
                 viewport.live();
@@ -353,6 +370,19 @@ async fn run_inner(
             () = idle.wait() => return Ok(Exit::Locked),
         }
         output.clear();
+        // A change of the frame asked for is applied once what the shell
+        // sent so far is on screen, the stream is at a safe point, and no
+        // paste or transfer would be cut short by attaching again.
+        if relayout
+            && footer.boundary()
+            && pending.is_none()
+            && paste.is_idle()
+            // A shortcut or a tab number half typed finishes first.
+            && !prefix
+            && tab_number.is_none()
+        {
+            return Ok(Exit::Relayout);
+        }
         let mut bytes = [0; 8192];
         let escape_deadline = paste
             .escape_since
@@ -537,6 +567,18 @@ async fn run_inner(
                 }
                 match byte {
                     b't' => return Ok(Exit::Tunnel),
+                    // Applied once the stream is at a safe point and no
+                    // transfer is under way, below.
+                    b'h' | b'f' => {
+                        let mut wanted = chosen.lock().unwrap_or_else(|poison| poison.into_inner());
+                        if byte == b'h' {
+                            wanted.header = !wanted.header;
+                        } else {
+                            wanted.footer = !wanted.footer;
+                        }
+                        // Toggled back before it applied: nothing to redo.
+                        relayout = *wanted != chrome;
+                    }
                     b'd' => return Ok(Exit::Dashboard),
                     b'q' => return Ok(Exit::Quit),
                     b']' | b'/' => return Ok(Exit::Next),
@@ -831,7 +873,31 @@ fn number_key(digits: &mut String, byte: u8, tabs: usize) -> NumberKey {
     }
 }
 
+/// Asks for a line in the footer's first row. With the footer hidden it is
+/// asked over the shell's last row, which is painted back afterwards.
 async fn prompt(
+    label: &str,
+    footer: &mut crate::terminal::footer::Footer,
+    screen: &vt100::Screen,
+    input: &crate::terminal::async_io::TerminalFd,
+    display: &crate::terminal::async_io::TerminalFd,
+    idle: &mut Idle,
+) -> Result<Option<String>> {
+    let answer = prompt_line(label, footer, screen, input, display, idle).await;
+    // Locked meanwhile: the lock covers the screen, and a display that
+    // stopped reading must not hold it back.
+    if matches!(answer, Ok(None)) {
+        return answer;
+    }
+    let mut output = Vec::new();
+    footer.repaint_prompt_row(screen, &mut output)?;
+    tokio::select! {
+        written = display.write_all(&output) => written?,
+        () = idle.wait() => return Ok(None),
+    }
+    answer
+}
+async fn prompt_line(
     label: &str,
     footer: &mut crate::terminal::footer::Footer,
     screen: &vt100::Screen,

@@ -23,6 +23,9 @@ pub struct Keys {
     /// The name of the space bar.
     pub space: &'static str,
     pub select: &'static str,
+    /// Show or hide the tab frame, and the footer, of the attached terminal.
+    pub header: &'static str,
+    pub footer: &'static str,
     pub open_ssh: &'static str,
     pub mirror_port: &'static str,
     pub reload: &'static str,
@@ -108,6 +111,7 @@ pub struct Ui {
     pub resume_failed_tab: fn(usize, u32, &str) -> String,
     pub language_changed: fn(&str) -> String,
     pub language_not_saved: fn(&str) -> String,
+    pub layout_not_saved: fn(&str) -> String,
     pub last_not_saved: fn(&str) -> String,
     pub tab_number: fn(&str) -> String,
     pub no_such_tab: fn(&str) -> String,

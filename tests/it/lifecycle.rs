@@ -555,6 +555,44 @@ fn the_server_gauges_fill_the_footer_and_go_with_the_last_tab() {
 }
 
 #[test]
+fn the_frame_and_the_footer_hide_and_the_choice_is_kept() {
+    let dir = fixture("#!/bin/sh\nexec /bin/sh -i\n", false);
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text("Tab 0 · 1 open");
+    // 30 rows: three for the frame, three for the footer, one for gauges.
+    workspace.send(b"stty size\n");
+    workspace.wait_text("23 120");
+    // Without the footer (and its gauges): the shell runs to the last row.
+    // The scroll region the terminal gets says the tab is attached again.
+    workspace.send(b"\x02f");
+    workspace.wait_text("\x1b[4;30r");
+    workspace.send(b"stty size\n");
+    workspace.wait_text("27 120");
+    // Without the frame as well: the whole terminal.
+    workspace.send(b"\x02h");
+    workspace.wait_text("\x1b[1;30r");
+    workspace.send(b"stty size\n");
+    workspace.wait_text("30 120");
+    // Renaming still asks, on the last line, with the footer hidden.
+    workspace.send(b"\x02,");
+    workspace.wait_text("Tab name");
+    workspace.send(b"hidden-rename\r");
+    wait_until(|| history(dir.path()).contains("hidden-rename"));
+    workspace.quit();
+    // The next start keeps both hidden.
+    let mut restarted = Workspace::start_mode(dir.path(), true);
+    restarted.wait_text("\x1b[1;30r");
+    restarted.send(b"stty size\n");
+    restarted.wait_text("30 120");
+    // And the footer comes back on request.
+    restarted.send(b"\x02f");
+    restarted.wait_text("\x1b[1;26r");
+    restarted.send(b"stty size\n");
+    restarted.wait_text("26 120");
+    restarted.quit();
+}
+
+#[test]
 fn ctrl_d_closes_tab_but_dashboard_detach_keeps_it() {
     let dir = fixture(
         "#!/bin/sh\nprintf '%s\\n' \"$$\" >> \"$ASSH_TEST_DIR/starts\"\nexec /bin/sh -i\n",

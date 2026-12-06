@@ -771,6 +771,7 @@ mod tests {
             last_used: None,
             watchers: Default::default(),
             late_enter: None,
+            chrome: Default::default(),
             port_prompt: None,
         };
         // Full layout: every key, grouped, above the notice.
@@ -859,6 +860,7 @@ mod tests {
             last_used: None,
             watchers: Default::default(),
             late_enter: None,
+            chrome: Default::default(),
             port_prompt: Some(PortPrompt {
                 host: "dev".into(),
                 input: String::new(),
@@ -914,6 +916,7 @@ mod tests {
             last_used: None,
             watchers: Default::default(),
             late_enter: None,
+            chrome: Default::default(),
             port_prompt: None,
         };
         for lang in Lang::ALL {
@@ -997,6 +1000,7 @@ mod tests {
             last_used: None,
             watchers: Default::default(),
             late_enter: None,
+            chrome: Default::default(),
             port_prompt: None,
         };
         let english = screen(&mut app, 120, 40).join("\n");
@@ -1074,6 +1078,7 @@ mod tests {
             last_used: None,
             watchers: Default::default(),
             late_enter: None,
+            chrome: Default::default(),
             port_prompt: None,
         };
         for (port, enabled, state) in [
@@ -1220,6 +1225,7 @@ mod tests {
             last_used: None,
             watchers: Default::default(),
             late_enter: None,
+            chrome: Default::default(),
             port_prompt: None,
         };
         for (name, failed) in [

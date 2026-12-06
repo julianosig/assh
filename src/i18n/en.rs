@@ -9,6 +9,8 @@ pub static TEXT: Text = Text {
     keys: Keys {
         space: "Space",
         select: "select",
+        header: "top",
+        footer: "footer",
         open_ssh: "open SSH",
         mirror_port: "mirror port",
         reload: "reload",
@@ -104,6 +106,9 @@ pub static TEXT: Text = Text {
         language_changed: |name: &str| format!("Language: {name}. Saved for the next start."),
         language_not_saved: |error: &str| {
             format!("The language changed, but it could not be saved: {error}")
+        },
+        layout_not_saved: |error: &str| {
+            format!("The layout changed, but it could not be saved: {error}")
         },
         last_not_saved: |error: &str| {
             format!("Could not remember this tab as the last one: {error}")

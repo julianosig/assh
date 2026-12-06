@@ -27,6 +27,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   key (saved in `settings.json`) or the locale.
 - `assh help <command>...` prints the help of nested commands.
 - `assh c` is a short name for `assh connect`.
+- `Ctrl+B`, `h` hides or shows the attached terminal's tab frame and
+  `Ctrl+B`, `f` its footer; both choices are remembered.
 - The attached terminal's footer shows the server's CPU, memory and disk
   live, as coloured bars with human-readable numbers. They come from the new
   `assh agent metrics` over a separate SSH connection per server. The row

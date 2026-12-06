@@ -298,7 +298,7 @@ impl Store {
         if saved_last_tab(&self.dir).as_deref() == Some(&fingerprint) {
             return Ok(());
         }
-        update_settings(&self.dir, LAST_TAB, fingerprint)
+        update_settings(&self.dir, &[(LAST_TAB, fingerprint.into())])
     }
     /// After a password change the state key is new, and so is every
     /// fingerprint: the hint written under `old_key` is written again under
@@ -526,18 +526,41 @@ fn read_settings(dir: &Path) -> Settings {
 
 /// Changes the preferences file and keeps everything else in it. Writers in
 /// this process take turns; the instance lock keeps other processes out.
-fn update_settings(dir: &Path, field: &str, value: String) -> Result<()> {
+fn update_settings(dir: &Path, fields: &[(&str, serde_json::Value)]) -> Result<()> {
     static TURN: Mutex<()> = Mutex::new(());
     let _turn = TURN.lock().unwrap_or_else(|poison| poison.into_inner());
     let mut settings = read_settings(dir);
-    settings.insert(field.to_string(), value.into());
+    for (field, value) in fields {
+        settings.insert(field.to_string(), value.clone());
+    }
     write_json(&settings_path(dir), &settings)
+}
+
+/// Whether the attached terminal hides its tab frame and its footer.
+const HIDE_HEADER: &str = "hide_header";
+const HIDE_FOOTER: &str = "hide_footer";
+
+/// Saves which parts of the attached terminal's frame are hidden, both in
+/// one write. Off the async runtime: it syncs the file to disk.
+pub fn save_hidden(dir: &Path, header: bool, footer: bool) -> Result<()> {
+    update_settings(
+        dir,
+        &[(HIDE_HEADER, header.into()), (HIDE_FOOTER, footer.into())],
+    )
+}
+
+/// Which parts of the frame were hidden, as (header, footer). Anything
+/// missing or malformed counts as shown. It reads a file.
+pub fn saved_hidden(dir: &Path) -> (bool, bool) {
+    let settings = read_settings(dir);
+    let flag = |name| settings.get(name).and_then(serde_json::Value::as_bool) == Some(true);
+    (flag(HIDE_HEADER), flag(HIDE_FOOTER))
 }
 
 /// Saves the language chosen in the dashboard. Call it while the [`Store`]
 /// of `dir` is open, and off the async runtime: it syncs the file to disk.
 pub fn save_language(dir: &Path, lang: Lang) -> Result<()> {
-    update_settings(dir, LANGUAGE, lang.code().to_string())
+    update_settings(dir, &[(LANGUAGE, lang.code().into())])
 }
 
 /// The last tab's fingerprint in the preferences file, if it looks like one.
@@ -1406,6 +1429,12 @@ mod tests {
         assert!(store.last().unwrap().is_none());
         assert_eq!(saved_language(dir.path()), Some(Lang::PtBr));
         store.set_last(&tab).unwrap();
+        assert_eq!(saved_language(dir.path()), Some(Lang::PtBr));
+        assert_eq!(store.last().unwrap().unwrap().name, "assh-secret-name");
+        // The frame's choices are kept beside them, and read on their own.
+        assert_eq!(saved_hidden(dir.path()), (false, false));
+        save_hidden(dir.path(), true, false).unwrap();
+        assert_eq!(saved_hidden(dir.path()), (true, false));
         assert_eq!(saved_language(dir.path()), Some(Lang::PtBr));
         assert_eq!(store.last().unwrap().unwrap().name, "assh-secret-name");
         // Not a fingerprint: no last tab, no error.
