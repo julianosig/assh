@@ -1168,6 +1168,22 @@ fn an_idle_dashboard_locks_and_only_the_password_brings_it_back() {
 }
 
 #[test]
+fn a_paste_that_never_ends_does_not_hold_up_the_dashboard() {
+    // A terminal that stops in the middle of a paste: the dashboard must
+    // keep running, and so lock on time.
+    let dir = fixture("#!/bin/sh\nexec sleep 30\n", false);
+    lock_after(dir.path(), 2);
+    let mut workspace = Workspace::start(dir.path());
+    workspace.wait_text("dashboard");
+    workspace.send(b"\x1b[200~half a paste");
+    workspace.wait_text("LOCKED");
+    // Until the paste ends, what follows belongs to it.
+    workspace.send(b"\x1b[201~");
+    workspace.send(b"\x03");
+    wait_until(|| workspace.child.try_wait().unwrap().is_some());
+}
+
+#[test]
 fn an_idle_terminal_locks_and_nothing_typed_at_the_lock_reaches_the_server() {
     let dir = fixture(
         "#!/bin/sh\nprintf 'x\\n' >> \"$ASSH_TEST_DIR/starts\"\nprintf 'READY\\r\\n'\n( while printf '.'; do sleep 0.2; done ) &\nwhile read line; do printf '%s\\n' \"$line\" >> \"$ASSH_TEST_DIR/input\"; done\n",
