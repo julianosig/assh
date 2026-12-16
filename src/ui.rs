@@ -67,6 +67,9 @@ struct App {
     watchers: std::collections::HashMap<String, crate::remote::metrics::Watcher>,
     /// Until when an Enter belongs to a number that opened nothing.
     late_enter: Option<Instant>,
+    /// Keys typed after a number in the read that switched tabs, for the
+    /// tab it opens.
+    carried_input: Vec<u8>,
     /// Which parts of the attached terminal's frame are shown; kept across
     /// attachments and saved when it changes.
     chrome: crate::terminal::footer::Chrome,
@@ -995,6 +998,7 @@ pub async fn run(
         last_used: None,
         watchers: Default::default(),
         late_enter: None,
+        carried_input: Vec::new(),
         chrome: crate::terminal::footer::Chrome {
             header: !hide_header,
             footer: !hide_footer,
@@ -1170,6 +1174,7 @@ pub async fn run(
                                 .late_enter
                                 .take()
                                 .filter(|until| Instant::now() < *until),
+                            input: std::mem::take(&mut app.carried_input),
                         },
                         text,
                         idle,
@@ -1283,7 +1288,11 @@ pub async fn run(
                     Ok(crate::terminal::direct::Exit::Select {
                         tab: index,
                         typed_enter,
-                    }) if index < app.sessions.len() => app.select_by_number(index, typed_enter),
+                        rest,
+                    }) if index < app.sessions.len() => {
+                        app.select_by_number(index, typed_enter);
+                        app.carried_input = rest;
+                    }
                     Ok(_) => app.active = None,
                     Err(error) => {
                         app.failed_to_open(
@@ -1547,6 +1556,7 @@ mod tests {
             last_used: None,
             watchers: Default::default(),
             late_enter: None,
+            carried_input: Vec::new(),
             chrome: Default::default(),
         };
         app.engage_lock();
@@ -1935,6 +1945,7 @@ mod tests {
             last_used: None,
             watchers: Default::default(),
             late_enter: None,
+            carried_input: Vec::new(),
             chrome: Default::default(),
         };
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
@@ -1998,6 +2009,7 @@ mod tests {
             last_used: None,
             watchers: Default::default(),
             late_enter: None,
+            carried_input: Vec::new(),
             chrome: Default::default(),
         };
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);

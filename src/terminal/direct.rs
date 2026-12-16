@@ -37,9 +37,12 @@ pub enum Exit {
     /// Opens the tab with this number. `typed_enter` says the number was
     /// confirmed with Enter; otherwise the Enter that may follow is still
     /// the number's.
+    /// `rest` holds the keys that came after the number in the same read:
+    /// they belong to the tab it opens.
     Select {
         tab: usize,
         typed_enter: bool,
+        rest: Vec<u8>,
     },
     /// The tab frame or the footer was shown or hidden: the caller attaches
     /// this same tab again, which lays the screen out anew as a tab switch
@@ -80,6 +83,8 @@ pub struct Tabs {
     /// Until when an Enter that comes first is taken as meant for the tab
     /// number that opened this tab, and dropped.
     pub late_enter: Option<Instant>,
+    /// Keys that came after the number, in the read that opened this tab.
+    pub input: Vec<u8>,
 }
 
 /// A sample older than this is drawn as no longer current.
@@ -143,6 +148,7 @@ async fn run_inner(
         gauges,
         chrome: chosen,
         late_enter: reserved_enter,
+        input: mut carried,
     } = tabs;
     // The frame this attachment is laid out with.
     let chrome = *chosen.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -411,62 +417,72 @@ async fn run_inner(
         let number_deadline = number_due
             .filter(|_| tab_number.is_some())
             .map(tokio::time::Instant::from_std);
-        let n = tokio::select! {
-            n = input.read(&mut bytes) => n?,
-            _ = async { if let Some(deadline) = number_deadline { tokio::time::sleep_until(deadline).await; } else { std::future::pending::<()>().await; } } => {
-                // The lock comes first, and an Esc still being told apart
-                // from a sequence decides before the number does.
-                if idle.expired() {
-                    return Ok(Exit::Locked);
-                }
-                // A sequence still arriving (an Esc, a paste's opener) is
-                // settled first: it may end the number.
-                let since = *number_postponed.get_or_insert_with(Instant::now);
-                if skipping.is_some() && since.elapsed() < std::time::Duration::from_millis(250) {
-                    number_due = Some(Instant::now() + std::time::Duration::from_millis(31));
-                    continue;
-                }
-                skipping = None;
-                number_escape = None;
-                number_postponed = None;
-                number_due = None;
-                footer.invalidate();
-                if let Some(mut digits) = tab_number.take() {
-                    match number_key(&mut digits, b'\r', titles_len) {
-                        NumberKey::Open(index) if index != tab_index => {
-                            return Ok(Exit::Select {
-                                tab: index,
-                                typed_enter: false,
-                            });
-                        }
-                        // This very tab: nothing to switch, but the Enter
-                        // that may follow is still the number's.
-                        NumberKey::Open(_) => {
-                            late_enter = Some(Instant::now() + LATE_ENTER);
-                        }
-                        NumberKey::Missing(typed) => {
-                            status = Notice::error((t.no_such_tab)(&typed));
-                            late_enter = Some(Instant::now() + LATE_ENTER);
-                        }
-                        _ => {}
+        // Keys typed after a number in the read that switched to this tab
+        // come first, as if they had just been read here.
+        let n = if !carried.is_empty() {
+            let n = carried.len().min(bytes.len());
+            bytes[..n].copy_from_slice(&carried[..n]);
+            carried.drain(..n);
+            n
+        } else {
+            tokio::select! {
+                n = input.read(&mut bytes) => n?,
+                _ = async { if let Some(deadline) = number_deadline { tokio::time::sleep_until(deadline).await; } else { std::future::pending::<()>().await; } } => {
+                    // The lock comes first, and an Esc still being told apart
+                    // from a sequence decides before the number does.
+                    if idle.expired() {
+                        return Ok(Exit::Locked);
                     }
-                }
-                continue;
-            },
-            _ = async { if let Some(deadline) = lone_escape { tokio::time::sleep_until(deadline).await; } else { std::future::pending::<()>().await; } } => {
-                skipping = None;
-                number_escape = None;
-                tab_number = None;
-                footer.invalidate();
-                continue;
-            },
-            () = idle.wait() => return Ok(Exit::Locked),
-            _ = refresh.tick() => { continue; },
-            _ = crate::terminal::async_io::CHANGED.notified() => { continue; },
-            _ = async { if let Some(deadline) = escape_deadline { tokio::time::sleep_until(deadline).await; } else { std::future::pending::<()>().await; } } => {
-                if let Some(bytes) = paste.flush_escape() { if viewport.active() { live_requested=true; } else { write_input(session, &bytes)?; } }
-                continue;
-            },
+                    // A sequence still arriving (an Esc, a paste's opener) is
+                    // settled first: it may end the number.
+                    let since = *number_postponed.get_or_insert_with(Instant::now);
+                    if skipping.is_some() && since.elapsed() < std::time::Duration::from_millis(250) {
+                        number_due = Some(Instant::now() + std::time::Duration::from_millis(31));
+                        continue;
+                    }
+                    skipping = None;
+                    number_escape = None;
+                    number_postponed = None;
+                    number_due = None;
+                    footer.invalidate();
+                    if let Some(mut digits) = tab_number.take() {
+                        match number_key(&mut digits, b'\r', titles_len) {
+                            NumberKey::Open(index) if index != tab_index => {
+                                return Ok(Exit::Select {
+                                    tab: index,
+                                    typed_enter: false,
+                                    rest: vec![],
+                                });
+                            }
+                            // This very tab: nothing to switch, but the Enter
+                            // that may follow is still the number's.
+                            NumberKey::Open(_) => {
+                                late_enter = Some(Instant::now() + LATE_ENTER);
+                            }
+                            NumberKey::Missing(typed) => {
+                                status = Notice::error((t.no_such_tab)(&typed));
+                                late_enter = Some(Instant::now() + LATE_ENTER);
+                            }
+                            _ => {}
+                        }
+                    }
+                    continue;
+                },
+                _ = async { if let Some(deadline) = lone_escape { tokio::time::sleep_until(deadline).await; } else { std::future::pending::<()>().await; } } => {
+                    skipping = None;
+                    number_escape = None;
+                    tab_number = None;
+                    footer.invalidate();
+                    continue;
+                },
+                () = idle.wait() => return Ok(Exit::Locked),
+                _ = refresh.tick() => { continue; },
+                _ = crate::terminal::async_io::CHANGED.notified() => { continue; },
+                _ = async { if let Some(deadline) = escape_deadline { tokio::time::sleep_until(deadline).await; } else { std::future::pending::<()>().await; } } => {
+                    if let Some(bytes) = paste.flush_escape() { if viewport.active() { live_requested=true; } else { write_input(session, &bytes)?; } }
+                    continue;
+                },
+            }
         };
         if n == 0 {
             return Ok(Exit::Dashboard);
@@ -555,6 +571,7 @@ async fn run_inner(
                             return Ok(Exit::Select {
                                 tab: index,
                                 typed_enter: true,
+                                rest: queue.drain(..).collect(),
                             });
                         }
                         continue;
@@ -622,6 +639,7 @@ async fn run_inner(
                             return Ok(Exit::Select {
                                 tab: index,
                                 typed_enter: false,
+                                rest: queue.drain(..).collect(),
                             });
                         }
                         // Also on this very tab: the Enter that may follow

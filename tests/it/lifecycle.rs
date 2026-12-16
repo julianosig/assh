@@ -478,9 +478,15 @@ fn a_tab_number_and_its_enter_in_one_read_switch_tabs_and_reach_no_shell() {
     workspace.wait_text("tab saved");
     workspace.send(b"n");
     workspace.wait_text("Tab 1 · 2 open");
-    // The prefix, the number and Enter, as one write.
-    workspace.send(b"\x020\r");
+    // The prefix, the number and Enter, as one write; what follows them in
+    // that write goes to the tab they open.
+    workspace.send(b"\x020\rcarried\r");
     workspace.wait_text("Tab 0 · 2 open");
+    wait_until(|| {
+        fs::read_to_string(dir.path().join("typed"))
+            .unwrap_or_default()
+            .contains("carried")
+    });
     // A mouse report the terminal sends between the digit and Enter does
     // not end the number.
     workspace.send(b"\x021\x1b[<35;10;5M\r");
@@ -515,7 +521,7 @@ fn a_tab_number_and_its_enter_in_one_read_switch_tabs_and_reach_no_shell() {
     let typed = typed.replace("\x1b[200~", "").replace("\x1b[201~", "");
     assert_eq!(
         typed.trim_end(),
-        "pastedmarker",
+        "carried\npastedmarker",
         "the number or its Enter reached a shell"
     );
     workspace.quit();
