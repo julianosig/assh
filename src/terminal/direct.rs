@@ -200,6 +200,7 @@ async fn run_inner(
     // Until when an Enter is taken as meant for a number that opened
     // nothing by itself, instead of reaching the shell.
     let mut late_enter: Option<Instant> = reserved_enter;
+    let mut replies = Replies::default();
     // Since when the number has been waiting for a sequence to settle; one
     // whose end never comes stops being waited for.
     let mut number_postponed: Option<Instant> = None;
@@ -470,10 +471,10 @@ async fn run_inner(
         // number skipped can be handed back to the paste handling below.
         let mut queue: std::collections::VecDeque<u8> = bytes[..n].iter().copied().collect();
         while let Some(byte) = queue.pop_front() {
-            // Only the very next key may be the late Enter. Sequences the
-            // terminal sends by itself, such as a mouse report, are not keys
-            // and leave it waiting.
-            if late_enter.is_some() && byte != 0x1b && paste.is_idle() && skipping.is_none() {
+            // Only the very next key may be the late Enter. Replies the
+            // terminal sends by itself, such as a mouse report or a colour,
+            // are not keys and leave it waiting.
+            if late_enter.is_some() && replies.key_ends(byte) {
                 let until = late_enter.take();
                 if matches!(byte, b'\r' | b'\n')
                     && until.is_some_and(|until| Instant::now() < until)
@@ -1088,8 +1089,126 @@ impl PasteRouter {
     }
 }
 
+/// Tells keys from replies the terminal sends by itself, byte by byte,
+/// for the Enter a tab number reserves.
+#[derive(Default)]
+struct Replies {
+    state: ReplyState,
+    /// The parameters of a control sequence so far.
+    params: Vec<u8>,
+}
+#[derive(Default, PartialEq)]
+enum ReplyState {
+    #[default]
+    Ground,
+    Escape,
+    Control,
+    /// An OSC, DCS, APC or PM string, up to BEL or ST.
+    Text,
+    TextEscape,
+}
+impl Replies {
+    /// Whether `byte` completes a key: a plain byte, or the last byte of a
+    /// key's sequence such as an arrow. The bytes of a report (mouse,
+    /// cursor, focus, device attributes) or of a string never do.
+    fn key_ends(&mut self, byte: u8) -> bool {
+        match self.state {
+            ReplyState::Ground if byte == 0x1b => {
+                self.state = ReplyState::Escape;
+                false
+            }
+            ReplyState::Ground => true,
+            ReplyState::Escape => match byte {
+                b'[' => {
+                    self.state = ReplyState::Control;
+                    self.params.clear();
+                    false
+                }
+                b']' | b'P' | b'_' | b'^' => {
+                    self.state = ReplyState::Text;
+                    false
+                }
+                // Alt with a key, or SS3 arrows: a key either way.
+                _ => {
+                    self.state = ReplyState::Ground;
+                    byte != b'O'
+                }
+            },
+            ReplyState::Control if (0x40..=0x7e).contains(&byte) => {
+                self.state = ReplyState::Ground;
+                let report = self.params.first() == Some(&b'<')
+                    || self.params.first() == Some(&b'?')
+                    || matches!(byte, b'R' | b'I' | b'O' | b'c' | b'n' | b't' | b'y');
+                !report
+            }
+            ReplyState::Control => {
+                if self.params.len() < 32 {
+                    self.params.push(byte);
+                }
+                false
+            }
+            ReplyState::Text if byte == 0x07 => {
+                self.state = ReplyState::Ground;
+                false
+            }
+            ReplyState::Text if byte == 0x1b => {
+                self.state = ReplyState::TextEscape;
+                false
+            }
+            ReplyState::Text => false,
+            ReplyState::TextEscape => {
+                self.state = if byte == b'\\' {
+                    ReplyState::Ground
+                } else {
+                    ReplyState::Text
+                };
+                false
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_keys_spend_the_reserved_enter_and_terminal_replies_do_not() {
+        let keys = |bytes: &[u8]| {
+            let mut replies = Replies::default();
+            bytes.iter().filter(|&&byte| replies.key_ends(byte)).count()
+        };
+        // Replies: mouse, cursor position, focus, device attributes, an
+        // OSC colour ended by BEL and by ST, a DCS string.
+        for reply in [
+            &b"\x1b[<35;10;5M"[..],
+            b"\x1b[12;40R",
+            b"\x1b[I",
+            b"\x1b[?62;22c",
+            b"\x1b]11;rgb:0000/0000/0000\x07",
+            b"\x1b]10;rgb:ffff/ffff/ffff\x1b\\",
+            b"\x1bP1$r0m\x1b\\",
+        ] {
+            assert_eq!(keys(reply), 0, "{reply:?}");
+        }
+        // Keys: plain bytes, Enter, an arrow in both forms, a function key,
+        // Alt with a letter.
+        for key in [
+            &b"a"[..],
+            b"\r",
+            b"\x1b[A",
+            b"\x1bOA",
+            b"\x1b[15~",
+            b"\x1bx",
+        ] {
+            assert_eq!(keys(key), 1, "{key:?}");
+        }
+        // A reply followed by Enter leaves the Enter as the first key.
+        let mut replies = Replies::default();
+        let first = b"\x1b]11;rgb:0/0/0\x07\r"
+            .iter()
+            .position(|&byte| replies.key_ends(byte));
+        assert_eq!(first, Some(15));
+    }
+
     use super::*;
     #[test]
     fn sequences_end_where_the_terminal_ends_them() {
