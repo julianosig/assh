@@ -181,7 +181,11 @@ impl Decoder {
         if self.drop_opener && self.lock_drop && self.opener_pending() {
             return None;
         }
-        let wait = if self.pending.len() >= 3 && PASTE_START.starts_with(&self.pending) {
+        // One dropped for another reason, such as a tab switch, gives up
+        // as a paste would.
+        let wait = if self.drop_opener && self.opener_pending() {
+            PASTE_STALL
+        } else if self.pending.len() >= 3 && PASTE_START.starts_with(&self.pending) {
             OPENER_WAIT
         } else {
             ESCAPE_WAIT
@@ -298,7 +302,13 @@ impl Decoder {
     }
 
     fn drop_paste_for(&mut self, lock: bool) {
-        if lock && (self.paste.is_some() || self.opener_pending()) {
+        // What was dropped before, for another reason, keeps that reason:
+        // it gives up once it stops, lock or not.
+        let new = match &self.paste {
+            Some(_) => !self.dropping,
+            None => self.opener_pending() && !self.drop_opener,
+        };
+        if lock && new {
             self.lock_drop = true;
         }
         if let Some(paste) = &mut self.paste {
@@ -932,5 +942,33 @@ mod tests {
             decoder.next(),
             Some(key(KeyCode::Char('w'), KeyModifiers::NONE))
         );
+    }
+
+    #[test]
+    fn what_was_dropped_for_another_reason_still_gives_up_at_the_lock() {
+        let now = Instant::now();
+        // Given up by a tab number, then the lock comes within the stall.
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b[200~x", now);
+        decoder.keep_paste();
+        decoder.drop_paste();
+        decoder.discard();
+        assert!(decoder.discarding().is_none());
+        assert!(decoder.escape_deadline().is_some());
+        // An opener a tab switch handed over waits as long as a paste.
+        let mut decoder = Decoder::default();
+        decoder.drop_opener_under_way(2, false, now);
+        assert_eq!(decoder.escape_deadline(), Some(now + PASTE_STALL));
+        decoder.expire(now + ESCAPE_WAIT * 2);
+        decoder.feed(b"200~secret\x1b[201~w", now);
+        assert_eq!(
+            decoder.next(),
+            Some(key(KeyCode::Char('w'), KeyModifiers::NONE))
+        );
+        decoder.discard();
+        let mut decoder = Decoder::default();
+        decoder.drop_opener_under_way(3, false, now);
+        decoder.discard();
+        assert_eq!(decoder.escape_deadline(), Some(now + PASTE_STALL));
     }
 }

@@ -445,13 +445,10 @@ async fn run_inner(
                     }
                     // The start of a paste's opener the number had set aside:
                     // whoever reads next drops the paste it opens.
-                    if let Some((sequence, _)) = skipping.take()
-                        && let Some(len) = sequence.opener_len()
-                        && paste.is_idle()
-                    {
-                        paste_shared = 10 + len;
-                        paste_state.store(paste_shared, std::sync::atomic::Ordering::Relaxed);
-                    }
+                    let opener = skipping
+                        .take()
+                        .and_then(|(sequence, _)| sequence.opener_len())
+                        .filter(|_| paste.is_idle());
                     number_escape = None;
                     number_postponed = None;
                     number_due = None;
@@ -459,6 +456,9 @@ async fn run_inner(
                     if let Some(mut digits) = tab_number.take() {
                         match number_key(&mut digits, b'\r', titles_len) {
                             NumberKey::Open(index) if index != tab_index => {
+                                if let Some(len) = opener {
+                                    paste_state.store(10 + len, std::sync::atomic::Ordering::Relaxed);
+                                }
                                 return Ok(Exit::Select {
                                     tab: index,
                                     typed_enter: false,
@@ -476,6 +476,15 @@ async fn run_inner(
                             }
                             _ => {}
                         }
+                    }
+                    // Staying here, the opener goes back to this tab's paste
+                    // handling, so the paste's rest is read as a paste.
+                    if let Some(len) = opener {
+                        for &byte in &b"\x1b[200~"[..usize::from(len)] {
+                            paste.push(byte);
+                        }
+                        paste_shared = paste.shared_state();
+                        paste_state.store(paste_shared, std::sync::atomic::Ordering::Relaxed);
                     }
                     continue;
                 },
@@ -1173,9 +1182,16 @@ impl PasteRouter {
                 .paste_since
                 .map(|since| since + crate::ui::input::PASTE_STALL);
         }
+        // Three bytes of a paste's opener are not a key: the rest is waited
+        // for as long as a paste's.
+        let wait = if self.candidate.len() >= 3 && b"\x1b[200~".starts_with(&self.candidate) {
+            crate::ui::input::PASTE_STALL
+        } else {
+            std::time::Duration::from_millis(30)
+        };
         self.escape_since
             .filter(|_| !self.candidate.is_empty())
-            .map(|time| time + std::time::Duration::from_millis(30))
+            .map(|time| time + wait)
     }
     /// What this tab shares of what it read, for the dashboard to go on
     /// from when the tab stops: 1 + the bytes of a paste's closing marker
@@ -1498,6 +1514,26 @@ mod tests {
         assert!(router.flush_escape().is_none());
         assert!(router.is_idle());
         assert!(matches!(router.push(b'q'), Some(PasteEvent::Bytes(bytes)) if bytes == b"q"));
+    }
+
+    #[test]
+    fn the_start_of_an_opener_in_a_tab_waits_as_long_as_a_paste() {
+        let mut router = PasteRouter::default();
+        for &byte in b"\x1b[20" {
+            assert!(router.push(byte).is_none());
+        }
+        let since = router.escape_since.unwrap();
+        assert_eq!(
+            router.deadline(),
+            Some(since + crate::ui::input::PASTE_STALL)
+        );
+        let mut router = PasteRouter::default();
+        router.push(0x1b);
+        let since = router.escape_since.unwrap();
+        assert_eq!(
+            router.deadline(),
+            Some(since + std::time::Duration::from_millis(30))
+        );
     }
 
     #[test]
