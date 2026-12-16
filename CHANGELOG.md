@@ -79,7 +79,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - A paste the terminal leaves unfinished no longer stops the dashboard,
-  so it keeps watching the tabs and still locks on time.
+  so it keeps watching the tabs and still locks on time; a tab about to
+  open waits a moment for the rest of a paste that has begun, so its
+  lines never reach the shell as typed keys.
+- Keys that arrive behind replies the terminal sends by itself, such as
+  cursor positions, no longer wait in the dashboard to act later: an
+  Enter there could open a tab when the dashboard came back, and a `q`
+  typed with the password could quit it.
+- The dashboard starts, and reads its keys from the terminal, when the
+  password comes from a pipe; it failed with "Failed to initialize input
+  reader" on macOS.
 - A tab whose shell exited cleanly while its server could not be asked
   whether the shell ended keeps waiting for that answer across a restart,
   so a shell removed meanwhile with `agent kill` is not started anew.
