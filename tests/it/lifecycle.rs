@@ -229,14 +229,17 @@ impl Workspace {
             })
             .unwrap();
         let mut command = if piped {
-            // Asked twice on a new state directory, so given twice.
+            // Asked twice on a new state directory, so given twice. From a
+            // file, as a password is never put in the environment.
+            let passwords = dir.join("passwords");
+            fs::write(&passwords, format!("{PASSWORD}\n{PASSWORD}\n")).unwrap();
             let mut shell = CommandBuilder::new("/bin/sh");
             shell.args([
                 "-c",
-                "printf '%s\\n%s\\n' \"$ASSH_TEST_PASSWORD\" \"$ASSH_TEST_PASSWORD\" | exec \"$0\" \"$@\"",
+                "exec \"$0\" \"$@\" < \"$ASSH_TEST_PASSWORDS\"",
                 env!("CARGO_BIN_EXE_assh"),
             ]);
-            shell.env("ASSH_TEST_PASSWORD", PASSWORD);
+            shell.env("ASSH_TEST_PASSWORDS", &passwords);
             shell
         } else {
             CommandBuilder::new(env!("CARGO_BIN_EXE_assh"))
