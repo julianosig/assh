@@ -405,7 +405,9 @@ fn c_last_reopens_the_tab_used_most_recently_but_not_one_that_failed() {
     // A tab that never attached does not become the last one.
     let mut workspace = Workspace::start_args(dir.path(), &["c", "fixture", "--name", "broken"]);
     wait_until(|| attached("broken") > 0);
-    workspace.wait_text("refused");
+    // assh's own report of the failure, not just the server's words: quit
+    // before assh saw the exit, the tab would still look usable.
+    workspace.wait_text("Could not resume tab");
     workspace.quit();
     // Nor does one left while it was still reconnecting.
     let mut workspace = Workspace::start_args(dir.path(), &["c", "fixture", "--name", "flaky"]);
