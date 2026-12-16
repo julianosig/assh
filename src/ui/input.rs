@@ -508,6 +508,20 @@ fn parse_string(bytes: &[u8]) -> Parsed {
 }
 
 fn parse_csi(bytes: &[u8]) -> Parsed {
+    // A fresh Escape before the final byte starts a sequence of its own:
+    // the unfinished one is dropped, and the new one, maybe a paste's
+    // opener, is read whole.
+    if let Some(at) = bytes[2..].iter().position(|&byte| byte == 0x1b)
+        && !bytes[2..2 + at]
+            .iter()
+            .any(|byte| (0x40..=0x7e).contains(byte))
+        && bytes.get(2) != Some(&b'M')
+    {
+        return Parsed::Done {
+            event: None,
+            len: 2 + at,
+        };
+    }
     // A legacy mouse report: three raw bytes follow `ESC [ M`.
     if bytes.get(2) == Some(&b'M') {
         return if bytes.len() < 6 {
@@ -986,5 +1000,17 @@ mod tests {
             decoder.next(),
             Some(key(KeyCode::Char('w'), KeyModifiers::NONE))
         );
+    }
+
+    #[test]
+    fn a_fresh_escape_starts_over_an_opener_held_at_the_lock() {
+        let now = Instant::now();
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b[", now);
+        decoder.drop_paste_at_lock();
+        // An independent paste after the unlock: read whole, not as keys.
+        decoder.feed(b"\x1b[200~ls\x1b[201~", now);
+        assert_eq!(decoder.next(), Some(Event::Paste("ls".into())));
+        assert!(decoder.next().is_none());
     }
 }

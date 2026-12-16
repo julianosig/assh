@@ -243,6 +243,13 @@ async fn run_inner(
     let mut pending: Option<Operation> = None;
     let mut refresh = tokio::time::interval(std::time::Duration::from_millis(100));
     while running.load(std::sync::atomic::Ordering::Relaxed) {
+        // What a pending number set aside of a paste's opener is shared
+        // too, so that it is not lost whatever ends this attachment.
+        let state = shared_state(&paste, skipping.as_ref().map(|(sequence, _)| *sequence));
+        if state != paste_shared {
+            paste_shared = state;
+            paste_state.store(state, std::sync::atomic::Ordering::Relaxed);
+        }
         if idle.expired() {
             return Ok(Exit::Locked);
         }
@@ -1145,6 +1152,13 @@ impl PasteRouter {
             }
             return None;
         }
+        // A fresh Escape starts a sequence of its own: what came before it
+        // goes on as it was.
+        if byte == 27 && self.candidate.len() >= 2 {
+            let before = std::mem::replace(&mut self.candidate, vec![27]);
+            self.escape_since = Some(Instant::now());
+            return Some(PasteEvent::Bytes(before));
+        }
         if !self.candidate.is_empty() || byte == 27 {
             self.candidate.push(byte);
             // An opener that advances waits anew for its rest.
@@ -1229,6 +1243,18 @@ impl PasteRouter {
             return Some(std::mem::take(&mut self.candidate));
         }
         None
+    }
+}
+
+/// What a tab shares of a paste it is reading (see
+/// `PasteRouter::shared_state`), counting an opener a pending number set
+/// aside.
+fn shared_state(paste: &PasteRouter, skipping: Option<Sequence>) -> u8 {
+    match paste.shared_state() {
+        0 => skipping
+            .and_then(Sequence::opener_len)
+            .map_or(0, |len| 10 + len),
+        state => state,
     }
 }
 
@@ -1534,6 +1560,23 @@ mod tests {
         assert_eq!(
             router.deadline(),
             Some(since + std::time::Duration::from_millis(30))
+        );
+    }
+
+    #[test]
+    fn what_a_number_set_aside_is_shared_and_a_fresh_escape_starts_over() {
+        let router = PasteRouter::default();
+        assert_eq!(shared_state(&router, Some(Sequence::PastePrefix(2))), 14);
+        assert_eq!(shared_state(&router, Some(Sequence::Text)), 0);
+        assert_eq!(shared_state(&router, None), 0);
+        let mut router = PasteRouter::default();
+        let mut events = vec![];
+        for &byte in b"\x1b[\x1b[200~ls\x1b[201~" {
+            events.extend(router.push(byte));
+        }
+        assert!(
+            matches!(&events[..], [PasteEvent::Bytes(before), PasteEvent::Paste(text)]
+            if before == b"\x1b[" && text == b"ls")
         );
     }
 
