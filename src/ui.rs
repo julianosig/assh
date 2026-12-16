@@ -956,9 +956,17 @@ fn sync_ending(app: &App, saved: &mut Vec<(String, String)>) {
     }
 }
 
+/// Drops every event crossterm has, also those behind replies the
+/// terminal sent by itself, each of which a poll sets aside on its own.
 fn discard_pending_input() -> Result<()> {
-    while poll_now()? {
-        event::read()?;
+    let mut empty = 0;
+    while empty < PARSED_POLLS {
+        if poll_now()? {
+            event::read()?;
+            empty = 0;
+        } else {
+            empty += 1;
+        }
     }
     Ok(())
 }

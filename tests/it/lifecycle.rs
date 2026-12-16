@@ -1235,6 +1235,33 @@ fn with_the_password_from_a_pipe_an_unfinished_paste_does_not_hold_up_the_dashbo
 }
 
 #[test]
+fn keys_behind_terminal_replies_at_the_lock_are_dropped_on_unlock() {
+    // The password, then thirty cursor positions and `q`, in one write:
+    // what comes after the password belongs to nobody, so the `q` must
+    // not quit the dashboard that reappears.
+    let dir = fixture("#!/bin/sh\nexec sleep 30\n", false);
+    lock_after(dir.path(), 3);
+    let mut workspace = Workspace::start(dir.path());
+    workspace.wait_text("LOCKED");
+    let mut keys = format!("{PASSWORD}\r").into_bytes();
+    for _ in 0..30 {
+        keys.extend(b"\x1b[12;40R");
+    }
+    keys.push(b'q');
+    workspace.send(&keys);
+    workspace.wait_text("dashboard");
+    // A key typed now comes after anything still queued: once it has
+    // acted, a queued `q` would have quit.
+    workspace.send(b"l");
+    wait_until(|| {
+        fs::read_to_string(dir.path().join("state/settings.json"))
+            .is_ok_and(|saved| saved.contains("pt-BR"))
+    });
+    assert!(workspace.child.try_wait().unwrap().is_none(), "q quit");
+    workspace.quit();
+}
+
+#[test]
 fn a_paste_that_never_ends_does_not_hold_up_the_dashboard() {
     // A terminal that stops in the middle of a paste: the dashboard must
     // keep running, and so lock on time.
