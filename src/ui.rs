@@ -444,9 +444,9 @@ impl App {
             return false;
         }
         let opened = self.open_tab_number();
-        if !opened {
-            self.late_enter = Some(now + LATE_ENTER);
-        }
+        // Whether it opened a tab or not, the Enter that may follow is the
+        // number's.
+        self.late_enter = Some(now + LATE_ENTER);
         opened
     }
     /// Ends the connections of servers that no longer have a tab.
@@ -1011,14 +1011,14 @@ pub async fn run(
         // A locked interface attaches to nothing, and neither does one in
         // the middle of a key sequence, whose rest is meant for it: the
         // request waits.
-        // Right after a tab number, keys already queued for the dashboard
-        // are read first: the Enter typed after the number is one of them,
-        // and it must be taken as the number's, not reach the shell later.
-        let queued_after_number = app.late_enter.is_some() && event::poll(Duration::ZERO)?;
+        // Keys already queued for the dashboard are read before a tab is
+        // entered: the Enter typed after a number is one of them, and none
+        // of them may wait in the dashboard's queue until it comes back.
+        let queued = app.direct_requested && event::poll(Duration::ZERO)?;
         let direct_ready = if app.direct_requested
             && app.lock.is_none()
             && !app.input_pending()
-            && !queued_after_number
+            && !queued
         {
             if let Some(i) = app.active {
                 match app.sessions[i].prepare(&app.config) {
@@ -1527,6 +1527,10 @@ mod tests {
     fn with_no_tab_of_two_digits_a_digit_opens_at_once() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = dashboard_with_tabs(dir.path(), 3);
+        // Whatever reaches a tab is kept, to show the Enter never does.
+        for session in &mut app.sessions {
+            session.deferred_input = Some(vec![]);
+        }
         type_keys(&mut app, &[KeyCode::Char('2')]);
         assert_eq!(app.active, Some(2));
         assert!(app.direct_requested);
@@ -1536,6 +1540,7 @@ mod tests {
         type_keys(&mut app, &[KeyCode::Enter]);
         assert_eq!(app.sessions.len(), 3);
         assert_eq!(app.active, Some(2));
+        assert_eq!(app.sessions[2].deferred_input.as_deref(), Some(&[][..]));
         // A tab that does not exist says so, and takes its Enter too.
         app.active = None;
         app.direct_requested = false;
@@ -1552,9 +1557,19 @@ mod tests {
         assert_eq!(app.active, Some(9));
         let dir = tempfile::tempdir().unwrap();
         let mut app = dashboard_with_tabs(dir.path(), 11);
+        for session in &mut app.sessions {
+            session.deferred_input = Some(vec![]);
+        }
         type_keys(&mut app, &[KeyCode::Char('1')]);
         assert_eq!(app.active, None);
         assert!(app.tab_number.is_some());
+        // Once it opens by itself, the Enter after it is still its own.
+        app.tab_number.as_mut().unwrap().due = Instant::now();
+        assert!(app.expire_tab_number(Instant::now()));
+        type_keys(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.active, Some(1));
+        assert_eq!(app.sessions.len(), 11);
+        assert_eq!(app.sessions[1].deferred_input.as_deref(), Some(&[][..]));
     }
 
     #[test]

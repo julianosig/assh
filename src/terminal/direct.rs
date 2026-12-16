@@ -429,6 +429,11 @@ async fn run_inner(
                         NumberKey::Open(index) if index != tab_index => {
                             return Ok(Exit::Select(index));
                         }
+                        // This very tab: nothing to switch, but the Enter
+                        // that may follow is still the number's.
+                        NumberKey::Open(_) => {
+                            late_enter = Some(Instant::now() + LATE_ENTER);
+                        }
                         NumberKey::Missing(typed) => {
                             status = Notice::error((t.no_such_tab)(&typed));
                             late_enter = Some(Instant::now() + LATE_ENTER);
@@ -465,12 +470,16 @@ async fn run_inner(
         // number skipped can be handed back to the paste handling below.
         let mut queue: std::collections::VecDeque<u8> = bytes[..n].iter().copied().collect();
         while let Some(byte) = queue.pop_front() {
-            // Only the very next key may be the late Enter.
-            if let Some(until) = late_enter.take()
-                && matches!(byte, b'\r' | b'\n')
-                && Instant::now() < until
-            {
-                continue;
+            // Only the very next key may be the late Enter. Sequences the
+            // terminal sends by itself, such as a mouse report, are not keys
+            // and leave it waiting.
+            if late_enter.is_some() && byte != 0x1b && paste.is_idle() && skipping.is_none() {
+                let until = late_enter.take();
+                if matches!(byte, b'\r' | b'\n')
+                    && until.is_some_and(|until| Instant::now() < until)
+                {
+                    continue;
+                }
             }
             // Neither a skipped sequence nor the Esc that starts one counts
             // as typing: the terminal sends them by itself, and they must not
@@ -596,10 +605,12 @@ async fn run_inner(
                         let index = usize::from(digit - b'0');
                         if index >= titles_len {
                             status = Notice::error((t.no_such_tab)(&char::from(digit).to_string()));
-                            late_enter = Some(Instant::now() + LATE_ENTER);
                         } else if index != tab_index {
                             return Ok(Exit::Select(index));
                         }
+                        // Also on this very tab: the Enter that may follow
+                        // is the number's.
+                        late_enter = Some(Instant::now() + LATE_ENTER);
                     }
                     digit @ b'0'..=b'9' => {
                         tab_number = Some(char::from(digit).to_string());

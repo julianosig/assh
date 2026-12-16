@@ -492,6 +492,12 @@ fn a_tab_number_and_its_enter_in_one_read_switch_tabs_and_reach_no_shell() {
     workspace.send(b"\r");
     workspace.send(b"\x021");
     workspace.wait_text("Tab 1 · 2 open");
+    // A mouse report the terminal sends by itself does not use up the
+    // reservation: the Enter after it is still the number's.
+    workspace.send(b"\x1b[<35;10;5M");
+    workspace.send(b"\r");
+    // The number of this very tab reserves its Enter too.
+    workspace.send(b"\x021");
     workspace.send(b"\r");
     // A number with no tab: the Enter typed for it does not reach the shell.
     workspace.send(b"\x029");
