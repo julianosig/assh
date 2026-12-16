@@ -18,6 +18,10 @@ pub const ESCAPE_WAIT: Duration = Duration::from_millis(30);
 /// How long the start of a paste's opening marker waits for its rest: a
 /// paste whose marker is lost would reach a tab as typed keys.
 const OPENER_WAIT: Duration = Duration::from_secs(1);
+/// A paste that receives nothing for this long has stopped for good: it
+/// is dropped, and what comes next is keys again. A terminal sends a
+/// paste in one go.
+pub const PASTE_STALL: Duration = Duration::from_secs(2);
 /// A paste kept for the dashboard is cut off past this size: the rest is
 /// dropped, never turned into keys.
 const PASTE_LIMIT: usize = 64 * 1024 * 1024;
@@ -34,6 +38,8 @@ pub struct Decoder {
     pending_since: Option<Instant>,
     /// A paste under way: its text so far, without the opening marker.
     paste: Option<Vec<u8>>,
+    /// When the paste under way last received a byte.
+    paste_since: Option<Instant>,
     /// Whether the paste under way is dropped when it ends.
     dropping: bool,
     /// Whether the paste under way began while the dashboard waited for
@@ -67,6 +73,9 @@ enum Parsed {
 impl Decoder {
     /// Decodes `bytes`, which came after everything fed before.
     pub fn feed(&mut self, bytes: &[u8], now: Instant) {
+        if self.paste.is_some() && !bytes.is_empty() {
+            self.paste_since = Some(now);
+        }
         for &byte in bytes {
             if let Some(paste) = &mut self.paste {
                 if paste.len() < PASTE_LIMIT + PASTE_END.len() {
@@ -95,11 +104,11 @@ impl Decoder {
                 self.pending_since = Some(now);
             }
             self.pending.push(byte);
-            self.decode();
+            self.decode(now);
         }
     }
 
-    fn decode(&mut self) {
+    fn decode(&mut self, now: Instant) {
         while !self.pending.is_empty() && self.paste.is_none() {
             match parse(&self.pending) {
                 Parsed::Incomplete if self.pending.len() <= SEQUENCE_LIMIT => return,
@@ -115,8 +124,9 @@ impl Decoder {
                     let rest = std::mem::take(&mut self.pending);
                     self.pending_since = None;
                     self.paste = Some(vec![]);
+                    self.paste_since = Some(now);
                     self.dropping = std::mem::take(&mut self.drop_opener);
-                    self.feed(&rest, Instant::now());
+                    self.feed(&rest, now);
                     return;
                 }
             }
@@ -135,11 +145,11 @@ impl Decoder {
         !self.events.is_empty()
     }
 
-    /// When a lone Escape, or the start of a sequence, stops waiting for
-    /// the rest.
+    /// When something waits no longer: a lone Escape or the start of a
+    /// sequence for its rest, or a paste that stopped for its end.
     pub fn escape_deadline(&self) -> Option<Instant> {
         if self.paste.is_some() {
-            return None;
+            return self.paste_since.map(|since| since + PASTE_STALL);
         }
         let wait = if self.pending.len() >= 3 && PASTE_START.starts_with(&self.pending) {
             OPENER_WAIT
@@ -150,9 +160,17 @@ impl Decoder {
     }
 
     /// Settles what waited past its deadline: a lone Escape is the key,
-    /// Escape and one byte is that key with Alt, anything else is dropped.
+    /// Escape and one byte is that key with Alt, a stopped paste and
+    /// anything else are dropped.
     pub fn expire(&mut self, now: Instant) {
         if self.escape_deadline().is_none_or(|deadline| now < deadline) {
+            return;
+        }
+        if let Some(mut paste) = self.paste.take() {
+            paste.zeroize();
+            self.paste_since = None;
+            self.dropping = false;
+            self.kept = false;
             return;
         }
         let pending = std::mem::take(&mut self.pending);
@@ -248,6 +266,7 @@ impl Decoder {
         self.pending_since = None;
         self.drop_opener = false;
         self.paste = Some(PASTE_END[..matched.min(PASTE_END.len() - 1)].to_vec());
+        self.paste_since = Some(Instant::now());
         self.dropping = true;
         self.kept = false;
     }
@@ -545,7 +564,7 @@ mod tests {
         let now = Instant::now();
         decoder.feed(b"x\x1b[20", now);
         decoder.feed(b"0~rm -rf ", now);
-        assert!(decoder.escape_deadline().is_none());
+        assert_eq!(decoder.escape_deadline(), Some(now + PASTE_STALL));
         decoder.feed(b"~\r\x1b[20", now);
         decoder.feed(b"1~y", now);
         let events: Vec<_> = std::iter::from_fn(|| decoder.next()).collect();
@@ -671,5 +690,21 @@ mod tests {
         decoder.drop_paste();
         decoder.feed(b"\r\x1b[201~", now);
         assert!(decoder.next().is_none());
+    }
+
+    #[test]
+    fn a_paste_that_stopped_is_dropped_and_keys_count_again() {
+        let mut decoder = Decoder::default();
+        let now = Instant::now();
+        decoder.feed(b"\x1b[200~half a paste", now);
+        decoder.feed(b"more", now + PASTE_STALL / 2);
+        decoder.expire(now + PASTE_STALL);
+        assert!(decoder.holds_paste() || decoder.escape_deadline() > Some(now + PASTE_STALL));
+        decoder.expire(now + PASTE_STALL / 2 + PASTE_STALL);
+        decoder.feed(b"q", now + PASTE_STALL * 2);
+        assert_eq!(
+            decoder.next(),
+            Some(key(KeyCode::Char('q'), KeyModifiers::NONE))
+        );
     }
 }

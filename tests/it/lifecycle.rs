@@ -1231,7 +1231,7 @@ fn with_the_password_from_a_pipe_an_unfinished_paste_does_not_hold_up_the_dashbo
     workspace.wait_text("dashboard");
     workspace.send(b"\x1b[200~half a paste");
     workspace.wait_text("LOCKED");
-    // Until the paste ends, what follows belongs to it.
+    // The paste may have stopped for good by now; if not, it ends here.
     workspace.send(b"\x1b[201~");
     workspace.send(b"\x03");
     wait_until(|| workspace.child.try_wait().unwrap().is_some());
@@ -1327,9 +1327,22 @@ fn a_paste_that_never_ends_does_not_hold_up_the_dashboard() {
     workspace.wait_text("dashboard");
     workspace.send(b"\x1b[200~half a paste");
     workspace.wait_text("LOCKED");
-    // Until the paste ends, what follows belongs to it.
+    // The paste may have stopped for good by now; if not, it ends here.
     workspace.send(b"\x1b[201~");
     workspace.send(b"\x03");
+    wait_until(|| workspace.child.try_wait().unwrap().is_some());
+}
+
+#[test]
+fn a_paste_that_stopped_gives_the_keyboard_back() {
+    let dir = fixture("#!/bin/sh\nexec sleep 30\n", false);
+    let mut workspace = Workspace::start(dir.path());
+    workspace.wait_text("dashboard");
+    workspace.send(b"\x1b[200~half a paste");
+    // Nothing shows that the paste was given up, so time has to pass: two
+    // seconds without a byte, and a margin.
+    thread::sleep(Duration::from_secs(3));
+    workspace.send(b"q");
     wait_until(|| workspace.child.try_wait().unwrap().is_some());
 }
 
