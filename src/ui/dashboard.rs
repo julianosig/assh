@@ -453,7 +453,12 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
     // The same order in which `App::key` decides who gets a key.
     let dialog = app.port_prompt.is_some();
     let opening = app.direct_requested && app.active.is_some();
-    let idle = !dialog && !app.prefix && !opening;
+    // A tab that failed to open, still selected: only a few keys act on it.
+    let failed = !app.direct_requested
+        && app
+            .active
+            .is_some_and(|i| app.sessions.get(i).is_some_and(|s| s.process.is_none()));
+    let idle = !dialog && !app.prefix && !opening && !failed;
     let (t, k) = (&app.text.ui, &app.text.keys);
     let (variants, colors): (Vec<Vec<Row>>, Vec<Color>) = if dialog {
         (
@@ -481,6 +486,20 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
                 },
             ]],
             vec![AMBER, AMBER],
+        )
+    } else if failed {
+        (
+            vec![vec![
+                Row {
+                    title: t.failed_tab_title,
+                    hints: vec![("Esc", k.dashboard), ("q", k.quit)],
+                },
+                Row {
+                    title: "Ctrl+B",
+                    hints: vec![("r", k.reconnect), ("x", k.remove)],
+                },
+            ]],
+            vec![RED, RED],
         )
     } else if opening {
         (
@@ -1319,6 +1338,29 @@ mod tests {
         app.failed_to_open(1, SessionStatus::CheckFailed("down".into()));
         assert_eq!(app.active, Some(1));
         assert!(!app.direct_requested);
+        // Its footer offers what works on it, and none of the dashboard's
+        // own keys, in every language and size.
+        for lang in Lang::ALL {
+            app.text = lang.text();
+            for (width, height) in [(80, 24), (120, 40), (50, 16)] {
+                let rows = screen(&mut app, width, height);
+                let footer = rows[usize::from(height) - 4..].join("\n");
+                let keys = &app.text.keys;
+                for key in [
+                    app.text.ui.failed_tab_title,
+                    "Esc",
+                    "Ctrl+B",
+                    &format!("r {}", keys.reconnect),
+                    &format!("x {}", keys.remove),
+                ] {
+                    assert!(footer.contains(key), "{key} missing:\n{footer}");
+                }
+                for absent in ["Space", "Tab", "↑↓"] {
+                    assert!(!footer.contains(absent), "{absent} offered:\n{footer}");
+                }
+            }
+        }
+        app.text = Lang::En.text();
         let press = |app: &mut App, code, modifiers| {
             app.key(KeyEvent::new(code, modifiers)).unwrap();
         };

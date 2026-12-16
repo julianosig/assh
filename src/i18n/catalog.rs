@@ -86,6 +86,7 @@ pub struct Ui {
     pub badge_resume: &'static str,
     pub prefix_title: &'static str,
     pub opening_title: &'static str,
+    pub failed_tab_title: &'static str,
     pub prefix_notice: &'static str,
     pub idle_notice: &'static str,
     pub compact_title: &'static str,
