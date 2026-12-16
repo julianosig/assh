@@ -8,7 +8,7 @@ use crate::{
     tunnel::ManagedTunnel,
     vault::Key,
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use crossterm::{
     event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
     execute,
@@ -919,7 +919,8 @@ const PARSED_POLLS: usize = 1024 / 4 + 1;
 /// rest came: reads do not wait meanwhile. Only for the poll, as the
 /// terminal's open file is shared with the shell that started assh.
 fn poll_now() -> Result<bool> {
-    let _reads_return = crate::platform::NonBlocking::set(0).ok();
+    let _reads_return =
+        crate::platform::NonBlocking::set(0).context(i18n::t().msg.terminal_keys_failed)?;
     Ok(event::poll(Duration::ZERO)?)
 }
 
@@ -981,6 +982,10 @@ pub async fn run(
     initial: Option<SavedSession>,
 ) -> Result<()> {
     let text = i18n::t();
+    // The keys come from the terminal even when the password came through
+    // a pipe; done before anything reads a key, so the reader is set up on
+    // the terminal, and so every poll can stop it from waiting.
+    crate::platform::terminal_on_stdin().context(text.msg.terminal_keys_failed)?;
     let Unlocked {
         store,
         local,

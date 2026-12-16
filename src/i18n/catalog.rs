@@ -210,6 +210,7 @@ pub struct Messages {
     pub upload_response_invalid: &'static str,
     pub download_failed: &'static str,
     pub remote_check_interrupted: &'static str,
+    pub terminal_keys_failed: &'static str,
     pub ssh_input_closed: &'static str,
     pub deploy_done: &'static str,
     pub runtime_not_private: fn(&str) -> String,

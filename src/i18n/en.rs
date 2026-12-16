@@ -203,6 +203,7 @@ pub static TEXT: Text = Text {
         upload_response_invalid: "Invalid upload response",
         download_failed: "Download failed",
         remote_check_interrupted: "The remote check was interrupted",
+        terminal_keys_failed: "Could not read the keys typed in the terminal",
         ssh_input_closed: "SSH input closed",
         deploy_done: "Binary installed for the remote user, without sudo.",
         runtime_not_private: |a: &str| {

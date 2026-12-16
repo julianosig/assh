@@ -212,6 +212,14 @@ impl Workspace {
         Self::spawn_args(dir, args, lang)
     }
     fn spawn_args(dir: &Path, args: &[&str], lang: Option<&str>) -> Self {
+        Self::spawn_inner(dir, args, lang, false)
+    }
+    /// Starts the dashboard in the terminal with the password on standard
+    /// input, from a pipe: the terminal is still the controlling one.
+    fn start_password_piped(dir: &Path) -> Self {
+        Self::spawn_inner(dir, &[], Some("en"), true)
+    }
+    fn spawn_inner(dir: &Path, args: &[&str], lang: Option<&str>, piped: bool) -> Self {
         let pair = portable_pty::native_pty_system()
             .openpty(PtySize {
                 rows: 30,
@@ -220,7 +228,19 @@ impl Workspace {
                 pixel_height: 0,
             })
             .unwrap();
-        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_assh"));
+        let mut command = if piped {
+            // Asked twice on a new state directory, so given twice.
+            let mut shell = CommandBuilder::new("/bin/sh");
+            shell.args([
+                "-c",
+                "printf '%s\\n%s\\n' \"$ASSH_TEST_PASSWORD\" \"$ASSH_TEST_PASSWORD\" | exec \"$0\" \"$@\"",
+                env!("CARGO_BIN_EXE_assh"),
+            ]);
+            shell.env("ASSH_TEST_PASSWORD", PASSWORD);
+            shell
+        } else {
+            CommandBuilder::new(env!("CARGO_BIN_EXE_assh"))
+        };
         command.args([
             "--config",
             dir.join("config.toml").to_str().unwrap(),
@@ -1197,6 +1217,21 @@ fn a_key_behind_many_terminal_replies_is_read_before_a_tab_opens() {
     });
     assert_eq!(lines_or_bytes(&dir.path().join("starts")), 1);
     workspace.quit();
+}
+
+#[test]
+fn with_the_password_from_a_pipe_an_unfinished_paste_does_not_hold_up_the_dashboard() {
+    // The keys come from the terminal although standard input is a pipe.
+    let dir = fixture("#!/bin/sh\nexec sleep 30\n", false);
+    lock_after(dir.path(), 2);
+    let mut workspace = Workspace::start_password_piped(dir.path());
+    workspace.wait_text("dashboard");
+    workspace.send(b"\x1b[200~half a paste");
+    workspace.wait_text("LOCKED");
+    // Until the paste ends, what follows belongs to it.
+    workspace.send(b"\x1b[201~");
+    workspace.send(b"\x03");
+    wait_until(|| workspace.child.try_wait().unwrap().is_some());
 }
 
 #[test]

@@ -68,6 +68,48 @@ pub fn input_waiting(fd: std::os::fd::RawFd) -> bool {
     ready > 0 && poll.revents & libc::POLLIN != 0
 }
 
+/// Puts the terminal on standard input when standard input is something
+/// else, such as the pipe a password came from, and says whether it did.
+/// The terminal is the one standard output or standard error writes to,
+/// opened by its own name: the `/dev/tty` alias cannot be watched by
+/// kqueue on macOS. Nothing changes when no terminal is found.
+pub fn terminal_on_stdin() -> std::io::Result<bool> {
+    use std::os::{
+        fd::AsRawFd,
+        unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    };
+    // SAFETY: isatty only inspects the descriptor.
+    if unsafe { libc::isatty(0) } == 1 {
+        return Ok(false);
+    }
+    for fd in [1, 2] {
+        let mut path = [0 as libc::c_char; 1024];
+        // SAFETY: isatty only inspects the descriptor.
+        if unsafe { libc::isatty(fd) } != 1 {
+            continue;
+        }
+        // SAFETY: `path` is a writable buffer of exactly `path.len()` bytes.
+        if unsafe { libc::ttyname_r(fd, path.as_mut_ptr(), path.len()) } != 0 {
+            continue;
+        }
+        // SAFETY: ttyname_r returned 0, so `path` holds a NUL-terminated
+        // string inside the buffer, which outlives `name`.
+        let name = unsafe { std::ffi::CStr::from_ptr(path.as_ptr()) };
+        let terminal = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NOCTTY)
+            .open(std::ffi::OsStr::from_bytes(name.to_bytes()))?;
+        // SAFETY: both descriptors are open; dup2 closes what 0 was and
+        // leaves `terminal` to be closed by its owner.
+        if unsafe { libc::dup2(terminal.as_raw_fd(), 0) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 /// Makes reads from `fd` return at once instead of waiting, while it
 /// lives; the previous mode comes back when it is dropped.
 pub struct NonBlocking {
