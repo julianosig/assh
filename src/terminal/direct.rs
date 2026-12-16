@@ -629,9 +629,9 @@ async fn run_inner(
                     b']' | b'/' => return Ok(Exit::Next),
                     b'[' => return Ok(Exit::Previous),
                     // With no tab of two digits the number is complete at
-                    // once. Only when the digit ends what was read: an Enter
-                    // or a paste that came with it is handled as before.
-                    digit @ b'0'..=b'9' if titles_len <= SINGLE_DIGIT_TABS && queue.is_empty() => {
+                    // once; what came with it in the same read goes to the
+                    // tab it opens.
+                    digit @ b'0'..=b'9' if titles_len <= SINGLE_DIGIT_TABS => {
                         let index = usize::from(digit - b'0');
                         if index >= titles_len {
                             status = Notice::error((t.no_such_tab)(&char::from(digit).to_string()));

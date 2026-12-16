@@ -791,7 +791,7 @@ mod tests {
             last_used: None,
             watchers: Default::default(),
             late_enter: None,
-            carried_input: Vec::new(),
+            carried_input: None,
             chrome: Default::default(),
             port_prompt: None,
         };
@@ -881,7 +881,7 @@ mod tests {
             last_used: None,
             watchers: Default::default(),
             late_enter: None,
-            carried_input: Vec::new(),
+            carried_input: None,
             chrome: Default::default(),
             port_prompt: Some(PortPrompt {
                 host: "dev".into(),
@@ -938,7 +938,7 @@ mod tests {
             last_used: None,
             watchers: Default::default(),
             late_enter: None,
-            carried_input: Vec::new(),
+            carried_input: None,
             chrome: Default::default(),
             port_prompt: None,
         };
@@ -1023,7 +1023,7 @@ mod tests {
             last_used: None,
             watchers: Default::default(),
             late_enter: None,
-            carried_input: Vec::new(),
+            carried_input: None,
             chrome: Default::default(),
             port_prompt: None,
         };
@@ -1102,7 +1102,7 @@ mod tests {
             last_used: None,
             watchers: Default::default(),
             late_enter: None,
-            carried_input: Vec::new(),
+            carried_input: None,
             chrome: Default::default(),
             port_prompt: None,
         };
@@ -1252,7 +1252,7 @@ mod tests {
                 last_used: None,
                 watchers: Default::default(),
                 late_enter: None,
-                carried_input: Vec::new(),
+                carried_input: None,
                 chrome: Default::default(),
                 port_prompt: None,
             };
@@ -1328,7 +1328,7 @@ mod tests {
             last_used: None,
             watchers: Default::default(),
             late_enter: None,
-            carried_input: Vec::new(),
+            carried_input: None,
             chrome: Default::default(),
             port_prompt: None,
         };

@@ -68,8 +68,8 @@ struct App {
     /// Until when an Enter belongs to a number that opened nothing.
     late_enter: Option<Instant>,
     /// Keys typed after a number in the read that switched tabs, for the
-    /// tab it opens.
-    carried_input: Vec<u8>,
+    /// tab it opens and no other.
+    carried_input: Option<Carried>,
     /// Which parts of the attached terminal's frame are shown; kept across
     /// attachments and saved when it changes.
     chrome: crate::terminal::footer::Chrome,
@@ -660,6 +660,7 @@ impl App {
     /// key or a port being entered must not be waiting behind the lock.
     fn engage_lock(&mut self) {
         self.lock = Some(lock::Lock::default());
+        self.carried_input = None;
         self.prefix = false;
         self.port_prompt = None;
         self.tab_number = None;
@@ -872,6 +873,29 @@ impl Drop for TerminalGuard {
 
 /// Throws away terminal input that has arrived but was not read yet, at
 /// the moment the interface changes hands between a person and the lock.
+/// Keys that came after a tab number, kept for the tab it opens.
+struct Carried {
+    host: String,
+    name: String,
+    keys: Vec<u8>,
+    until: Instant,
+}
+
+/// The keys kept for `saved`, if they are its own and still fresh. They are
+/// taken either way: keys kept longer would no longer be meant for it.
+fn take_carried(carried: &mut Option<Carried>, saved: &SavedSession, now: Instant) -> Vec<u8> {
+    carried
+        .take()
+        .filter(|carried| {
+            carried.host == saved.host && carried.name == saved.name && now < carried.until
+        })
+        .map(|carried| carried.keys)
+        .unwrap_or_default()
+}
+
+/// How long keys typed after a tab number wait for the tab to open.
+const CARRIED_FOR: Duration = Duration::from_secs(2);
+
 /// How many times crossterm is asked for keys it already parsed before a
 /// tab opens: each poll may skip one reply the terminal sent by itself.
 const PARSED_POLLS: usize = 8;
@@ -1010,7 +1034,7 @@ pub async fn run(
         last_used: None,
         watchers: Default::default(),
         late_enter: None,
-        carried_input: Vec::new(),
+        carried_input: None,
         chrome: crate::terminal::footer::Chrome {
             header: !hide_header,
             footer: !hide_footer,
@@ -1127,6 +1151,9 @@ pub async fn run(
                 events.take();
                 ratatui::restore();
                 let saved = app.sessions[i].saved.clone();
+                // Only the tab they were typed for, and only on the way to
+                // it: keys kept longer would no longer be meant for it.
+                let carried = take_carried(&mut app.carried_input, &saved, Instant::now());
                 if let Some(index) = app.hosts.iter().position(|host| host == &saved.host) {
                     app.selected_host = index;
                 }
@@ -1198,7 +1225,7 @@ pub async fn run(
                                 .late_enter
                                 .take()
                                 .filter(|until| Instant::now() < *until),
-                            input: std::mem::take(&mut app.carried_input),
+                            input: carried,
                         },
                         text,
                         idle,
@@ -1315,7 +1342,13 @@ pub async fn run(
                         rest,
                     }) if index < app.sessions.len() => {
                         app.select_by_number(index, typed_enter);
-                        app.carried_input = rest;
+                        let saved = &app.sessions[index].saved;
+                        app.carried_input = (!rest.is_empty()).then(|| Carried {
+                            host: saved.host.clone(),
+                            name: saved.name.clone(),
+                            keys: rest,
+                            until: Instant::now() + CARRIED_FOR,
+                        });
                     }
                     Ok(_) => app.active = None,
                     Err(error) => {
@@ -1361,6 +1394,9 @@ pub async fn run(
             }
         };
         if let Some(event) = event {
+            // Keys read here came after the carried ones: these would reach
+            // the tab out of order, so they are dropped instead.
+            app.carried_input = None;
             // The wait above may have outlasted the deadline. Input that
             // arrives after it is not the owner's: it is dropped, and it
             // neither postpones the lock nor dismisses a prompt.
@@ -1417,6 +1453,41 @@ pub(crate) fn test_paths(dir: &Path) -> Paths {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_after_a_number_reach_only_their_tab_and_only_soon() {
+        let tab = |host: &str, name: &str| SavedSession {
+            host: host.into(),
+            name: name.into(),
+            title: None,
+        };
+        let now = Instant::now();
+        let kept = || {
+            Some(Carried {
+                host: "dev".into(),
+                name: "assh-1".into(),
+                keys: b"ls\r".to_vec(),
+                until: now + CARRIED_FOR,
+            })
+        };
+        let mut carried = kept();
+        assert_eq!(
+            take_carried(&mut carried, &tab("dev", "assh-1"), now),
+            b"ls\r"
+        );
+        assert!(carried.is_none());
+        // Another tab, on another host or of the same name elsewhere, gets
+        // nothing, and the keys are gone for their own tab as well.
+        for other in [tab("dev", "assh-2"), tab("prod", "assh-1")] {
+            let mut carried = kept();
+            assert!(take_carried(&mut carried, &other, now).is_empty());
+            assert!(carried.is_none());
+        }
+        // Too late for the tab they were typed for.
+        let mut carried = kept();
+        let late = now + CARRIED_FOR + Duration::from_millis(1);
+        assert!(take_carried(&mut carried, &tab("dev", "assh-1"), late).is_empty());
+    }
 
     #[test]
     fn a_tab_keeps_its_ending_mark_until_it_is_removed() {
@@ -1595,7 +1666,7 @@ mod tests {
             last_used: None,
             watchers: Default::default(),
             late_enter: None,
-            carried_input: Vec::new(),
+            carried_input: None,
             chrome: Default::default(),
         };
         app.engage_lock();
@@ -1984,7 +2055,7 @@ mod tests {
             last_used: None,
             watchers: Default::default(),
             late_enter: None,
-            carried_input: Vec::new(),
+            carried_input: None,
             chrome: Default::default(),
         };
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
@@ -2048,7 +2119,7 @@ mod tests {
             last_used: None,
             watchers: Default::default(),
             late_enter: None,
-            carried_input: Vec::new(),
+            carried_input: None,
             chrome: Default::default(),
         };
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
