@@ -204,41 +204,63 @@ async fn paste_content(config: &Config, host: &str, content: ClipboardContent) -
             Ok(paths.join(" "))
         }
         ClipboardContent::Image(png) => {
-            let (dir, temp) = tokio::task::spawn_blocking(move || -> Result<_> {
-                let dir = std::env::temp_dir().join(format!(
-                    "assh-clipboard-{}-{}",
-                    std::process::id(),
-                    SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-                ));
-                fs::create_dir(&dir)?;
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-                let temp = dir.join("clipboard.png");
-                let written = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(&temp)
-                    .and_then(|mut file| std::io::Write::write_all(&mut file, &png));
-                if let Err(error) = written {
-                    let _ = fs::remove_dir_all(&dir);
-                    return Err(error.into());
-                }
-                Ok((dir, temp))
-            })
-            .await??;
-            struct Temp(PathBuf);
-            impl Drop for Temp {
-                fn drop(&mut self) {
-                    let _ = fs::remove_dir_all(&self.0);
-                }
-            }
-            let _temp = Temp(dir);
-            upload(config, host, &temp)
+            // The worker hands back the guard that owns the directory. If the
+            // paste is cancelled meanwhile, Tokio drops that result, and with
+            // it the directory, on the worker's thread.
+            let temp = tokio::task::spawn_blocking(move || TempImage::write(&png)).await??;
+            upload(config, host, &temp.file)
                 .await
                 .map(|p| shell_words::quote(&p).into_owned())
         }
         ClipboardContent::Text(text) => Ok(text),
+    }
+}
+/// A pasted image waiting for its upload, in a private directory of its
+/// own that goes away with it.
+#[cfg(target_os = "macos")]
+struct TempImage {
+    dir: PathBuf,
+    file: PathBuf,
+}
+#[cfg(target_os = "macos")]
+impl TempImage {
+    /// Writes `png` to a new private file. Blocking: call it off the
+    /// runtime.
+    fn write(png: &[u8]) -> Result<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = std::env::temp_dir().join(format!(
+            "assh-clipboard-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        // From here the directory is owned: a failure below removes it.
+        let image = Self {
+            file: dir.join("clipboard.png"),
+            dir,
+        };
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&image.file)?;
+        std::io::Write::write_all(&mut file, png)?;
+        Ok(image)
+    }
+}
+#[cfg(target_os = "macos")]
+impl Drop for TempImage {
+    fn drop(&mut self) {
+        let dir = std::mem::take(&mut self.dir);
+        // Off the runtime when there is one: removing is blocking.
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn_blocking(move || fs::remove_dir_all(dir));
+            }
+            Err(_) => {
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
     }
 }
 #[cfg(not(target_os = "macos"))]
@@ -258,6 +280,36 @@ pub fn copy_download(_path: &Path) -> Result<()> {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+    #[test]
+    fn a_pasted_image_is_private_and_goes_away_with_its_guard() {
+        use std::os::unix::fs::PermissionsExt;
+        let image = TempImage::write(b"png bytes").unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&image.dir), 0o700);
+        assert_eq!(mode(&image.file), 0o600);
+        assert_eq!(fs::read(&image.file).unwrap(), b"png bytes");
+        let dir = image.dir.clone();
+        drop(image);
+        assert!(!dir.exists());
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cancelled_paste_leaves_no_image_behind() {
+        let (sent, created) = std::sync::mpsc::channel();
+        let task = tokio::task::spawn_blocking(move || {
+            let image = TempImage::write(b"png bytes")?;
+            sent.send(image.dir.clone()).unwrap();
+            // The paste is cancelled while the worker still runs.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            Ok::<_, anyhow::Error>(image)
+        });
+        let dir = created.recv().unwrap();
+        drop(task);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while dir.exists() {
+            assert!(std::time::Instant::now() < deadline, "{dir:?} was left");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
     #[tokio::test]
     #[ignore = "Opt-in: ASSH_LIVE_CONFIG/ASSH_LIVE_HOST select a real SSH test destination"]
     async fn live_private_clipboard() -> Result<()> {
