@@ -469,11 +469,27 @@ fn closing_the_terminal_still_saves_the_last_tab() {
 
 #[test]
 fn a_tab_number_and_its_enter_in_one_read_switch_tabs_and_reach_no_shell() {
-    // Whatever a shell receives is kept, to show the number never got there.
+    // Whatever a shell receives is kept, in all and per tab, to show the
+    // number never got there and where the rest went.
     let dir = fixture(
-        "#!/bin/sh\nprintf 'READY\\r\\n'\nexec cat >> \"$ASSH_TEST_DIR/typed\"\n",
+        "#!/bin/sh\nfor a; do last=$a; done; name=${last##* }\nprintf 'READY\\r\\n'\nexec cat | tee -a \"$ASSH_TEST_DIR/typed-$name\" >> \"$ASSH_TEST_DIR/typed\"\n",
         false,
     );
+    // Tab 0 is the one the workspace starts with; tab 1 has any other name.
+    let typed_in = |tab: usize| {
+        let mut text = String::new();
+        for entry in fs::read_dir(dir.path()).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().into_string().unwrap();
+            let Some(shell) = name.strip_prefix("typed-") else {
+                continue;
+            };
+            if (shell == "named-session") == (tab == 0) {
+                text += &fs::read_to_string(entry.path()).unwrap_or_default();
+            }
+        }
+        text
+    };
     let mut workspace = Workspace::start_mode(dir.path(), true);
     workspace.wait_text("Tab 0 · 1 open");
     workspace.send(b"\x02d");
@@ -484,11 +500,16 @@ fn a_tab_number_and_its_enter_in_one_read_switch_tabs_and_reach_no_shell() {
     // that write goes to the tab they open.
     workspace.send(b"\x020\rcarried\r");
     workspace.wait_text("Tab 0 · 2 open");
-    wait_until(|| {
-        fs::read_to_string(dir.path().join("typed"))
-            .unwrap_or_default()
-            .contains("carried")
-    });
+    wait_until(|| typed_in(0).contains("carried"));
+    assert!(!typed_in(1).contains("carried"));
+    // Without the Enter as well: the digit opens the tab at once and the
+    // letters after it go there, not to the tab that was left.
+    workspace.send(b"\x021also\r");
+    workspace.wait_text("Tab 1 · 2 open");
+    wait_until(|| typed_in(1).contains("also"));
+    assert!(!typed_in(0).contains("also"));
+    workspace.send(b"\x020");
+    workspace.wait_text("Tab 0 · 2 open");
     // A mouse report the terminal sends between the digit and Enter does
     // not end the number.
     workspace.send(b"\x021\x1b[<35;10;5M\r");
@@ -523,7 +544,7 @@ fn a_tab_number_and_its_enter_in_one_read_switch_tabs_and_reach_no_shell() {
     let typed = typed.replace("\x1b[200~", "").replace("\x1b[201~", "");
     assert_eq!(
         typed.trim_end(),
-        "carried\npastedmarker",
+        "carried\nalso\npastedmarker",
         "the number or its Enter reached a shell"
     );
     workspace.quit();

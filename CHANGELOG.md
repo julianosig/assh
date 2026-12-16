@@ -53,7 +53,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   follows for 0.6 s, or at once on Enter. An Enter typed right after a
   number that opened by itself is taken as its own and never reaches a
   shell; replies the terminal sends meanwhile do not change that. Keys
-  typed right after the number, in the same burst, reach the tab it opens.
+  typed right after the number, in the same burst, reach the tab it opens
+  and no other: if that tab does not open at once, they are dropped.
 - A mirror whose local port is taken keeps trying the ports above it, up to
   100 ports counting the original, instead of stopping after port + 1.
 - **Breaking:** saved tabs and mirrors moved from `sessions.json` and
