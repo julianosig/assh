@@ -872,6 +872,14 @@ impl Drop for TerminalGuard {
 
 /// Throws away terminal input that has arrived but was not read yet, at
 /// the moment the interface changes hands between a person and the lock.
+/// Whether a tab still needs its mark: it waits for its server to confirm
+/// that its shell ended, or the server did and the tab waits to be removed
+/// from the saved list. Unmarked before that removal is saved, a restart
+/// would take the tab for one whose shell is new.
+fn needs_ending_mark(session: &Session) -> bool {
+    session.confirming_end() || session.ended
+}
+
 /// Records which tabs wait for their server to confirm that their shell
 /// ended, when that changed since `saved`. A failure only costs the marks
 /// across a restart, so it is not reported.
@@ -879,7 +887,7 @@ fn sync_ending(app: &App, saved: &mut Vec<(String, String)>) {
     let ending: Vec<_> = app
         .sessions
         .iter()
-        .filter(|session| session.confirming_end())
+        .filter(|session| needs_ending_mark(session))
         .map(|session| (session.saved.host.clone(), session.saved.name.clone()))
         .collect();
     if ending == *saved {
@@ -888,7 +896,7 @@ fn sync_ending(app: &App, saved: &mut Vec<(String, String)>) {
     let marked: Vec<_> = app
         .sessions
         .iter()
-        .filter(|session| session.confirming_end())
+        .filter(|session| needs_ending_mark(session))
         .map(|session| &session.saved)
         .collect();
     if tokio::task::block_in_place(|| app.store.set_ending(&marked)).is_ok() {
@@ -1019,7 +1027,7 @@ pub async fn run(
     let mut ending_saved: Vec<(String, String)> = app
         .sessions
         .iter()
-        .filter(|session| session.confirming_end())
+        .filter(|session| needs_ending_mark(session))
         .map(|session| (session.saved.host.clone(), session.saved.name.clone()))
         .collect();
     // The loop runs in a block so that every way out of it, errors included,
@@ -1398,6 +1406,21 @@ pub(crate) fn test_paths(dir: &Path) -> Paths {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tab_keeps_its_ending_mark_until_it_is_removed() {
+        let mut session = Session::new(SavedSession {
+            host: "dev".into(),
+            name: "assh-1".into(),
+            title: None,
+        });
+        assert!(!needs_ending_mark(&session));
+        session.resume_confirming_end();
+        assert!(needs_ending_mark(&session));
+        // Confirmed, but not yet removed from the saved list.
+        session.ended = true;
+        assert!(needs_ending_mark(&session));
+    }
 
     #[tokio::test]
     async fn language_is_saved_in_the_background_and_failures_are_reported() {
