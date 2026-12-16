@@ -81,13 +81,6 @@ pub static TEXT: Text = Text {
         port_saved: "Saved automatically for the next start.",
         open_and_save: "open and save",
         welcome: "Tunnels stay up while this process is open. Ctrl+B,d returns here; p pastes the clipboard; g downloads a file.",
-        failed_tabs_removed: |count| {
-            if count == 1 {
-                "Failed tab removed from the history.".into()
-            } else {
-                format!("{count} failed tabs removed from the history.")
-            }
-        },
         shells_ended: |count| {
             if count == 1 {
                 "Remote shell ended. Tab removed from the resume list.".into()

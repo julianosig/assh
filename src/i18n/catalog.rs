@@ -101,7 +101,6 @@ pub struct Ui {
     pub open_and_save: &'static str,
     // Notices shown on the last row.
     pub welcome: &'static str,
-    pub failed_tabs_removed: fn(usize) -> String,
     pub shells_ended: fn(usize) -> String,
     pub mirror_saved: &'static str,
     pub tab_removed: &'static str,

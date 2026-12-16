@@ -81,13 +81,6 @@ pub static TEXT: Text = Text {
         port_saved: "Salvo automaticamente para a próxima abertura.",
         open_and_save: "abrir e salvar",
         welcome: "Túneis são mantidos enquanto este processo estiver aberto. Ctrl+B,d retorna; p cola clipboard; g baixa arquivo.",
-        failed_tabs_removed: |count| {
-            if count == 1 {
-                "Aba com falha removida do histórico.".into()
-            } else {
-                format!("{count} abas com falha removidas do histórico.")
-            }
-        },
         shells_ended: |count| {
             if count == 1 {
                 "Shell remoto encerrado. Aba removida da lista de retomada.".into()

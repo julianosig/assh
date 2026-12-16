@@ -70,6 +70,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A tab whose check or resume fails is no longer deleted with its title:
+  it stays, marked `failed` with the reason, and is tried again with a
+  backoff. A passing failure at start, such as a network that is not up
+  yet, used to empty the whole list although the remote shells lived on.
+  A tab whose attachment ends cleanly is removed only once the server's
+  inventory confirms that its shell ended.
 - A mirror whose local port `ssh` cannot open moves on to the next free
   port instead of retrying the same one, and the reason `ssh` gives is no
   longer lost when it exits quickly.

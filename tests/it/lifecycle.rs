@@ -16,12 +16,14 @@ pub(crate) fn fixture(script: &str, tunnels: bool) -> tempfile::TempDir {
     // `agent metrics` has a connection of its own: it repeats the lines in
     // `metrics` when a test writes that file, and otherwise answers like an
     // agent that does not know the command, so other tests never see it.
-    let routing = "#!/bin/sh\ncase \"$*\" in *'agent list'*) if [ -f \"$ASSH_TEST_DIR/remote-sessions.json\" ]; then cat \"$ASSH_TEST_DIR/remote-sessions.json\"; else printf '[]\\n'; fi; exit 0;; *'agent metrics'*) [ -f \"$ASSH_TEST_DIR/metrics\" ] || exit 2; printf '%s\\n' \"$$\" >> \"$ASSH_TEST_DIR/metrics-connections\"; while :; do cat \"$ASSH_TEST_DIR/metrics\" || exit 0; sleep 2; done;; esac\n";
-    fs::write(
-        dir.path().join("ssh"),
-        script.replacen("#!/bin/sh\n", routing, 1),
-    )
-    .unwrap();
+    // `agent list` answers with `remote-sessions.json` when a test writes
+    // it; otherwise, like the real agent, it reports ended every shell whose
+    // attachment exited cleanly. The test's script runs as `body`, as a
+    // child for an attachment, so its exit can be recorded.
+    let routing = "#!/bin/sh\ncase \"$*\" in *'agent list'*) if [ -f \"$ASSH_TEST_DIR/remote-sessions.json\" ]; then cat \"$ASSH_TEST_DIR/remote-sessions.json\"; elif [ -f \"$ASSH_TEST_DIR/ended\" ]; then printf '['; sep=; while read -r n; do printf '%s{\"name\":\"%s\",\"ended\":true}' \"$sep\" \"$n\"; sep=,; done < \"$ASSH_TEST_DIR/ended\"; printf ']\\n'; else printf '[]\\n'; fi; exit 0;; *'agent metrics'*) [ -f \"$ASSH_TEST_DIR/metrics\" ] || exit 2; printf '%s\\n' \"$$\" >> \"$ASSH_TEST_DIR/metrics-connections\"; while :; do cat \"$ASSH_TEST_DIR/metrics\" || exit 0; sleep 2; done;; *'agent attach'*) \"$ASSH_TEST_DIR/body\" \"$@\"; code=$?; if [ \"$code\" = 0 ]; then for a; do last=$a; done; printf '%s\\n' \"${last##* }\" >> \"$ASSH_TEST_DIR/ended\"; fi; exit \"$code\";; esac\nexec \"$ASSH_TEST_DIR/body\" \"$@\"\n";
+    fs::write(dir.path().join("ssh"), routing).unwrap();
+    fs::write(dir.path().join("body"), script).unwrap();
+    fs::set_permissions(dir.path().join("body"), fs::Permissions::from_mode(0o755)).unwrap();
     fs::set_permissions(dir.path().join("ssh"), fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(
         dir.path().join("ssh_config"),
@@ -654,22 +656,104 @@ fn ctrl_d_closes_tab_but_dashboard_detach_keeps_it() {
 }
 
 #[test]
-fn restored_closed_and_failed_tabs_are_removed_from_history() {
-    for code in [0, 1] {
-        let dir = fixture(
-            &format!("#!/bin/sh\nprintf started > \"$ASSH_TEST_DIR/started\"\nexit {code}\n"),
-            false,
-        );
-        fs::create_dir(dir.path().join("state")).unwrap();
-        let plaintext = dir.path().join("state/sessions.json");
-        fs::write(&plaintext, r#"[{"host":"fixture","name":"old-session"}]"#).unwrap();
-        let mut workspace = Workspace::start(dir.path());
-        wait_until(|| dir.path().join("started").exists());
-        wait_until(|| history(dir.path()) == "[]");
-        // The history earlier versions kept in the clear moved into the vault.
-        assert!(!plaintext.exists());
-        workspace.quit();
-    }
+fn a_restored_tab_whose_shell_ended_is_removed_from_history() {
+    let dir = fixture(
+        "#!/bin/sh\nprintf started > \"$ASSH_TEST_DIR/started\"\nexit 0\n",
+        false,
+    );
+    fs::create_dir(dir.path().join("state")).unwrap();
+    let plaintext = dir.path().join("state/sessions.json");
+    fs::write(&plaintext, r#"[{"host":"fixture","name":"old-session"}]"#).unwrap();
+    let mut workspace = Workspace::start(dir.path());
+    wait_until(|| dir.path().join("started").exists());
+    // Removed once the server's inventory confirms the shell ended.
+    wait_until(|| history(dir.path()) == "[]");
+    // The history earlier versions kept in the clear moved into the vault.
+    assert!(!plaintext.exists());
+    workspace.quit();
+}
+
+#[test]
+fn a_clean_exit_of_a_shell_that_lives_on_attaches_it_again() {
+    // The daemon dropped this client although its shell runs on: the
+    // attachment ends cleanly once, and the inventory says not ended.
+    let dir = fixture(
+        "#!/bin/sh\nif [ ! -f \"$ASSH_TEST_DIR/dropped\" ]; then touch \"$ASSH_TEST_DIR/dropped\"; exit 0; fi\nprintf ok > \"$ASSH_TEST_DIR/attached\"\nexec sleep 30\n",
+        false,
+    );
+    fs::write(
+        dir.path().join("remote-sessions.json"),
+        r#"[{"name":"live","ended":false}]"#,
+    )
+    .unwrap();
+    fs::create_dir(dir.path().join("state")).unwrap();
+    let saved = r#"[{"host":"fixture","name":"live","title":"work"}]"#;
+    fs::write(dir.path().join("state/sessions.json"), saved).unwrap();
+    let mut workspace = Workspace::start(dir.path());
+    wait_until(|| dir.path().join("attached").exists());
+    assert_eq!(history(dir.path()), saved);
+    workspace.quit();
+}
+
+#[test]
+fn a_shell_killed_on_the_server_is_not_started_anew() {
+    // `agent kill` drops the shell from the inventory and ends the
+    // attachment cleanly: the tab ends instead of attaching a new shell.
+    // Listed as running until the attachment ends, as `agent kill` does.
+    let dir = fixture(
+        "#!/bin/sh\nprintf x >> \"$ASSH_TEST_DIR/starts\"\nprintf '[]' > \"$ASSH_TEST_DIR/remote-sessions.json\"\nexit 0\n",
+        false,
+    );
+    fs::write(
+        dir.path().join("remote-sessions.json"),
+        r#"[{"name":"killed","ended":false}]"#,
+    )
+    .unwrap();
+    fs::create_dir(dir.path().join("state")).unwrap();
+    fs::write(
+        dir.path().join("state/sessions.json"),
+        r#"[{"host":"fixture","name":"killed"}]"#,
+    )
+    .unwrap();
+    let mut workspace = Workspace::start(dir.path());
+    wait_until(|| history(dir.path()) == "[]");
+    assert_eq!(lines_or_bytes(&dir.path().join("starts")), 1);
+    workspace.quit();
+}
+
+#[test]
+fn a_restored_tab_that_fails_is_kept_and_tried_again() {
+    // Attaching fails until `healed` exists, as a server that is down for
+    // a while would.
+    let dir = fixture(
+        "#!/bin/sh\nprintf x >> \"$ASSH_TEST_DIR/starts\"\nif [ -f \"$ASSH_TEST_DIR/healed\" ]; then printf ok > \"$ASSH_TEST_DIR/attached\"; exec sleep 30; fi\nprintf 'refused\\n' >&2\nexit 1\n",
+        false,
+    );
+    fs::create_dir(dir.path().join("state")).unwrap();
+    fs::write(
+        dir.path().join("state/sessions.json"),
+        r#"[{"host":"fixture","name":"old-session","title":"work"}]"#,
+    )
+    .unwrap();
+    let saved = r#"[{"host":"fixture","name":"old-session","title":"work"}]"#;
+    let mut workspace = Workspace::start(dir.path());
+    workspace.wait_text("failed");
+    assert_eq!(history(dir.path()), saved);
+    // Tried again on its own, after a backoff.
+    wait_until(|| lines_or_bytes(&dir.path().join("starts")) >= 2);
+    assert_eq!(history(dir.path()), saved);
+    workspace.quit();
+    // A new start keeps it too, and attaches once the server answers.
+    let mut restarted = Workspace::start(dir.path());
+    restarted.wait_text("dashboard");
+    fs::write(dir.path().join("healed"), "").unwrap();
+    wait_until(|| dir.path().join("attached").exists());
+    assert_eq!(history(dir.path()), saved);
+    restarted.quit();
+}
+
+fn lines_or_bytes(path: &Path) -> usize {
+    fs::read(path).map(|bytes| bytes.len()).unwrap_or_default()
 }
 
 #[test]
@@ -792,18 +876,15 @@ fn continuous_remote_output_does_not_starve_shortcuts() {
 }
 
 #[test]
-fn failed_verification_is_removed_in_background_and_on_selection() {
+fn a_failed_verification_keeps_the_tab_until_the_server_answers() {
     for restore in [true, false] {
         let dir = fixture(
-            "#!/bin/sh\nprintf bad > \"$ASSH_TEST_DIR/attached\"\nexec sleep 30\n",
+            "#!/bin/sh\nprintf ok > \"$ASSH_TEST_DIR/attached\"\nexec sleep 30\n",
             false,
         );
         fs::create_dir(dir.path().join("state")).unwrap();
-        fs::write(
-            dir.path().join("state/sessions.json"),
-            r#"[{"host":"fixture","name":"bad-session"}]"#,
-        )
-        .unwrap();
+        let saved = r#"[{"host":"fixture","name":"bad-session","title":"work"}]"#;
+        fs::write(dir.path().join("state/sessions.json"), saved).unwrap();
         fs::write(dir.path().join("remote-sessions.json"), "invalid inventory").unwrap();
         if !restore {
             let config = dir.path().join("config.toml");
@@ -816,13 +897,25 @@ fn failed_verification_is_removed_in_background_and_on_selection() {
             workspace.wait_text("dashboard");
             workspace.send(b"0\r");
         }
-        wait_until(|| history(dir.path()) == "[]");
+        // The check fails: the tab says so and stays, unattached.
+        workspace.wait_text("failed");
+        assert_eq!(history(dir.path()), saved);
         assert!(!dir.path().join("attached").exists());
         workspace.quit();
         let mut restarted = Workspace::start(dir.path());
         restarted.wait_text("dashboard");
+        assert_eq!(history(dir.path()), saved);
         restarted.quit();
-        assert_eq!(history(dir.path()), "[]");
+        // Once the inventory is readable, a retry attaches it.
+        fs::write(dir.path().join("remote-sessions.json"), "[]").unwrap();
+        let mut healed = Workspace::start(dir.path());
+        if !restore {
+            healed.wait_text("dashboard");
+            healed.send(b"0\r");
+        }
+        wait_until(|| dir.path().join("attached").exists());
+        assert_eq!(history(dir.path()), saved);
+        healed.quit();
     }
 }
 

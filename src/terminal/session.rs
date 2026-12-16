@@ -54,10 +54,30 @@ pub struct Session {
     /// The attached terminal has received output over the current transport:
     /// the tab has shown it works, which a transport just spawned has not.
     pub attached: bool,
+    /// The last attachment ended cleanly: a shell the agent no longer
+    /// lists, after `agent kill` say, ended too, and is not started anew.
+    confirming_end: bool,
 }
 struct Preparation {
     result: oneshot::Receiver<Result<bool>>,
     _task: Task<()>,
+}
+
+/// Whether the shell `name` ended, by what its server answered. After a
+/// clean exit (`confirming`) the answer must be positive either way: an
+/// agent that is not running cannot confirm anything, and a shell it no
+/// longer lists was removed, so it is not started anew.
+fn ended(shells: crate::remote::bootstrap::Shells, name: &str, confirming: bool) -> Result<bool> {
+    use crate::remote::bootstrap::Shells;
+    match shells {
+        Shells::Listed(inventory) => Ok(inventory.get(name).copied().unwrap_or(confirming)),
+        Shells::AgentStopped if confirming => {
+            anyhow::bail!((i18n::t().msg.sessions_query_failed)(
+                crate::agent::UNAVAILABLE
+            ))
+        }
+        Shells::AgentStopped | Shells::Unchecked => Ok(false),
+    }
 }
 
 pub fn args(config: &Config, saved: &SavedSession) -> Result<Vec<String>> {
@@ -102,6 +122,7 @@ impl Session {
             cols: 80,
             deferred_input: None,
             attached: false,
+            confirming_end: false,
         }
     }
     /// Poll preparation without waiting for a network connection on the UI thread.
@@ -120,10 +141,11 @@ impl Session {
             let config = config.clone();
             let saved = self.saved.clone();
             let inspect = self.check_remote;
+            let confirming = self.confirming_end;
             let task = tokio::spawn(async move {
                 let result = crate::remote::bootstrap::prepare(&config, &saved.host, inspect)
                     .await
-                    .map(|ended| ended.contains(&saved.name));
+                    .and_then(|shells| ended(shells, &saved.name, confirming));
                 let _ = tx.send(result);
                 changed();
             });
@@ -136,7 +158,9 @@ impl Session {
         match self.preparation.as_mut().unwrap().result.try_recv() {
             Ok(result) => {
                 self.preparation = None;
+                // Settled only by an answer: a failed check keeps asking.
                 self.ended = result?;
+                self.confirming_end = false;
                 self.check_remote = false;
                 if self.ended {
                     self.stopped = true;
@@ -225,13 +249,20 @@ impl Session {
                         self.parser.process(&output);
                     }
                     self.status = SessionStatus::Exited(status.to_string());
-                    // 255 is OpenSSH's transport error; normal detach/exit must not reconnect.
-                    self.stopped = status.code().unwrap_or(1) != 255;
-                    self.ended = status.code().unwrap_or(1) == 0;
-                    if self.stopped && !self.ended {
-                        crate::remote::bootstrap::invalidate(config, &self.saved.host);
-                        self.check_remote = true;
-                        self.failed = true;
+                    // 255 is OpenSSH's transport error: reconnect. Anything
+                    // else is decided by the server's inventory, asked
+                    // afresh: a clean exit is also what a client the daemon
+                    // dropped sees while its shell lives on, and a tab is
+                    // removed only when the server says its shell ended.
+                    match status.code().unwrap_or(1) {
+                        255 => {}
+                        0 => self.confirm_end(config),
+                        _ => {
+                            crate::remote::bootstrap::invalidate(config, &self.saved.host);
+                            self.check_remote = true;
+                            self.stopped = true;
+                            self.failed = true;
+                        }
                     }
                 }
                 Err(error) => {
@@ -245,7 +276,15 @@ impl Session {
             self.retry_at = Instant::now() + self.backoff.next(config.reconnect_max_seconds);
         }
         if self.stopped {
-            return;
+            // A tab that failed stays and is tried again once its backoff
+            // has passed; one paused by the person is not.
+            if !self.failed || Instant::now() < self.retry_at {
+                return;
+            }
+            crate::remote::bootstrap::refresh_inventory(config, &self.saved.host);
+            self.failed = false;
+            self.stopped = false;
+            self.check_remote = true;
         }
         if Instant::now() < self.retry_at {
             self.status = SessionStatus::RetryIn(
@@ -261,20 +300,44 @@ impl Session {
                 Err(error) => Err(error),
             };
             if let Err(error) = result {
-                self.fail(SessionStatus::CheckFailed(error.to_string()));
+                self.fail(config, SessionStatus::CheckFailed(error.to_string()));
             }
         }
     }
-    pub fn fail(&mut self, status: SessionStatus) {
+    /// Marks the tab failed with `status`. It stays saved, shows why, and
+    /// is tried again after a backoff that grows up to the configured
+    /// maximum, checking the server's inventory first.
+    pub fn fail(&mut self, config: &Config, status: SessionStatus) {
+        // The next try probes the server again, so a missing agent is
+        // installed again.
+        crate::remote::bootstrap::invalidate(config, &self.saved.host);
         self.pause();
         self.failed = true;
+        self.check_remote = true;
+        self.retry_at = Instant::now() + self.backoff.next(config.reconnect_max_seconds);
         self.status = status;
     }
+    /// The transport ended cleanly: the server's inventory, asked afresh,
+    /// says whether the shell ended or the tab attaches again.
+    pub fn confirm_end(&mut self, config: &Config) {
+        crate::remote::bootstrap::refresh_inventory(config, &self.saved.host);
+        self.preparation = None;
+        self.process = None;
+        self.attached = false;
+        self.stopped = false;
+        self.failed = false;
+        self.check_remote = true;
+        self.retry_at = Instant::now();
+        self.confirming_end = true;
+    }
+    /// Stops the tab until the person opens it again; a pause is not a
+    /// failure, so it is not retried on its own.
     pub fn pause(&mut self) {
         self.preparation = None;
         self.process = None;
         self.attached = false;
         self.stopped = true;
+        self.failed = false;
         self.status = SessionStatus::Saved;
     }
     pub fn reconnect(&mut self) {
@@ -319,6 +382,56 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn saved() -> SavedSession {
+        SavedSession {
+            host: "prod".into(),
+            name: "assh-42".into(),
+            title: Some("work".into()),
+        }
+    }
+    #[test]
+    fn a_failure_keeps_the_tab_waiting_to_be_tried_again() {
+        let config = Config::default();
+        let mut session = Session::new(saved());
+        let before = Instant::now();
+        session.fail(&config, SessionStatus::CheckFailed("down".into()));
+        assert!(session.failed && session.stopped && session.check_remote);
+        assert!(!session.ended);
+        // Retried after a backoff, not at once.
+        assert!(session.retry_at > before);
+        let first = session.retry_at - before;
+        session.fail(&config, SessionStatus::CheckFailed("down".into()));
+        assert!(session.retry_at - Instant::now() >= first);
+        // A pause by the person is not a failure and is not retried.
+        session.pause();
+        assert!(!session.failed && session.stopped);
+    }
+    #[test]
+    fn only_a_clear_answer_ends_a_tab() {
+        use crate::remote::bootstrap::Shells;
+        let listed = |pairs: &[(&str, bool)]| {
+            Shells::Listed(pairs.iter().map(|(n, e)| (n.to_string(), *e)).collect())
+        };
+        for confirming in [false, true] {
+            assert!(ended(listed(&[("a", true)]), "a", confirming).unwrap());
+            assert!(!ended(listed(&[("a", false)]), "a", confirming).unwrap());
+            assert!(!ended(Shells::Unchecked, "a", confirming).unwrap());
+        }
+        // A name the agent no longer lists ended only after a clean exit.
+        assert!(!ended(listed(&[]), "a", false).unwrap());
+        assert!(ended(listed(&[]), "a", true).unwrap());
+        // A stopped agent confirms nothing after a clean exit: the tab stays.
+        assert!(!ended(Shells::AgentStopped, "a", false).unwrap());
+        assert!(ended(Shells::AgentStopped, "a", true).is_err());
+    }
+    #[test]
+    fn a_clean_exit_asks_the_server_before_the_tab_ends() {
+        let mut session = Session::new(saved());
+        session.pause();
+        session.confirm_end(&Config::default());
+        assert!(!session.ended && !session.stopped && !session.failed);
+        assert!(session.check_remote);
+    }
     #[test]
     fn resume_command_uses_stable_name_and_disables_duplicate_forwards() {
         let args = args(

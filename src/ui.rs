@@ -183,14 +183,11 @@ impl<T: Send + 'static> Saver<T> {
 }
 
 impl App {
+    /// Removes the tabs whose shell the server reported ended. A tab that
+    /// failed is never removed here: it stays, shows why, and is tried
+    /// again, so a passing failure cannot cost the saved tabs.
     fn prune_finished_sessions(&mut self) -> Result<()> {
-        let failed = self.sessions.iter().filter(|s| s.failed).count();
-        let failure = self
-            .sessions
-            .iter()
-            .find(|s| s.failed)
-            .map(|s| format!("{}: {}", s.saved.display_title(), s.status.text(self.text)));
-        let count = self.sessions.iter().filter(|s| s.ended || s.failed).count();
+        let count = self.sessions.iter().filter(|s| s.ended).count();
         if count == 0 {
             return Ok(());
         }
@@ -198,22 +195,14 @@ impl App {
             .active
             .and_then(|i| self.sessions.get(i))
             .map(|s| (s.saved.host.clone(), s.saved.name.clone()));
-        self.sessions.retain(|s| !s.ended && !s.failed);
+        self.sessions.retain(|s| !s.ended);
         self.active = active.and_then(|(host, name)| {
             self.sessions
                 .iter()
                 .position(|s| s.saved.host == host && s.saved.name == name)
         });
         self.save()?;
-        self.message = if failed > 0 {
-            format!(
-                "{} {}",
-                (self.text.ui.failed_tabs_removed)(failed),
-                failure.unwrap_or_default()
-            )
-        } else {
-            (self.text.ui.shells_ended)(count)
-        };
+        self.message = (self.text.ui.shells_ended)(count);
         Ok(())
     }
     fn create_mirror(&mut self, host: String, port: u16) -> Result<()> {
@@ -474,6 +463,14 @@ impl App {
             self.message = self.text.ui.tabs_changed.into();
         }
     }
+    /// Tab `i` could not be opened. It stays selected on the dashboard, not
+    /// opened, so that `Ctrl+B`, `r` retries it at once and `Ctrl+B`, `x`
+    /// removes it, however quickly each attempt fails.
+    fn failed_to_open(&mut self, i: usize, status: SessionStatus) {
+        self.sessions[i].fail(&self.config, status);
+        self.active = Some(i);
+        self.direct_requested = false;
+    }
     fn cycle(&mut self, delta: isize) {
         if !self.sessions.is_empty() {
             self.active = Some(
@@ -539,6 +536,18 @@ impl App {
                 return Ok(false);
             }
             self.control(KeyCode::Esc)?;
+        } else if let Some(i) = self.active
+            && !self.direct_requested
+            && self.sessions[i].process.is_none()
+        {
+            // A tab that failed to open, shown with its reason: nothing
+            // typed reaches it. Esc returns to the dashboard and q quits;
+            // the Ctrl+B keys above retry or remove it.
+            match key.code {
+                KeyCode::Char('q') => return Ok(false),
+                KeyCode::Esc => self.control(KeyCode::Esc).map(|_| ())?,
+                _ => {}
+            }
         } else if let Some(i) = self.active {
             let application = self.sessions[i].parser.screen().application_cursor();
             if let Some(bytes) = encode_key(key, application)
@@ -986,9 +995,7 @@ pub async fn run(
                         ready
                     }
                     Err(error) => {
-                        app.sessions[i].fail(SessionStatus::CheckFailed(error.to_string()));
-                        app.active = None;
-                        app.direct_requested = false;
+                        app.failed_to_open(i, SessionStatus::CheckFailed(error.to_string()));
                         app.message = error.to_string();
                         false
                     }
@@ -1134,7 +1141,8 @@ pub async fn run(
                 execute!(io::stdout(), event::EnableBracketedPaste)?;
                 match result {
                     Ok(crate::terminal::direct::Exit::SessionEnded) => {
-                        app.sessions[i].ended = true;
+                        // Removed once the server confirms the shell ended.
+                        app.sessions[i].confirm_end(&app.config);
                         app.active = None;
                     }
                     Ok(crate::terminal::direct::Exit::Failed(code, diagnostic)) => {
@@ -1142,11 +1150,13 @@ pub async fn run(
                             &app.config,
                             &app.sessions[i].saved.host,
                         );
-                        app.sessions[i].fail(SessionStatus::ResumeFailed {
-                            code: Some(code),
-                            detail: diagnostic.trim().to_string(),
-                        });
-                        app.active = None;
+                        app.failed_to_open(
+                            i,
+                            SessionStatus::ResumeFailed {
+                                code: Some(code),
+                                detail: diagnostic.trim().to_string(),
+                            },
+                        );
                         app.message =
                             (app.text.ui.resume_failed_tab)(i, code, diagnostic.trim());
                     }
@@ -1183,11 +1193,13 @@ pub async fn run(
                     }
                     Ok(_) => app.active = None,
                     Err(error) => {
-                        app.sessions[i].fail(SessionStatus::ResumeFailed {
-                            code: None,
-                            detail: error.to_string(),
-                        });
-                        app.active = None;
+                        app.failed_to_open(
+                            i,
+                            SessionStatus::ResumeFailed {
+                                code: None,
+                                detail: error.to_string(),
+                            },
+                        );
                         app.message = error.to_string();
                     }
                 }
@@ -1196,6 +1208,14 @@ pub async fn run(
         crate::tunnel::tick_all(&app.config, &mut app.tunnels, &app.store)?;
         for session in &mut app.sessions {
             session.tick(&app.config).await;
+        }
+        // A tab left selected after it failed to open opens once a retry
+        // reconnects it, so what is typed goes where the screen says.
+        if let Some(i) = app.active
+            && !app.direct_requested
+            && app.sessions[i].process.is_some()
+        {
+            app.direct_requested = true;
         }
         app.prune_finished_sessions()?;
         if app.direct_requested && direct_ready {

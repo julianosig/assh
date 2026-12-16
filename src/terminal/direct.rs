@@ -163,6 +163,8 @@ async fn run_inner(
         session.spawn(config).await?;
     }
     session.stopped = false;
+    // Opened by the person: no longer waiting to be retried.
+    session.failed = false;
     crossterm::terminal::enable_raw_mode()?;
     let _guard = RawGuard;
     let input = crate::terminal::async_io::TerminalFd::duplicate(0)?;

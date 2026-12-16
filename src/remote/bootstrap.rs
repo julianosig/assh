@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::PathBuf,
     process::{Command, Output, Stdio},
     sync::{Arc, Mutex, OnceLock},
@@ -22,14 +22,46 @@ pub async fn ensure(config: &Config, host: &str) -> Result<()> {
 #[derive(Default)]
 struct PreparedHost {
     installed: bool,
-    ended: Option<HashSet<String>>,
+    inventory: Option<Inventory>,
 }
-type HostCache = HashMap<String, Arc<tokio::sync::Mutex<PreparedHost>>>;
+/// The shells a server's agent knows, by name, and whether each ended. A
+/// name it does not list is unknown to it: killed, or never started.
+pub type Inventory = HashMap<String, bool>;
+
+/// What a preparation learnt of the server's shells.
+pub enum Shells {
+    /// The inventory was not asked for.
+    Unchecked,
+    /// The agent is not running: it holds no shell, and attaching starts it.
+    AgentStopped,
+    Listed(Inventory),
+}
+#[derive(Default)]
+struct HostEntry {
+    state: tokio::sync::Mutex<PreparedHost>,
+    /// The inventory must be asked again before it is used: a shell may
+    /// have ended since, even while a query is under way.
+    stale: std::sync::atomic::AtomicBool,
+}
+type HostCache = HashMap<String, Arc<HostEntry>>;
 static HOSTS: OnceLock<Mutex<HostCache>> = OnceLock::new();
 
 pub fn invalidate(config: &Config, host: &str) {
     if let (Some(hosts), Ok(key)) = (HOSTS.get(), serde_json::to_string(&(config, host))) {
         hosts.lock().unwrap().remove(&key);
+    }
+}
+
+/// Makes the next preparation for `host` ask its agent's inventory again,
+/// keeping the installation check. Tabs of one host that refresh together
+/// share the query, which runs under the host's lock.
+pub fn refresh_inventory(config: &Config, host: &str) {
+    if let (Some(hosts), Ok(key)) = (HOSTS.get(), serde_json::to_string(&(config, host)))
+        && let Some(entry) = hosts.lock().unwrap().get(&key)
+    {
+        entry
+            .stale
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -45,22 +77,24 @@ fn agent_stopped(code: Option<i32>, stderr: &str) -> bool {
 }
 
 /// Shared, cancellable preparation. Each host is probed once per client run.
-pub async fn prepare(
-    config: &Config,
-    host: &str,
-    inspect_sessions: bool,
-) -> Result<HashSet<String>> {
+pub async fn prepare(config: &Config, host: &str, inspect_sessions: bool) -> Result<Shells> {
     let key = serde_json::to_string(&(config, host))?;
     let entry = {
         let mut hosts = HOSTS.get_or_init(Mutex::default).lock().unwrap();
         hosts.entry(key).or_default().clone()
     };
-    let mut state = entry.lock().await;
+    let mut state = entry.state.lock().await;
+    if entry
+        .stale
+        .swap(false, std::sync::atomic::Ordering::Relaxed)
+    {
+        state.inventory = None;
+    }
     if !state.installed {
         ensure_remote(config, host).await?;
         state.installed = true;
     }
-    if inspect_sessions && state.ended.is_none() {
+    if inspect_sessions && state.inventory.is_none() {
         let command = remote_command(config, &["agent", "list"]);
         let output = run_ssh(ssh_command(config, host, &command)?, None).await?;
         if !output.status.success() {
@@ -68,7 +102,7 @@ pub async fn prepare(
             // absence is not evidence that a particular saved shell ended.
             let stderr = String::from_utf8_lossy(&output.stderr);
             if agent_stopped(output.status.code(), &stderr) {
-                return Ok(HashSet::new());
+                return Ok(Shells::AgentStopped);
             }
             bail!((i18n::t().msg.sessions_query_failed)(stderr.trim()));
         }
@@ -79,15 +113,12 @@ pub async fn prepare(
         }
         let sessions: Vec<Remote> =
             serde_json::from_slice(&output.stdout).context(i18n::t().msg.agent_response_invalid)?;
-        state.ended = Some(
-            sessions
-                .into_iter()
-                .filter(|s| s.ended)
-                .map(|s| s.name)
-                .collect(),
-        );
+        state.inventory = Some(sessions.into_iter().map(|s| (s.name, s.ended)).collect());
     }
-    Ok(state.ended.clone().unwrap_or_default())
+    Ok(match &state.inventory {
+        Some(inventory) => Shells::Listed(inventory.clone()),
+        None => Shells::Unchecked,
+    })
 }
 
 struct ProcessGroup(Option<u32>);

@@ -385,7 +385,8 @@ fn sessions(app: &App, frame: &mut Frame, area: Rect) {
         .iter()
         .enumerate()
         .map(|(i, s)| {
-            let checking = s.check_remote || s.status == SessionStatus::Checking;
+            // A paused tab still checks when it is opened, but is not checking now.
+            let checking = (s.check_remote && !s.stopped) || s.status == SessionStatus::Checking;
             let (badge, color) = if s.status.tone() == Tone::Error {
                 (t.badge_failed, RED)
             } else if checking {
@@ -1201,7 +1202,84 @@ mod tests {
         export("empty", terminal.backend().buffer());
     }
     #[test]
-    fn failed_tabs_disappear_and_surviving_tab_keeps_its_identity() {
+    fn failed_tabs_stay_saved_and_show_why() {
+        for lang in Lang::ALL {
+            let text = lang.text();
+            let dir = tempfile::tempdir().unwrap();
+            let mut app = App {
+                config: Config::default(),
+                hosts: vec!["eveo".into()],
+                tunnels: vec![],
+                sessions: vec![],
+                store: Store::open_unlocked(dir.path()),
+                selected_host: 0,
+                selected_tunnel: 0,
+                active: Some(2),
+                prefix: false,
+                direct_requested: false,
+                message: String::new(),
+                text,
+                unsaved_language: None,
+                lock: None,
+                idle: crate::terminal::idle::Idle::new(std::time::Duration::from_secs(300)),
+                paths: crate::ui::test_paths(dir.path()),
+                backup: crate::backup::Background::default(),
+                tab_number: None,
+                last_used: None,
+                watchers: Default::default(),
+                late_enter: None,
+                chrome: Default::default(),
+                port_prompt: None,
+            };
+            for (name, failed) in [
+                ("easi", false),
+                ("easi-hetzner-failed", true),
+                ("eveo", false),
+            ] {
+                let mut session = Session::new(SavedSession {
+                    host: "eveo".into(),
+                    name: name.into(),
+                    title: Some(name.into()),
+                });
+                session.pause();
+                if failed {
+                    session.fail(
+                        &app.config,
+                        SessionStatus::CheckFailed("autenticação recusada".into()),
+                    );
+                }
+                app.sessions.push(session);
+            }
+            app.save().unwrap();
+            app.prune_finished_sessions().unwrap();
+            // Nothing is removed, in memory or in the vault, titles included.
+            assert_eq!(app.sessions.len(), 3);
+            assert_eq!(app.active, Some(2));
+            let saved = app.store.load().unwrap();
+            assert_eq!(saved.len(), 3);
+            assert_eq!(saved[1].title.as_deref(), Some("easi-hetzner-failed"));
+            assert!(app.message.is_empty(), "{}", app.message);
+            app.active = None;
+            let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+            terminal.draw(|f| app.draw(f)).unwrap();
+            let shown = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .collect::<String>();
+            // The failed tab says so; the others are ready to resume.
+            assert!(shown.contains(text.ui.badge_failed), "{shown}");
+            assert!(shown.contains(text.ui.badge_resume), "{shown}");
+            if lang == Lang::En {
+                export("failed-kept", terminal.backend().buffer());
+            }
+        }
+    }
+    #[test]
+    fn a_tab_that_failed_to_open_stays_selected_for_retry_or_removal() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         let dir = tempfile::tempdir().unwrap();
         let mut app = App {
             config: Config::default(),
@@ -1211,9 +1289,9 @@ mod tests {
             store: Store::open_unlocked(dir.path()),
             selected_host: 0,
             selected_tunnel: 0,
-            active: Some(2),
+            active: Some(1),
             prefix: false,
-            direct_requested: false,
+            direct_requested: true,
             message: String::new(),
             text: Lang::En.text(),
             unsaved_language: None,
@@ -1228,48 +1306,40 @@ mod tests {
             chrome: Default::default(),
             port_prompt: None,
         };
-        for (name, failed) in [
-            ("easi", false),
-            ("easi-hetzner-failed", true),
-            ("eveo", false),
-        ] {
+        for name in ["kept", "broken"] {
             let mut session = Session::new(SavedSession {
                 host: "eveo".into(),
                 name: name.into(),
-                title: Some(name.into()),
+                title: None,
             });
             session.pause();
-            if failed {
-                session.fail(SessionStatus::CheckFailed("autenticação recusada".into()));
-            }
             app.sessions.push(session);
         }
-        app.prune_finished_sessions().unwrap();
-        assert_eq!(app.sessions.len(), 2);
+        app.save().unwrap();
+        app.failed_to_open(1, SessionStatus::CheckFailed("down".into()));
         assert_eq!(app.active, Some(1));
-        assert_eq!(app.sessions[1].saved.name, "eveo");
-        assert_eq!(app.store.load().unwrap().len(), 2);
-        app.active = None;
-        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
-        terminal.draw(|f| app.draw(f)).unwrap();
-        let text = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|c| c.symbol())
-            .collect::<String>();
-        assert!(!text.contains("[failed]"));
-        assert!(text.contains("[resume]"));
-        // The notice names the failure in the selected language.
-        assert!(
-            app.message.contains(
-                "Failed tab removed from the history. easi-hetzner-failed: Check failed:"
-            ),
-            "{}",
-            app.message
-        );
-        export("failed-cleanup", terminal.backend().buffer());
+        assert!(!app.direct_requested);
+        let press = |app: &mut App, code, modifiers| {
+            app.key(KeyEvent::new(code, modifiers)).unwrap();
+        };
+        // Ctrl+B, r tries it again at once, without waiting for the backoff.
+        press(&mut app, KeyCode::Char('b'), KeyModifiers::CONTROL);
+        press(&mut app, KeyCode::Char('r'), KeyModifiers::NONE);
+        assert!(!app.sessions[1].stopped && !app.sessions[1].failed);
+        // Typing reaches nothing while it is not connected, and Esc
+        // returns to the dashboard.
+        app.failed_to_open(1, SessionStatus::CheckFailed("down".into()));
+        press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+        assert_eq!(app.active, Some(1));
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(app.active, None);
+        // Ctrl+B, x removes it, and only it.
+        app.failed_to_open(1, SessionStatus::CheckFailed("down".into()));
+        press(&mut app, KeyCode::Char('b'), KeyModifiers::CONTROL);
+        press(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+        let saved = app.store.load().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].name, "kept");
     }
     fn export(name: &str, buffer: &ratatui::buffer::Buffer) {
         if let Ok(path) = std::env::var("ASSH_PREVIEW_DIR") {
