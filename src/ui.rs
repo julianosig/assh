@@ -196,13 +196,22 @@ impl App {
             .active
             .and_then(|i| self.sessions.get(i))
             .map(|s| (s.saved.host.clone(), s.saved.name.clone()));
+        // Saved first: if that fails, the tabs stay, and with them their
+        // marks, until the next attempt.
+        self.store.save(
+            &self
+                .sessions
+                .iter()
+                .filter(|s| !s.ended)
+                .map(|s| s.saved.clone())
+                .collect::<Vec<_>>(),
+        )?;
         self.sessions.retain(|s| !s.ended);
         self.active = active.and_then(|(host, name)| {
             self.sessions
                 .iter()
                 .position(|s| s.saved.host == host && s.saved.name == name)
         });
-        self.save()?;
         self.message = (self.text.ui.shells_ended)(count);
         Ok(())
     }
@@ -1499,9 +1508,29 @@ mod tests {
         assert!(!needs_ending_mark(&session));
         session.resume_confirming_end();
         assert!(needs_ending_mark(&session));
-        // Confirmed, but not yet removed from the saved list.
-        session.ended = true;
-        assert!(needs_ending_mark(&session));
+        // Confirmed, which ends the wait, but not yet removed from the
+        // saved list.
+        let mut confirmed = Session::new(session.saved.clone());
+        confirmed.ended = true;
+        assert!(!confirmed.confirming_end() && needs_ending_mark(&confirmed));
+    }
+
+    #[test]
+    fn an_ended_tab_stays_while_its_removal_cannot_be_saved() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 2);
+        app.save().unwrap();
+        app.sessions[0].ended = true;
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        let failed = app.prune_finished_sessions();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(failed.is_err());
+        assert_eq!(app.sessions.len(), 2);
+        assert!(needs_ending_mark(&app.sessions[0]));
+        app.prune_finished_sessions().unwrap();
+        assert_eq!(app.sessions.len(), 1);
+        assert_eq!(app.store.load().unwrap().len(), 1);
     }
 
     #[tokio::test]
