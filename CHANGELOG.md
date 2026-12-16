@@ -77,7 +77,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `Ctrl+B p` sends a copied PNG, such as a screenshot, as it is. It was
   decoded and encoded again with a fast encoder, which took time and often
-  doubled the file, and so the upload.
+  doubled the file, and so the upload. Other images are converted by macOS
+  and keep their bit depth.
 - A tab that failed to open stays selected and opens by itself once it
   reconnects, but not while a `Ctrl+B` sequence, a tab number or the
   mirror port question is still being typed. Its footer lists only the

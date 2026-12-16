@@ -8,10 +8,10 @@ use objc2::{
     runtime::ProtocolObject,
 };
 use objc2_app_kit::{
-    NSImage, NSPasteboard, NSPasteboardItem, NSPasteboardType, NSPasteboardTypeFileURL,
-    NSPasteboardTypePNG, NSPasteboardTypeString,
+    NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSPasteboard, NSPasteboardItem,
+    NSPasteboardType, NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeString,
 };
-use objc2_foundation::{NSArray, NSData, NSString, NSURL};
+use objc2_foundation::{NSArray, NSData, NSDictionary, NSString, NSURL};
 use std::path::Path;
 use unicode_normalization::UnicodeNormalization;
 
@@ -71,7 +71,8 @@ impl Clipboard {
     /// the app that copied it compressed it, once it is known to decode:
     /// encoding it again costs time and, with the fast encoder, often
     /// doubles its size, and so the upload. Metadata it carries, such as
-    /// its colour profile, goes along. Any other image is converted.
+    /// its colour profile, goes along. Any other image is converted by
+    /// AppKit, which keeps its bit depth.
     pub fn png(&self) -> Result<Vec<u8>> {
         const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
         if let Some(bytes) =
@@ -81,12 +82,28 @@ impl Clipboard {
             RustImageData::from_bytes(&bytes).map_err(|e| anyhow::anyhow!("PNG: {e}"))?;
             return Ok(bytes);
         }
-        let png = self
-            .image()?
-            .to_png()
-            .map_err(|e| anyhow::anyhow!((i18n::t().os.image_error)(&e.to_string())))?;
-        Ok(png.get_bytes().to_vec())
+        autoreleasepool(|_| {
+            use objc2::AllocAnyThread;
+            let image = NSImage::initWithPasteboard(NSImage::alloc(), &self.board)
+                .context(i18n::t().os.clipboard_no_image)?;
+            let tiff = image
+                .TIFFRepresentation()
+                .context(i18n::t().os.clipboard_no_image_data)?;
+            let bitmap = NSBitmapImageRep::imageRepWithData(&tiff)
+                .context(i18n::t().os.clipboard_no_image_data)?;
+            // SAFETY: an empty dictionary holds no value of a wrong type for
+            // any property key.
+            let png = unsafe {
+                bitmap.representationUsingType_properties(
+                    NSBitmapImageFileType::PNG,
+                    &NSDictionary::new(),
+                )
+            }
+            .context(i18n::t().os.clipboard_no_image_data)?;
+            Ok(png.to_vec())
+        })
     }
+    #[cfg(test)]
     pub fn image(&self) -> Result<RustImageData> {
         autoreleasepool(|_| {
             if let Some(data) = self.board.dataForType(png_type()) {
@@ -217,5 +234,11 @@ mod tests {
         // Something that only claims to be a PNG is refused.
         board.set_image(&fixture[..fixture.len() / 2]).unwrap();
         assert!(board.png().is_err());
+        // A deeper image keeps its depth: the PNG header says 16 bits.
+        let deep = include_bytes!("../../tests/fixtures/pixel16.png");
+        board.set_tiff_of(deep).unwrap();
+        let converted = board.png().unwrap();
+        assert!(converted.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(converted[24], 16, "bit depth");
     }
 }
