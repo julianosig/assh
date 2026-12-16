@@ -83,8 +83,13 @@ pub struct Tabs {
     /// Until when an Enter that comes first is taken as meant for the tab
     /// number that opened this tab, and dropped.
     pub late_enter: Option<Instant>,
-    /// Keys that came after the number, in the read that opened this tab.
+    /// Keys that came after the number, in the read that opened this tab,
+    /// and what the dashboard read of a sequence or paste that has begun:
+    /// read first, before the terminal.
     pub input: Vec<u8>,
+    /// Set while a paste is under way, so that when this attachment ends
+    /// in the middle of one, the dashboard drops its rest.
+    pub paste_open: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// A sample older than this is drawn as no longer current.
@@ -149,6 +154,7 @@ async fn run_inner(
         chrome: chosen,
         late_enter: reserved_enter,
         input: mut carried,
+        paste_open,
     } = tabs;
     // The frame this attachment is laid out with.
     let chrome = *chosen.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -738,7 +744,9 @@ async fn run_inner(
                 }
                 continue;
             }
-            if let Some(event) = paste.push(byte) {
+            let pasted = paste.push(byte);
+            paste_open.store(paste.paste.is_some(), std::sync::atomic::Ordering::Relaxed);
+            if let Some(event) = pasted {
                 if is_input(&event, &mut activity) {
                     idle.touch();
                 }

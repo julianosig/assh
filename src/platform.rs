@@ -68,17 +68,51 @@ pub fn input_waiting(fd: std::os::fd::RawFd) -> bool {
     ready > 0 && poll.revents & libc::POLLIN != 0
 }
 
-/// How many bytes are waiting to be read from `fd`, without reading them;
-/// none when that cannot be told.
-pub fn bytes_waiting(fd: std::os::fd::RawFd) -> usize {
-    let mut count: libc::c_int = 0;
-    // SAFETY: FIONREAD writes one int to the address given, which points
-    // to `count` for the whole call.
-    let result = unsafe { libc::ioctl(fd, libc::FIONREAD, &mut count) };
-    if result < 0 {
-        0
-    } else {
-        usize::try_from(count).unwrap_or(0)
+/// Waits until `fd` has input or `timeout` passes, and says which; with no
+/// timeout it waits for input. It reads nothing.
+pub fn wait_readable(
+    fd: std::os::fd::RawFd,
+    timeout: Option<std::time::Duration>,
+) -> std::io::Result<bool> {
+    let millis = timeout.map_or(-1, |timeout| {
+        libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX)
+    });
+    loop {
+        let mut poll = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `poll` points to one initialised pollfd that outlives the
+        // call.
+        let ready = unsafe { libc::poll(&mut poll, 1, millis) };
+        if ready >= 0 {
+            return Ok(ready > 0);
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+/// Reads exactly one byte from `fd`, or none at its end: nothing past it
+/// is taken from whoever reads next.
+pub fn read_byte(fd: std::os::fd::RawFd) -> std::io::Result<Option<u8>> {
+    let mut byte = 0u8;
+    loop {
+        // SAFETY: `byte` is one writable byte that outlives the call.
+        let read = unsafe { libc::read(fd, (&raw mut byte).cast(), 1) };
+        match read {
+            1 => return Ok(Some(byte)),
+            0 => return Ok(None),
+            _ => {
+                let error = std::io::Error::last_os_error();
+                if error.kind() != std::io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
+        }
     }
 }
 
@@ -122,46 +156,6 @@ pub fn terminal_on_stdin() -> std::io::Result<bool> {
         return Ok(true);
     }
     Ok(false)
-}
-
-/// Makes reads from `fd` return at once instead of waiting, while it
-/// lives; the previous mode comes back when it is dropped.
-pub struct NonBlocking {
-    fd: std::os::fd::RawFd,
-    /// The flags to put back, or none when reads already did not wait.
-    previous: Option<libc::c_int>,
-}
-
-impl NonBlocking {
-    pub fn set(fd: std::os::fd::RawFd) -> std::io::Result<Self> {
-        // SAFETY: F_GETFL takes no argument and fails with EBADF if `fd` is
-        // not open.
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        if flags < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        if flags & libc::O_NONBLOCK != 0 {
-            return Ok(Self { fd, previous: None });
-        }
-        // SAFETY: F_SETFL takes the new status flags as an integer.
-        if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(Self {
-            fd,
-            previous: Some(flags),
-        })
-    }
-}
-
-impl Drop for NonBlocking {
-    fn drop(&mut self) {
-        if let Some(flags) = self.previous {
-            // SAFETY: F_SETFL takes the status flags as an integer; these
-            // are the ones `fd` had before.
-            unsafe { libc::fcntl(self.fd, libc::F_SETFL, flags) };
-        }
-    }
 }
 
 /// Sends SIGKILL to every process in the group led by `pid`.
@@ -273,28 +267,19 @@ pub fn make_fifo(path: &std::path::Path) {
 mod tests {
     use super::*;
     #[test]
-    fn reads_do_not_wait_only_while_asked_to() {
-        use std::io::Read;
-        let (mut reader, _writer) = std::io::pipe().unwrap();
+    fn one_byte_is_read_and_the_rest_stays() {
+        use std::io::Write;
+        let (reader, mut writer) = std::io::pipe().unwrap();
         let fd = std::os::fd::AsRawFd::as_raw_fd(&reader);
-        let flags = || {
-            // SAFETY: F_GETFL takes no argument and `fd` is open.
-            unsafe { libc::fcntl(fd, libc::F_GETFL) }
-        };
-        let before = flags();
-        {
-            let _guard = NonBlocking::set(fd).unwrap();
-            // Checked before reading, so a broken guard fails here instead
-            // of waiting forever on the empty pipe.
-            assert_ne!(flags() & libc::O_NONBLOCK, 0);
-            let error = reader.read(&mut [0; 4]).unwrap_err();
-            assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
-            // Asked again while it holds: nothing to put back twice.
-            let inner = NonBlocking::set(fd).unwrap();
-            drop(inner);
-            assert_ne!(flags() & libc::O_NONBLOCK, 0);
-        }
-        assert_eq!(flags(), before);
+        let short = Some(std::time::Duration::from_millis(10));
+        assert!(!wait_readable(fd, short).unwrap());
+        writer.write_all(b"ab").unwrap();
+        assert!(wait_readable(fd, short).unwrap());
+        assert_eq!(read_byte(fd).unwrap(), Some(b'a'));
+        assert!(input_waiting(fd));
+        assert_eq!(read_byte(fd).unwrap(), Some(b'b'));
+        drop(writer);
+        assert_eq!(read_byte(fd).unwrap(), None);
     }
 
     #[test]
@@ -305,7 +290,6 @@ mod tests {
         assert!(!input_waiting(fd));
         writer.write_all(b"x").unwrap();
         assert!(input_waiting(fd));
-        assert_eq!(bytes_waiting(fd), 1);
         // Seen, not taken: it is still there.
         assert!(input_waiting(fd));
     }

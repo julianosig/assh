@@ -1240,8 +1240,9 @@ fn with_the_password_from_a_pipe_an_unfinished_paste_does_not_hold_up_the_dashbo
 #[test]
 fn a_paste_split_as_a_tab_opens_never_reaches_the_shell_as_keys() {
     // `n` opens a tab, and a paste starts in the same write; its rest
-    // comes a moment later. The tab waits for it, so the rest is part of
-    // the paste instead of keys typed into the shell.
+    // comes only once the tab is open. What the dashboard read of it goes
+    // on in the tab, so the shell gets one paste, markers and all, instead
+    // of its rest as typed keys.
     let dir = fixture(
         "#!/bin/sh\nprintf 'READY\\r\\n'\nexec cat >> \"$ASSH_TEST_DIR/typed\"\n",
         false,
@@ -1249,15 +1250,44 @@ fn a_paste_split_as_a_tab_opens_never_reaches_the_shell_as_keys() {
     let mut workspace = Workspace::start(dir.path());
     workspace.wait_text("SESSIONS");
     workspace.send(b"n\x1b[200~first ");
-    // The terminal sends the rest of the paste a moment later.
-    thread::sleep(Duration::from_millis(150));
-    workspace.send(b"half\r\x1b[201~");
     workspace.wait_text("READY");
-    workspace.send(b"marker\r");
+    workspace.send(b"half\r\x1b[201~marker\r");
     let typed = || fs::read_to_string(dir.path().join("typed")).unwrap_or_default();
     wait_until(|| typed().contains("marker"));
-    assert!(!typed().contains("half"), "{}", typed());
+    assert!(
+        typed().starts_with("\x1b[200~first half\n\x1b[201~marker"),
+        "{:?}",
+        typed()
+    );
     workspace.quit();
+}
+
+#[test]
+fn a_paste_begun_at_the_lock_never_reaches_the_tab() {
+    // The password, then a paste in the same write, whose rest comes once
+    // the lock has opened: all of it belongs to nobody.
+    let dir = fixture(
+        "#!/bin/sh\nprintf 'READY\\r\\n'\nexec cat >> \"$ASSH_TEST_DIR/typed\"\n",
+        false,
+    );
+    lock_after(dir.path(), 2);
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text("LOCKED");
+    workspace.send(format!("{PASSWORD}\r\x1b[200~bad ").as_bytes());
+    workspace.wait_text("dashboard");
+    workspace.send(b"rest\r\x1b[201~");
+    workspace.wait_text("Tab 0 · 1 open");
+    workspace.send(b"after\r");
+    let typed = || fs::read_to_string(dir.path().join("typed")).unwrap_or_default();
+    wait_until(|| typed().contains("after"));
+    let typed = typed();
+    assert!(
+        !typed.contains("bad") && !typed.contains("rest"),
+        "{typed:?}"
+    );
+    workspace.wait_text("LOCKED");
+    workspace.send(b"\x03");
+    wait_until(|| workspace.child.try_wait().unwrap().is_some());
 }
 
 #[test]

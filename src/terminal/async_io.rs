@@ -93,10 +93,30 @@ impl TerminalFd {
             })
             .await
     }
-    pub async fn readable(&self) -> io::Result<()> {
-        let mut ready = self.fd.readable().await?;
-        ready.clear_ready();
-        Ok(())
+    /// Reads what is already there without waiting: `None` when nothing is.
+    pub fn try_read(&self, bytes: &mut [u8]) -> io::Result<Option<usize>> {
+        loop {
+            // SAFETY: `bytes` is an exclusively borrowed buffer of
+            // `bytes.len()` writable bytes and the descriptor stays open for
+            // the call; it does not wait, as it was opened non-blocking.
+            let n = unsafe {
+                libc::read(
+                    self.fd.get_ref().as_raw_fd(),
+                    bytes.as_mut_ptr().cast(),
+                    bytes.len(),
+                )
+            };
+            if n >= 0 {
+                return Ok(Some(n as usize));
+            }
+            let error = io::Error::last_os_error();
+            match error.kind() {
+                io::ErrorKind::Interrupted => {}
+                io::ErrorKind::WouldBlock => return Ok(None),
+                _ if error.raw_os_error() == Some(libc::EIO) => return Ok(Some(0)),
+                _ => return Err(error),
+            }
+        }
     }
     pub async fn write_all(&self, mut bytes: &[u8]) -> io::Result<()> {
         while !bytes.is_empty() {

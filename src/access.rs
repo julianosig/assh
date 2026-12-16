@@ -194,7 +194,7 @@ impl Drop for Raw {
 }
 
 fn read_terminal(label: &str) -> Result<Zeroizing<String>> {
-    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, read};
+    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
     // Raw mode comes first: once the label is visible, whatever is typed
     // must already arrive unechoed and key by key.
     crossterm::terminal::enable_raw_mode()?;
@@ -203,8 +203,25 @@ fn read_terminal(label: &str) -> Result<Zeroizing<String>> {
     write!(error, "{label}")?;
     error.flush()?;
     let mut password = Zeroizing::new(String::new());
+    // One byte at a time: what is typed after the Enter stays in the
+    // terminal for the dashboard, instead of in a reader's buffer.
+    let mut decoder = crate::ui::input::Decoder::default();
     loop {
-        let Event::Key(key) = read()? else { continue };
+        let Some(event) = decoder.next() else {
+            let wait = decoder
+                .escape_deadline()
+                .map(|deadline| deadline.saturating_duration_since(std::time::Instant::now()));
+            if crate::platform::wait_readable(0, wait)? {
+                match crate::platform::read_byte(0)? {
+                    Some(byte) => decoder.feed(&[byte], std::time::Instant::now()),
+                    None => bail!(i18n::t().access.cancelled),
+                }
+            } else {
+                decoder.expire(std::time::Instant::now());
+            }
+            continue;
+        };
+        let Event::Key(key) = event else { continue };
         if key.kind == KeyEventKind::Release {
             continue;
         }
