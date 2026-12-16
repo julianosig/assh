@@ -906,8 +906,12 @@ fn take_carried(carried: &mut Option<Carried>, saved: &SavedSession, now: Instan
 const CARRIED_FOR: Duration = Duration::from_secs(2);
 
 /// How many times crossterm is asked for keys it already parsed before a
-/// tab opens: each poll may skip one reply the terminal sent by itself.
-const PARSED_POLLS: usize = 8;
+/// tab opens. Each poll sets aside at most one reply the terminal sent by
+/// itself, such as a cursor position, and crossterm parses what one read
+/// of up to 1024 bytes holds before it reads again; the shortest of those
+/// replies, `ESC [ ? c`, has 4 bytes. So this many polls reach a key
+/// behind any run of replies in one read.
+const PARSED_POLLS: usize = 1024 / 4 + 1;
 
 /// Whether crossterm has an event, without waiting. crossterm reads the
 /// terminal until it parses one, and on a descriptor that waits, the first
