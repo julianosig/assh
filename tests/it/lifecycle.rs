@@ -663,7 +663,8 @@ fn a_restored_tab_whose_shell_ended_is_removed_from_history() {
     );
     fs::create_dir(dir.path().join("state")).unwrap();
     let plaintext = dir.path().join("state/sessions.json");
-    fs::write(&plaintext, r#"[{"host":"fixture","name":"old-session"}]"#).unwrap();
+    let saved = r#"[{"host":"fixture","name":"old-session","title":"my work"}]"#;
+    fs::write(&plaintext, saved).unwrap();
     let mut workspace = Workspace::start(dir.path());
     wait_until(|| dir.path().join("started").exists());
     // Removed once the server's inventory confirms the shell ended.
@@ -671,6 +672,51 @@ fn a_restored_tab_whose_shell_ended_is_removed_from_history() {
     // The history earlier versions kept in the clear moved into the vault.
     assert!(!plaintext.exists());
     workspace.quit();
+    // The state from before the removal was kept, and brings the tab back
+    // with its title.
+    let listed = recover(dir.path(), &[]);
+    assert!(listed.contains("1  "), "{listed}");
+    assert!(listed.contains("fixture  my work"), "{listed}");
+    let done = recover(dir.path(), &["1"]);
+    assert!(done.contains("Added back 1 tabs and 0 mirrors"), "{done}");
+    assert_eq!(history(dir.path()), saved);
+    // Adding back removes nothing, so it keeps no copy of its own, and a
+    // second time adds nothing.
+    let done = recover(dir.path(), &["1"]);
+    assert!(done.contains("Added back 0 tabs"), "{done}");
+}
+
+/// Runs `assh recover` with `args`, the password on standard input, and
+/// returns what it printed; it must succeed.
+fn recover(dir: &Path, args: &[&str]) -> String {
+    let mut process = Command::new(env!("CARGO_BIN_EXE_assh"))
+        .args([
+            "--state-dir",
+            dir.join("state").to_str().unwrap(),
+            "recover",
+        ])
+        .args(args)
+        .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+        .env("ASSH_LANG", "en")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    process
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("{PASSWORD}\n").as_bytes())
+        .unwrap();
+    wait_until(|| process.try_wait().unwrap().is_some());
+    let output = process.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
 #[test]

@@ -237,6 +237,8 @@ pub struct Messages {
     pub vault_kdf_failed: &'static str,
     pub random_unavailable: &'static str,
     pub state_file_unreadable: fn(&str) -> String,
+    pub history_not_private: fn(&str) -> String,
+    pub history_not_found: fn(u64) -> String,
 }
 
 /// The encrypted backup: its errors, questions and reports.
@@ -374,6 +376,13 @@ pub struct Cli {
     pub init: &'static str,
     pub supervise: &'static str,
     pub password: &'static str,
+    pub recover: &'static str,
+    pub recover_number: &'static str,
+    pub recover_no_vault: &'static str,
+    pub recover_none: &'static str,
+    pub recover_entry: fn(u64, &str, usize, usize) -> String,
+    pub recover_hint: &'static str,
+    pub recover_done: fn(usize, usize) -> String,
     pub backup: &'static str,
     pub backup_setup: &'static str,
     pub backup_sync: &'static str,

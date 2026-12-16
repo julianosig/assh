@@ -92,6 +92,11 @@ enum Action {
     Supervise,
     /// Changes the access password.
     Password,
+    /// Lists the saved states kept before tabs or mirrors were removed, or adds back those of one.
+    Recover {
+        /// The state whose missing tabs and mirrors to add back.
+        number: Option<u64>,
+    },
     /// Encrypted backup of this installation to Cloudflare R2.
     Backup {
         #[command(subcommand)]
@@ -185,6 +190,10 @@ fn localized(text: &'static Text) -> Command {
         .mut_subcommand("init", |sub| sub.about(c.init))
         .mut_subcommand("supervise", |sub| sub.about(c.supervise))
         .mut_subcommand("password", |sub| sub.about(c.password))
+        .mut_subcommand("recover", |sub| {
+            sub.about(c.recover)
+                .mut_arg("number", |arg| arg.help(c.recover_number))
+        })
         .mut_subcommand("backup", |sub| {
             sub.about(c.backup)
                 .mut_subcommand("setup", |sub| sub.about(c.backup_setup))
@@ -448,6 +457,13 @@ pub async fn run() -> Result<()> {
             .unwrap_or_else(|| default_state_dir(&home));
         return access::change(&state::Store::open(&state_dir)?).await;
     }
+    if let Some(&Action::Recover { number }) = command.as_ref() {
+        let state_dir = cli
+            .state_dir
+            .clone()
+            .unwrap_or_else(|| default_state_dir(&home));
+        return recover(&state::Store::open(&state_dir)?, number).await;
+    }
     // The backup is what restores a machine whose configuration is gone,
     // so its commands do not depend on that configuration loading.
     let state_dir = cli.state_dir.unwrap_or_else(|| default_state_dir(&home));
@@ -547,6 +563,49 @@ fn check(config: &Config, hosts: &[String]) -> Result<()> {
         (i18n::t().cli.check_ssh_config)(&config.ssh_config.display().to_string())
     );
     println!("{}", i18n::t().cli.check_no_network);
+    Ok(())
+}
+
+/// Lists the earlier states the history keeps, or adds back the missing
+/// tabs and mirrors of one. Like the password, it belongs to the state
+/// directory and works without the configuration.
+async fn recover(store: &state::Store, number: Option<u64>) -> Result<()> {
+    let text = &i18n::t().cli;
+    // Unlocking would otherwise choose a first password, whose key opens
+    // none of the copies.
+    if store.vault().is_none() {
+        bail!(text.recover_no_vault);
+    }
+    access::unlock(store).await?;
+    if let Some(number) = number {
+        let (tabs, mirrors) = tokio::task::block_in_place(|| store.recover(number))?;
+        println!("{}", (text.recover_done)(tabs, mirrors));
+        return Ok(());
+    }
+    let earlier = tokio::task::block_in_place(|| store.history())?;
+    if earlier.is_empty() {
+        println!("{}", text.recover_none);
+        return Ok(());
+    }
+    for state in &earlier {
+        let when = state
+            .saved_at
+            .and_then(|time| jiff::Timestamp::try_from(time).ok())
+            .map_or_else(|| "?".into(), |time| time.to_string());
+        println!(
+            "{}",
+            (text.recover_entry)(
+                state.number,
+                &when,
+                state.sessions.len(),
+                state.tunnels.len()
+            )
+        );
+        for session in &state.sessions {
+            println!("    {}  {}", session.host, session.display_title());
+        }
+    }
+    println!("{}", text.recover_hint);
     Ok(())
 }
 

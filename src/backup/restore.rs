@@ -145,34 +145,10 @@ pub fn merge_state(
         let bytes = contents.content(file).context(i18n::t().backup.damaged)?;
         serde_json::from_slice(bytes).context(i18n::t().backup.damaged)
     }
-    let mut sessions = store.load()?;
-    let mut tunnels = store.load_tunnels()?;
-    let (before_sessions, before_tunnels) = (sessions.len(), tunnels.len());
-    for session in records::<SavedSession>(contents, snapshot, "assh/sessions.json")? {
-        // What comes from a backup is checked like anything read from disk.
-        session.validate()?;
-        if !sessions
-            .iter()
-            .any(|known| known.host == session.host && known.name == session.name)
-        {
-            sessions.push(session);
-        }
-    }
-    for tunnel in records::<SavedTunnel>(contents, snapshot, "assh/tunnels.json")? {
-        tunnel.validate()?;
-        if !tunnels
-            .iter()
-            .any(|known| known.host == tunnel.host && known.remote_port == tunnel.remote_port)
-        {
-            tunnels.push(tunnel);
-        }
-    }
+    let sessions = records::<SavedSession>(contents, snapshot, "assh/sessions.json")?;
+    let tunnels = records::<SavedTunnel>(contents, snapshot, "assh/tunnels.json")?;
     // One write for both lists: tabs are never merged without the mirrors.
-    store.save_all(&sessions, &tunnels)?;
-    Ok((
-        sessions.len() - before_sessions,
-        tunnels.len() - before_tunnels,
-    ))
+    store.add_missing(sessions, tunnels)
 }
 
 #[cfg(test)]

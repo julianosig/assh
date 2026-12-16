@@ -20,6 +20,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   key exchange X25519MLKEM768, or classical X25519 where an endpoint refuses
   it; `assh backup status` says which. A proxy from the environment is
   used, except for an endpoint on this machine, which is reached directly.
+- `assh recover`: a save that removes tabs or mirrors keeps the state it
+  replaces (the newest 20), and `assh recover NUMBER` adds back what one of
+  them has and is missing now. `assh password` deletes those copies.
 - `[backup] include` in `config.toml` lists files outside the home directory
   that the backup may contain.
 - The interface, error messages and command-line help in English and

@@ -244,6 +244,12 @@ pub static TEXT: Text = Text {
         vault_kdf_failed: "Não foi possível derivar a chave a partir da senha",
         random_unavailable: "O gerador de números aleatórios do sistema está indisponível",
         state_file_unreadable: |a: &str| format!("Não é um arquivo regular legível: {a}"),
+        history_not_private: |a: &str| {
+            format!("Não é um diretório privado deste usuário, nada foi mexido: {a}")
+        },
+        history_not_found: |n| {
+            format!("Não há estado anterior número {n}; rode assh recover para ver a lista")
+        },
     },
     access: Access {
         intro: |min| {
@@ -398,6 +404,17 @@ pub static TEXT: Text = Text {
         init: "Cria configuração de exemplo; não sobrescreve arquivos",
         supervise: "Supervisiona somente túneis, sem TUI. Use com um gerenciador de serviços",
         password: "Altera a senha de acesso",
+        recover: "Lista os estados salvos guardados antes de remover abas ou espelhos, ou traz de volta os de um deles",
+        recover_number: "O estado cujas abas e espelhos que faltam serão adicionados de volta",
+        recover_no_vault: "Esta instalação ainda não tem senha, então não há nada a recuperar",
+        recover_none: "Nenhum estado anterior guardado: nada foi removido desde que a senha foi definida",
+        recover_entry: |number, when: &str, tabs, mirrors| {
+            format!("{number}  {when}  {tabs} abas, {mirrors} espelhos")
+        },
+        recover_hint: "assh recover NÚMERO adiciona de volta as abas e espelhos desse estado que faltam agora; nada salvo é removido ou alterado",
+        recover_done: |tabs, mirrors| {
+            format!("{tabs} abas e {mirrors} espelhos adicionados de volta")
+        },
         backup: "Backup criptografado desta instalação no Cloudflare R2",
         backup_setup: "Conecta esta instalação a um backup: inicia um novo, ou entra no que já está guardado ali com uma senha que o abra",
         backup_sync: "Faz o backup agora",

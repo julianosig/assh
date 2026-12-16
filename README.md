@@ -104,6 +104,8 @@ On the server, you can inspect and end a specific session:
 
 The client stores the host, the remote identifier and the custom title of each tab, and the mirrors created from the interface, in the sealed file `~/.local/state/assh/vault` (see [Password and lock](#password-and-lock)). Every change replaces the file atomically and the directory has an instance lock. Terminal content is not written to this history. Which tab was used most recently, for `assh connect --last`, is kept in `settings.json` beside it, as a fingerprint keyed by the vault that names neither host nor tab; it does not change the vault, so earlier versions keep opening it.
 
+When a save removes a tab or a mirror, by `Ctrl+B x`, by a shell that ended or by anything else, the vault it replaces is kept in `~/.local/state/assh/history` (private, the newest 20). `assh recover` lists those earlier states with their tabs and titles, and `assh recover NUMBER` adds back the tabs and mirrors of one that are missing now; nothing saved is removed or changed, and the dashboard must be closed. A tab brought back reattaches its shell only if that shell still runs on the server. The copies are whole vaults: they hold the backup settings of their time too, and open only with the password that sealed them, so `assh password` deletes them before the new password takes over.
+
 ## Shortcuts
 
 In the direct terminal, press **`Ctrl+B`**, release, and press one of the keys below:
@@ -150,7 +152,7 @@ In the dashboard:
 The dashboard, `assh connect` and `assh supervise` ask for a password before anything is read or started. The first run asks you to choose it (at least 12 characters); `assh password` changes it. There is no recovery: a forgotten password loses the saved tabs and the backup.
 
 - **Lock.** After `auto_lock_seconds` (300 by default) without a key, paste or mouse action, the dashboard or the attached terminal is replaced by a lock view. Tunnels and sessions keep running; nothing typed at the lock reaches a server. `Ctrl+C` leaves assh from the lock view.
-- **At rest.** Saved tabs, mirrors, the backup key and the R2 credentials live in one file, `vault`, sealed with XChaCha20-Poly1305 under a key that Argon2id (128 MiB, three passes) derives from the password. No hash of the password is stored: checking it is opening the vault.
+- **At rest.** Saved tabs, mirrors, the backup key and the R2 credentials live in one file, `vault` (and its earlier states in `history`, see [Sessions without root](#sessions-without-root)), sealed with XChaCha20-Poly1305 under a key that Argon2id (128 MiB, three passes) derives from the password. No hash of the password is stored: checking it is opening the vault.
 - **Without a terminal.** When standard input is not a terminal, its first line is the password, so a service manager can run `assh supervise < /path/to/password-file`. The password is never taken from arguments or the environment.
 - **Password-free.** `upload`, `download`, `deploy`, `hosts`, `check`, `init` and the remote `agent` and `file` modes touch no saved state and ask for nothing.
 
@@ -228,6 +230,7 @@ assh --lang pt-BR dashboard        # One run in another language
 assh help connect                  # Same as: assh connect --help
 assh check                         # Validates TOML/aliases and ssh -V, without connecting
 assh password                      # Changes the access password
+assh recover [NUMBER]              # Lists earlier saved states, or adds back the tabs of one
 assh backup status                 # See "Encrypted backup to Cloudflare R2"
 assh dashboard --no-restore        # Enabled tunnels still start
 assh connect devbox --name work    # Opens directly; Ctrl+B,d reaches the dashboard

@@ -41,7 +41,7 @@ impl SavedTunnel {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SavedSession {
     pub host: String,
@@ -318,6 +318,7 @@ impl Store {
     }
     /// Replaces the tabs and the tunnels in one write: both change, or
     /// neither does.
+    #[cfg(test)]
     pub fn save_all(&self, sessions: &[SavedSession], tunnels: &[SavedTunnel]) -> Result<()> {
         let image = Image {
             sessions: sessions.to_vec(),
@@ -381,7 +382,26 @@ impl Store {
         change(&mut image);
         let mut next = vault.clone();
         next.seal_state(&open.key, &serde_json::to_vec(&image)?)?;
-        let synced = self.commit(&next)?;
+        let bytes = encode(&next)?;
+        // A save that drops a tab or a mirror keeps the vault it replaces,
+        // so what was dropped by mistake can be brought back.
+        let kept = drops_something(&open.image, &image)
+            .then(|| self.keep_current())
+            .flatten();
+        let synced = match self.replace(&bytes) {
+            Ok(synced) => synced,
+            Err(error) => {
+                // Nothing was replaced: the copy would only push an older
+                // one out of the history.
+                if let Some(kept) = kept {
+                    let _ = fs::remove_file(kept);
+                }
+                return Err(error);
+            }
+        };
+        if kept.is_some() {
+            self.prune_history();
+        }
         // From here the file on disk is the new one, so memory must be too,
         // even when making it durable failed: otherwise the next save would
         // start from the old state and undo this one.
@@ -392,13 +412,11 @@ impl Store {
     /// Replaces the vault file. An error means the file is unchanged; the
     /// returned value says whether the replacement is also durable.
     fn commit(&self, vault: &VaultFile) -> Result<Written> {
+        self.replace(&encode(vault)?)
+    }
+    /// Replaces the vault file with `bytes` from [`encode`].
+    fn replace(&self, bytes: &[u8]) -> Result<Written> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let bytes = vault.to_bytes();
-        // A vault that could not be read back must never replace one that
-        // can: the limit is checked on the way out as it is on the way in.
-        if bytes.len() as u64 > vault::file::FILE_LIMIT {
-            bail!(i18n::t().msg.vault_too_large);
-        }
         let path = self.dir.join(VAULT_FILE);
         let temp_name = || {
             self.dir.join(format!(
@@ -407,7 +425,7 @@ impl Store {
                 SEQUENCE.fetch_add(1, Ordering::Relaxed)
             ))
         };
-        Ok(write_atomic_with(&path, &bytes, temp_name, self.sync)?)
+        Ok(write_atomic_with(&path, bytes, temp_name, self.sync)?)
     }
     /// Deletes the history earlier versions kept in the clear, once the
     /// vault that replaces it is known to be durable. Until then the
@@ -424,6 +442,249 @@ impl Store {
             let _ = fs::remove_file(file);
         }
     }
+
+    /// The earlier states kept in the history, newest first, at most
+    /// [`HISTORY_KEEP`]. Copies that this password does not open, because
+    /// it was changed or because they are damaged, are left out.
+    pub fn history(&self) -> Result<Vec<Earlier>> {
+        let inner = self.inner();
+        let open = inner.open.as_ref().context(i18n::t().msg.vault_locked)?;
+        let Some(dir) = self.history_dir(false)? else {
+            return Ok(vec![]);
+        };
+        let mut found = Vec::new();
+        for number in history_numbers(&dir)?.into_iter().rev().take(HISTORY_KEEP) {
+            let path = dir.join(history_name(number));
+            let Ok(Some(bytes)) = read_private(&path, vault::file::FILE_LIMIT) else {
+                continue;
+            };
+            let Ok(Some(state)) =
+                VaultFile::parse(&bytes).and_then(|earlier| earlier.open_state(&open.key))
+            else {
+                continue;
+            };
+            let Ok(image) = serde_json::from_slice::<Image>(&state) else {
+                continue;
+            };
+            if image.validate().is_err() {
+                continue;
+            }
+            found.push(Earlier {
+                number,
+                saved_at: fs::symlink_metadata(&path)
+                    .and_then(|metadata| metadata.modified())
+                    .ok(),
+                sessions: image.sessions,
+                tunnels: image.tunnels,
+            });
+        }
+        Ok(found)
+    }
+    /// Adds back the tabs and mirrors of the earlier state `number` that
+    /// are not saved now; see [`Store::add_missing`].
+    pub fn recover(&self, number: u64) -> Result<(usize, usize)> {
+        let earlier = self
+            .history()?
+            .into_iter()
+            .find(|earlier| earlier.number == number)
+            .with_context(|| (i18n::t().msg.history_not_found)(number))?;
+        self.add_missing(earlier.sessions, earlier.tunnels)
+    }
+    /// Adds the tabs and mirrors that are not saved yet, in one write.
+    /// Nothing saved is removed or changed: a tab is the same tab when host
+    /// and name match, a mirror when host and remote port match. Returns
+    /// how many of each were added.
+    pub fn add_missing(
+        &self,
+        sessions: Vec<SavedSession>,
+        tunnels: Vec<SavedTunnel>,
+    ) -> Result<(usize, usize)> {
+        // What comes from a backup or an old copy is checked like anything
+        // read from disk.
+        for session in &sessions {
+            session.validate()?;
+        }
+        for tunnel in &tunnels {
+            tunnel.validate()?;
+        }
+        let mut added = (0, 0);
+        self.write(|image| {
+            for session in sessions {
+                if !image
+                    .sessions
+                    .iter()
+                    .any(|known| known.host == session.host && known.name == session.name)
+                {
+                    image.sessions.push(session);
+                    added.0 += 1;
+                }
+            }
+            for tunnel in tunnels {
+                if !image.tunnels.iter().any(|known| {
+                    known.host == tunnel.host && known.remote_port == tunnel.remote_port
+                }) {
+                    image.tunnels.push(tunnel);
+                    added.1 += 1;
+                }
+            }
+        })?;
+        Ok(added)
+    }
+    /// Deletes every earlier state. A password change calls it before the
+    /// new password takes over, so that no copy that opens with the old one
+    /// is left behind.
+    pub fn forget_history(&self) -> Result<()> {
+        let Some(dir) = self.history_dir(false)? else {
+            return Ok(());
+        };
+        for number in history_numbers(&dir)? {
+            match fs::remove_file(dir.join(history_name(number))) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error.into());
+                }
+                _ => {}
+            }
+        }
+        (self.sync)(&dir)?;
+        Ok(())
+    }
+
+    /// The history directory, created first when `create` is set, or
+    /// `None` when there is none. Anything at that name that is not a
+    /// private directory of this user, such as a symbolic link, is an
+    /// error: nothing is linked into it, read from it or deleted in it.
+    fn history_dir(&self, create: bool) -> Result<Option<PathBuf>> {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        let path = self.dir.join(HISTORY_DIR);
+        if create {
+            match fs::DirBuilder::new().mode(0o700).create(&path) {
+                // The new directory is an entry of the state directory.
+                Ok(()) => (self.sync)(&self.dir)?,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        match fs::symlink_metadata(&path) {
+            Ok(metadata)
+                if metadata.is_dir()
+                    && metadata.uid() == crate::platform::effective_uid()
+                    && metadata.mode() & 0o077 == 0 =>
+            {
+                Ok(Some(path))
+            }
+            Ok(_) => bail!((i18n::t().msg.history_not_private)(
+                &path.display().to_string()
+            )),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+    /// Links the current vault file into the history under the next
+    /// number, before a save replaces it, and returns the new name. No byte
+    /// is copied and nothing is overwritten. A copy that cannot be made is
+    /// skipped: it must never stop the save.
+    fn keep_current(&self) -> Option<PathBuf> {
+        let current = self.dir.join(VAULT_FILE);
+        if !fs::symlink_metadata(&current).ok()?.file_type().is_file() {
+            return None;
+        }
+        let dir = self.history_dir(true).ok()??;
+        // Numbers rather than times: the instance lock makes this the only
+        // writer, and a clock set back cannot reorder the copies.
+        let next = match history_numbers(&dir).ok()?.last() {
+            Some(last) => last.checked_add(1)?,
+            None => 1,
+        };
+        let kept = dir.join(history_name(next));
+        fs::hard_link(&current, &kept).ok()?;
+        let _ = (self.sync)(&dir);
+        Some(kept)
+    }
+    /// Keeps the newest [`HISTORY_KEEP`] earlier states.
+    fn prune_history(&self) {
+        let Ok(Some(dir)) = self.history_dir(false) else {
+            return;
+        };
+        let Ok(numbers) = history_numbers(&dir) else {
+            return;
+        };
+        let excess = numbers.len().saturating_sub(HISTORY_KEEP);
+        for number in &numbers[..excess] {
+            let _ = fs::remove_file(dir.join(history_name(*number)));
+        }
+        if excess > 0 {
+            let _ = (self.sync)(&dir);
+        }
+    }
+}
+
+/// Where the vaults replaced by saves that dropped something are kept.
+const HISTORY_DIR: &str = "history";
+/// How many of them are kept.
+pub const HISTORY_KEEP: usize = 20;
+
+/// The saved state as it was before a save that dropped tabs or mirrors.
+pub struct Earlier {
+    /// Its place in the history: higher is newer.
+    pub number: u64,
+    /// When this state was saved, if the file system says.
+    pub saved_at: Option<std::time::SystemTime>,
+    pub sessions: Vec<SavedSession>,
+    pub tunnels: Vec<SavedTunnel>,
+}
+
+fn history_name(number: u64) -> String {
+    format!("{VAULT_FILE}.{number}")
+}
+
+/// The numbers of the copies in `dir`, ascending. Only names this code
+/// writes count; anything else there is left alone.
+fn history_numbers(dir: &Path) -> std::io::Result<Vec<u64>> {
+    let mut numbers = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let name = entry?.file_name();
+        let Some(number) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(VAULT_FILE)?.strip_prefix('.'))
+            .and_then(|digits| {
+                digits
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| n.to_string() == digits)
+            })
+        else {
+            continue;
+        };
+        numbers.push(number);
+    }
+    numbers.sort_unstable();
+    Ok(numbers)
+}
+
+/// Whether `after` lacks a tab or a mirror that `before` has.
+fn drops_something(before: &Image, after: &Image) -> bool {
+    before.sessions.iter().any(|old| {
+        !after
+            .sessions
+            .iter()
+            .any(|new| new.host == old.host && new.name == old.name)
+    }) || before.tunnels.iter().any(|old| {
+        !after
+            .tunnels
+            .iter()
+            .any(|new| new.host == old.host && new.remote_port == old.remote_port)
+    })
+}
+
+/// The bytes of `vault`, refused when they could not be read back: a vault
+/// that could not be opened must never replace one that can, so the limit
+/// is checked on the way out as it is on the way in.
+fn encode(vault: &VaultFile) -> Result<Vec<u8>> {
+    let bytes = vault.to_bytes();
+    if bytes.len() as u64 > vault::file::FILE_LIMIT {
+        bail!(i18n::t().msg.vault_too_large);
+    }
+    Ok(bytes)
 }
 
 /// One vault per test process, reused by every test in it: deriving a key
@@ -976,6 +1237,127 @@ mod tests {
             assert!(!store.has_backup());
             drop(store);
         }
+    }
+    fn tunnel(port: u16) -> SavedTunnel {
+        SavedTunnel {
+            host: "prod".into(),
+            remote_port: port,
+            local_port: None,
+            enabled: true,
+        }
+    }
+    fn copies(dir: &Path) -> Vec<u64> {
+        history_numbers(&dir.join(HISTORY_DIR)).unwrap_or_default()
+    }
+    #[test]
+    fn only_a_save_that_drops_something_keeps_the_state_it_replaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_unlocked(dir.path());
+        let mut titled = session("assh-2");
+        titled.title = Some("work".into());
+        // Adding, retitling and saving the same list keep no copy.
+        store.save(&[session("assh-1")]).unwrap();
+        store.save(&[session("assh-1"), session("assh-2")]).unwrap();
+        store.save(&[session("assh-1"), titled.clone()]).unwrap();
+        store.save_tunnels(&[tunnel(5432)]).unwrap();
+        assert!(copies(dir.path()).is_empty());
+        // Removing a tab keeps one, private.
+        store.save(&[session("assh-1")]).unwrap();
+        assert_eq!(copies(dir.path()), [1]);
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(dir.path().join(HISTORY_DIR)).unwrap();
+        assert_eq!(mode.permissions().mode() & 0o777, 0o700);
+        // Removing a mirror keeps another.
+        store.save_tunnels(&[]).unwrap();
+        assert_eq!(copies(dir.path()), [1, 2]);
+        let earlier = store.history().unwrap();
+        assert_eq!(earlier.iter().map(|e| e.number).collect::<Vec<_>>(), [2, 1]);
+        assert_eq!(earlier[1].sessions, [session("assh-1"), titled.clone()]);
+        assert_eq!(earlier[1].tunnels, [tunnel(5432)]);
+        // Adding back what is missing changes nothing that is saved, and
+        // a second time adds nothing.
+        store.save(&[session("assh-3")]).unwrap();
+        assert_eq!(store.recover(1).unwrap(), (2, 1));
+        assert_eq!(
+            store.load().unwrap(),
+            [session("assh-3"), session("assh-1"), titled]
+        );
+        assert_eq!(store.load_tunnels().unwrap(), [tunnel(5432)]);
+        assert_eq!(store.recover(1).unwrap(), (0, 0));
+        assert!(store.recover(99).is_err());
+        // The copies survive a restart and open with the same password.
+        let count = copies(dir.path()).len();
+        drop(store);
+        let store = wait_for_lock(dir.path());
+        let (_, local) = test_vault();
+        store.unlock(&local).unwrap();
+        assert_eq!(store.history().unwrap().len(), count);
+    }
+    #[test]
+    fn the_history_keeps_the_newest_copies_and_skips_what_it_cannot_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_unlocked(dir.path());
+        for round in 0..HISTORY_KEEP + 3 {
+            store.save(&[session(&format!("assh-{round}"))]).unwrap();
+            store.save(&[]).unwrap();
+        }
+        let kept = copies(dir.path());
+        assert_eq!(kept.len(), HISTORY_KEEP);
+        // Numbering goes on after older copies were dropped.
+        assert_eq!(*kept.last().unwrap(), (HISTORY_KEEP + 3) as u64);
+        let history = dir.path().join(HISTORY_DIR);
+        // A damaged copy and names this code never writes are skipped and
+        // left alone.
+        let newest = kept.last().unwrap() + 1;
+        fs::write(history.join(history_name(newest)), b"damaged").unwrap();
+        fs::write(history.join("vault.007"), b"other").unwrap();
+        fs::write(history.join("notes"), b"other").unwrap();
+        let earlier = store.history().unwrap();
+        assert!(earlier.iter().all(|e| e.number != newest));
+        assert_eq!(
+            earlier[0].sessions,
+            [session(&format!("assh-{}", HISTORY_KEEP + 2))]
+        );
+        store.forget_history().unwrap();
+        assert!(copies(dir.path()).is_empty());
+        assert!(history.join("vault.007").exists() && history.join("notes").exists());
+        assert!(store.history().unwrap().is_empty());
+    }
+    #[test]
+    fn a_history_that_is_not_a_private_directory_is_never_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_unlocked(dir.path());
+        let elsewhere = dir.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::write(elsewhere.join("vault.1"), b"untouched").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, dir.path().join(HISTORY_DIR)).unwrap();
+        store.save(&[session("assh-1")]).unwrap();
+        // The save goes through without a copy, and nothing is followed.
+        store.save(&[]).unwrap();
+        assert_eq!(store.load().unwrap(), []);
+        assert!(store.history().is_err());
+        assert!(store.forget_history().is_err());
+        let names: Vec<_> = fs::read_dir(&elsewhere).unwrap().flatten().collect();
+        assert_eq!(names.len(), 1);
+        assert_eq!(fs::read(elsewhere.join("vault.1")).unwrap(), b"untouched");
+    }
+    #[test]
+    fn a_save_that_fails_leaves_the_history_as_it_was() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_unlocked(dir.path());
+        store.save(&[session("assh-1"), session("assh-2")]).unwrap();
+        store.save(&[session("assh-1")]).unwrap();
+        assert_eq!(copies(dir.path()), [1]);
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        let failed = store.save(&[]);
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        if failed.is_ok() {
+            // A user who ignores directory permissions cannot run this test.
+            return;
+        }
+        assert_eq!(copies(dir.path()), [1]);
+        assert_eq!(store.load().unwrap(), [session("assh-1")]);
     }
     #[test]
     fn a_failed_save_changes_neither_the_file_nor_what_is_loaded() {

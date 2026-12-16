@@ -238,6 +238,12 @@ pub static TEXT: Text = Text {
         vault_kdf_failed: "Could not derive the key from the password",
         random_unavailable: "The system random number generator is unavailable",
         state_file_unreadable: |a: &str| format!("Not a readable regular file: {a}"),
+        history_not_private: |a: &str| {
+            format!("Not a private directory of this user, left untouched: {a}")
+        },
+        history_not_found: |n| {
+            format!("There is no earlier state number {n}; run assh recover to list them")
+        },
     },
     access: Access {
         intro: |min| {
@@ -392,6 +398,15 @@ pub static TEXT: Text = Text {
         init: "Creates an example configuration; never overwrites files",
         supervise: "Supervises tunnels only, without the TUI. Use it with a service manager",
         password: "Changes the access password",
+        recover: "Lists the saved states kept before tabs or mirrors were removed, or adds back those of one",
+        recover_number: "The state whose missing tabs and mirrors to add back",
+        recover_no_vault: "This installation has no password yet, so there is nothing to recover",
+        recover_none: "No earlier state is kept: nothing was removed since the password was last set",
+        recover_entry: |number, when: &str, tabs, mirrors| {
+            format!("{number}  {when}  {tabs} tabs, {mirrors} mirrors")
+        },
+        recover_hint: "assh recover NUMBER adds back the tabs and mirrors of that state that are missing now; nothing saved is removed or changed",
+        recover_done: |tabs, mirrors| format!("Added back {tabs} tabs and {mirrors} mirrors"),
         backup: "Encrypted backup of this installation to Cloudflare R2",
         backup_setup: "Connects this installation to a backup: starts a new one, or joins the one already stored there with a password that opens it",
         backup_sync: "Backs up now",

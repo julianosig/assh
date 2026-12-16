@@ -77,6 +77,9 @@ pub async fn change(store: &Store) -> Result<()> {
         Ok::<_, anyhow::Error>((vault, local, old_state))
     })
     .await??;
+    // Earlier states are sealed under the old password: they go first, and
+    // if they cannot, the old password stays.
+    tokio::task::block_in_place(|| store.forget_history())?;
     store.install(vault, &local)?;
     // The last tab's hint was written under the old key. The new password
     // is in place whatever happens here, so a failure is only reported.

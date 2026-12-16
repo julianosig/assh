@@ -120,6 +120,12 @@ fn changing_the_password_needs_the_current_one_and_keeps_the_history() {
             .success()
     );
     let before = vault(home.path());
+    // A copy kept before a save that removed a tab opens with the old
+    // password, so the change must take it away.
+    let history = home.path().join("state/history");
+    fs::create_dir(&history).unwrap();
+    fs::set_permissions(&history, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(history.join("vault.1"), &before).unwrap();
 
     let wrong = assh(
         home.path(),
@@ -129,6 +135,7 @@ fn changing_the_password_needs_the_current_one_and_keeps_the_history() {
     assert!(!wrong.status.success());
     assert!(stderr(&wrong).contains("Wrong password"));
     assert_eq!(vault(home.path()), before);
+    assert!(history.join("vault.1").exists());
 
     let changed = assh(
         home.path(),
@@ -141,6 +148,7 @@ fn changing_the_password_needs_the_current_one_and_keeps_the_history() {
         "Password changed"
     );
     assert!(sessions(home.path(), FIRST).is_err());
+    assert!(!history.join("vault.1").exists());
     assert!(
         sessions(home.path(), SECOND)
             .unwrap()
