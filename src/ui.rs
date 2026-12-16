@@ -869,6 +869,30 @@ impl Drop for TerminalGuard {
 
 /// Throws away terminal input that has arrived but was not read yet, at
 /// the moment the interface changes hands between a person and the lock.
+/// Records which tabs wait for their server to confirm that their shell
+/// ended, when that changed since `saved`. A failure only costs the marks
+/// across a restart, so it is not reported.
+fn sync_ending(app: &App, saved: &mut Vec<(String, String)>) {
+    let ending: Vec<_> = app
+        .sessions
+        .iter()
+        .filter(|session| session.confirming_end())
+        .map(|session| (session.saved.host.clone(), session.saved.name.clone()))
+        .collect();
+    if ending == *saved {
+        return;
+    }
+    let marked: Vec<_> = app
+        .sessions
+        .iter()
+        .filter(|session| session.confirming_end())
+        .map(|session| &session.saved)
+        .collect();
+    if tokio::task::block_in_place(|| app.store.set_ending(&marked)).is_ok() {
+        *saved = ending;
+    }
+}
+
 fn discard_pending_input() -> Result<()> {
     while event::poll(Duration::ZERO)? {
         event::read()?;
@@ -904,7 +928,14 @@ pub async fn run(
         .load()?
         .into_iter()
         .map(|saved| {
+            // A clean exit the server had not confirmed when assh last ran
+            // is still waiting: a shell it no longer lists is not started
+            // anew under the same name.
+            let ending = tokio::task::block_in_place(|| store.is_ending(&saved)).unwrap_or(false);
             let mut session = Session::new(saved);
+            if ending {
+                session.resume_confirming_end();
+            }
             session.check_remote = true;
             session.stopped = !restore;
             if !restore {
@@ -980,6 +1011,13 @@ pub async fn run(
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut saver = LanguageSaver::new(app.store.dir());
     let mut chrome_saver = chrome_saver(app.store.dir());
+    // The marks as restored: unchanged, they are not written again.
+    let mut ending_saved: Vec<(String, String)> = app
+        .sessions
+        .iter()
+        .filter(|session| session.confirming_end())
+        .map(|session| (session.saved.host.clone(), session.saved.name.clone()))
+        .collect();
     // The loop runs in a block so that every way out of it, errors included,
     // reaches the code below that waits for pending writes.
     let outcome: Result<()> = async {
@@ -1265,6 +1303,7 @@ pub async fn run(
             app.direct_requested = true;
         }
         app.prune_finished_sessions()?;
+        sync_ending(&app, &mut ending_saved);
         if app.direct_requested && direct_ready {
             continue;
         }
@@ -1289,6 +1328,7 @@ pub async fn run(
             }
         }
     }
+    sync_ending(&app, &mut ending_saved);
     Ok(())
     }
     .await;

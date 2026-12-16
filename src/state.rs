@@ -304,6 +304,16 @@ impl Store {
     /// fingerprint: the hint written under `old_key` is written again under
     /// the current one.
     pub fn carry_last_over(&self, old_key: &Key) -> Result<()> {
+        // The tabs whose end awaits the server are marked the same way.
+        let ending = saved_ending_tabs(&self.dir);
+        if !ending.is_empty() {
+            let still: Vec<_> = self
+                .load()?
+                .into_iter()
+                .filter(|s| ending.contains(&vault::tab_fingerprint(old_key, &s.host, &s.name)))
+                .collect();
+            self.set_ending(&still.iter().collect::<Vec<_>>())?;
+        }
         let Some(wanted) = saved_last_tab(&self.dir) else {
             return Ok(());
         };
@@ -315,6 +325,32 @@ impl Store {
             Some(session) => self.set_last(&session),
             None => Ok(()),
         }
+    }
+    /// Whether `session` was waiting for its server to confirm that its
+    /// shell ended when assh last ran. The marks live in the preferences
+    /// file, keyed like the last tab, so the vault keeps its layout. It
+    /// reads that file: call it off the async runtime.
+    pub fn is_ending(&self, session: &SavedSession) -> Result<bool> {
+        let ending = saved_ending_tabs(&self.dir);
+        Ok(!ending.is_empty() && ending.contains(&self.fingerprint(session)?))
+    }
+    /// Records which saved tabs wait for their server to confirm that
+    /// their shell ended, so a restart keeps waiting instead of attaching a
+    /// new shell under the same name. Off the async runtime: it writes and
+    /// syncs a file, and only when the set changed.
+    pub fn set_ending(&self, sessions: &[&SavedSession]) -> Result<()> {
+        let mut wanted = sessions
+            .iter()
+            .map(|session| self.fingerprint(session))
+            .collect::<Result<Vec<_>>>()?;
+        wanted.sort_unstable();
+        wanted.dedup();
+        let mut saved: Vec<_> = saved_ending_tabs(&self.dir).into_iter().collect();
+        saved.sort_unstable();
+        if saved == wanted {
+            return Ok(());
+        }
+        update_settings(&self.dir, &[(ENDING_TABS, wanted.into())])
     }
     /// Replaces the tabs and the tunnels in one write: both change, or
     /// neither does.
@@ -825,6 +861,24 @@ pub fn save_language(dir: &Path, lang: Lang) -> Result<()> {
 }
 
 /// The last tab's fingerprint in the preferences file, if it looks like one.
+/// The fingerprints of the tabs that wait for their server to confirm that
+/// their shell ended; malformed entries are ignored.
+const ENDING_TABS: &str = "ending_tabs";
+
+fn saved_ending_tabs(dir: &Path) -> std::collections::HashSet<String> {
+    let Some(serde_json::Value::Array(values)) = read_settings(dir).remove(ENDING_TABS) else {
+        return Default::default();
+    };
+    values
+        .iter()
+        .filter_map(|value| value.as_str())
+        .filter(|fingerprint| {
+            fingerprint.len() == 32 && fingerprint.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+        .map(str::to_string)
+        .collect()
+}
+
 fn saved_last_tab(dir: &Path) -> Option<String> {
     let fingerprint = read_settings(dir).remove(LAST_TAB)?;
     let fingerprint = fingerprint.as_str()?;
@@ -1844,5 +1898,31 @@ mod tests {
         // ...until it is written again.
         store.carry_last_over(&old_state).unwrap();
         assert_eq!(store.last().unwrap().unwrap().name, "assh-b");
+    }
+    #[test]
+    fn tabs_waiting_for_their_end_are_marked_and_survive_a_new_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_unlocked(dir.path());
+        let (a, b) = (session("assh-a"), session("assh-b"));
+        store.save(&[a.clone(), b.clone()]).unwrap();
+        assert!(!store.is_ending(&a).unwrap());
+        store.set_ending(&[&b]).unwrap();
+        assert!(!store.is_ending(&a).unwrap() && store.is_ending(&b).unwrap());
+        // Neither host nor name is readable in the preferences file.
+        let settings = fs::read_to_string(dir.path().join("settings.json")).unwrap();
+        assert!(!settings.contains("assh-b") && !settings.contains("prod"));
+        let (vault, local) = test_vault();
+        let old_state = vault.state_key(&local);
+        let (vault, local) = store
+            .vault()
+            .unwrap()
+            .rekeyed(&local, "another password for tests")
+            .unwrap();
+        store.install(vault, &local).unwrap();
+        assert!(!store.is_ending(&b).unwrap());
+        store.carry_last_over(&old_state).unwrap();
+        assert!(store.is_ending(&b).unwrap() && !store.is_ending(&a).unwrap());
+        store.set_ending(&[]).unwrap();
+        assert!(!store.is_ending(&b).unwrap());
     }
 }

@@ -330,6 +330,17 @@ impl Session {
         self.retry_at = Instant::now();
         self.confirming_end = true;
     }
+    /// Whether a clean exit of this tab still waits for the server to say
+    /// whether its shell ended.
+    pub fn confirming_end(&self) -> bool {
+        self.confirming_end
+    }
+    /// Takes up a confirmation a previous run left unfinished: until the
+    /// server answers, a shell it no longer lists is not started anew.
+    pub fn resume_confirming_end(&mut self) {
+        self.confirming_end = true;
+        self.check_remote = true;
+    }
     /// Stops the tab until the person opens it again; a pause is not a
     /// failure, so it is not retried on its own.
     pub fn pause(&mut self) {

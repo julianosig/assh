@@ -75,6 +75,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A tab whose shell exited cleanly while its server could not be asked
+  whether the shell ended keeps waiting for that answer across a restart,
+  so a shell removed meanwhile with `agent kill` is not started anew.
 - `Ctrl+B p` sends a copied PNG, such as a screenshot, as it is. It was
   decoded and encoded again with a fast encoder, which took time and often
   doubled the file, and so the upload. Other images are converted by macOS

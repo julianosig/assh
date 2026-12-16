@@ -16,11 +16,11 @@ pub(crate) fn fixture(script: &str, tunnels: bool) -> tempfile::TempDir {
     // `agent metrics` has a connection of its own: it repeats the lines in
     // `metrics` when a test writes that file, and otherwise answers like an
     // agent that does not know the command, so other tests never see it.
-    // `agent list` answers with `remote-sessions.json` when a test writes
-    // it; otherwise, like the real agent, it reports ended every shell whose
+    // `agent list` fails while `list-fails` exists, and otherwise answers
+    // with `remote-sessions.json` when a test writes it; otherwise, like the real agent, it reports ended every shell whose
     // attachment exited cleanly. The test's script runs as `body`, as a
     // child for an attachment, so its exit can be recorded.
-    let routing = "#!/bin/sh\ncase \"$*\" in *'agent list'*) if [ -f \"$ASSH_TEST_DIR/remote-sessions.json\" ]; then cat \"$ASSH_TEST_DIR/remote-sessions.json\"; elif [ -f \"$ASSH_TEST_DIR/ended\" ]; then printf '['; sep=; while read -r n; do printf '%s{\"name\":\"%s\",\"ended\":true}' \"$sep\" \"$n\"; sep=,; done < \"$ASSH_TEST_DIR/ended\"; printf ']\\n'; else printf '[]\\n'; fi; exit 0;; *'agent metrics'*) [ -f \"$ASSH_TEST_DIR/metrics\" ] || exit 2; printf '%s\\n' \"$$\" >> \"$ASSH_TEST_DIR/metrics-connections\"; while :; do cat \"$ASSH_TEST_DIR/metrics\" || exit 0; sleep 2; done;; *'agent attach'*) \"$ASSH_TEST_DIR/body\" \"$@\"; code=$?; if [ \"$code\" = 0 ]; then for a; do last=$a; done; printf '%s\\n' \"${last##* }\" >> \"$ASSH_TEST_DIR/ended\"; fi; exit \"$code\";; esac\nexec \"$ASSH_TEST_DIR/body\" \"$@\"\n";
+    let routing = "#!/bin/sh\ncase \"$*\" in *'agent list'*) if [ -f \"$ASSH_TEST_DIR/list-fails\" ]; then printf 'down\\n' >&2; exit 1; fi; if [ -f \"$ASSH_TEST_DIR/remote-sessions.json\" ]; then cat \"$ASSH_TEST_DIR/remote-sessions.json\"; elif [ -f \"$ASSH_TEST_DIR/ended\" ]; then printf '['; sep=; while read -r n; do printf '%s{\"name\":\"%s\",\"ended\":true}' \"$sep\" \"$n\"; sep=,; done < \"$ASSH_TEST_DIR/ended\"; printf ']\\n'; else printf '[]\\n'; fi; exit 0;; *'agent metrics'*) [ -f \"$ASSH_TEST_DIR/metrics\" ] || exit 2; printf '%s\\n' \"$$\" >> \"$ASSH_TEST_DIR/metrics-connections\"; while :; do cat \"$ASSH_TEST_DIR/metrics\" || exit 0; sleep 2; done;; *'agent attach'*) \"$ASSH_TEST_DIR/body\" \"$@\"; code=$?; if [ \"$code\" = 0 ]; then for a; do last=$a; done; printf '%s\\n' \"${last##* }\" >> \"$ASSH_TEST_DIR/ended\"; fi; exit \"$code\";; esac\nexec \"$ASSH_TEST_DIR/body\" \"$@\"\n";
     fs::write(dir.path().join("ssh"), routing).unwrap();
     fs::write(dir.path().join("body"), script).unwrap();
     fs::set_permissions(dir.path().join("body"), fs::Permissions::from_mode(0o755)).unwrap();
@@ -773,6 +773,51 @@ fn a_shell_killed_on_the_server_is_not_started_anew() {
     let mut workspace = Workspace::start(dir.path());
     wait_until(|| history(dir.path()) == "[]");
     assert_eq!(lines_or_bytes(&dir.path().join("starts")), 1);
+    workspace.quit();
+}
+
+#[test]
+fn a_shell_killed_while_its_server_did_not_answer_is_not_started_after_a_restart() {
+    // The shell exits cleanly, and the inventory that would confirm it
+    // fails: the tab waits. assh is closed meanwhile, and when it comes
+    // back the shell is gone from the server, as after `agent kill`.
+    let dir = fixture(
+        "#!/bin/sh\nprintf x >> \"$ASSH_TEST_DIR/starts\"\ntouch \"$ASSH_TEST_DIR/list-fails\"\nexit 0\n",
+        false,
+    );
+    fs::write(
+        dir.path().join("remote-sessions.json"),
+        r#"[{"name":"killed","ended":false}]"#,
+    )
+    .unwrap();
+    fs::create_dir(dir.path().join("state")).unwrap();
+    fs::write(
+        dir.path().join("state/sessions.json"),
+        r#"[{"host":"fixture","name":"killed"}]"#,
+    )
+    .unwrap();
+    let marked = || {
+        fs::read_to_string(dir.path().join("state/settings.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|settings| settings["ending_tabs"].as_array().map(Vec::len))
+            == Some(1)
+    };
+    let mut workspace = Workspace::start(dir.path());
+    wait_until(|| lines_or_bytes(&dir.path().join("starts")) == 1);
+    wait_until(marked);
+    workspace.quit();
+    assert_eq!(lines_or_bytes(&dir.path().join("starts")), 1);
+    fs::remove_file(dir.path().join("list-fails")).unwrap();
+    fs::write(dir.path().join("remote-sessions.json"), "[]").unwrap();
+    let mut workspace = Workspace::start(dir.path());
+    wait_until(|| history(dir.path()) == "[]");
+    assert_eq!(lines_or_bytes(&dir.path().join("starts")), 1);
+    // Settled: the mark goes with the tab.
+    wait_until(|| {
+        fs::read_to_string(dir.path().join("state/settings.json"))
+            .is_ok_and(|text| text.contains("\"ending_tabs\": []"))
+    });
     workspace.quit();
 }
 
