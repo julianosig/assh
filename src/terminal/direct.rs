@@ -1146,10 +1146,11 @@ impl PasteRouter {
             return None;
         }
         if !self.candidate.is_empty() || byte == 27 {
-            if self.candidate.is_empty() {
+            self.candidate.push(byte);
+            // An opener that advances waits anew for its rest.
+            if self.candidate.len() == 1 || b"\x1b[200~".starts_with(&self.candidate) {
                 self.escape_since = Some(Instant::now());
             }
-            self.candidate.push(byte);
             if self.candidate == b"\x1b" || self.candidate == b"\x1b[" {
                 return None;
             }

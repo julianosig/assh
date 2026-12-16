@@ -115,10 +115,11 @@ impl Decoder {
                 }
                 continue;
             }
-            if self.pending.is_empty() {
+            self.pending.push(byte);
+            // An opener that advances waits anew for its rest.
+            if self.pending.len() == 1 || PASTE_START.starts_with(&self.pending) {
                 self.pending_since = Some(now);
             }
-            self.pending.push(byte);
             self.decode(now);
         }
     }
@@ -970,5 +971,20 @@ mod tests {
         decoder.drop_opener_under_way(3, false, now);
         decoder.discard();
         assert_eq!(decoder.escape_deadline(), Some(now + PASTE_STALL));
+    }
+
+    #[test]
+    fn an_opener_that_advances_waits_anew() {
+        let now = Instant::now();
+        let mut decoder = Decoder::default();
+        decoder.drop_opener_under_way(3, false, now);
+        let step = PASTE_STALL * 3 / 4;
+        decoder.feed(b"0", now + step);
+        decoder.expire(now + step * 2);
+        decoder.feed(b"0~secret\x1b[201~w", now + step * 2);
+        assert_eq!(
+            decoder.next(),
+            Some(key(KeyCode::Char('w'), KeyModifiers::NONE))
+        );
     }
 }

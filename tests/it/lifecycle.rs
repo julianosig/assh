@@ -491,6 +491,41 @@ fn closing_the_terminal_still_saves_the_last_tab() {
 }
 
 #[test]
+fn an_opener_set_aside_by_a_number_that_stays_reaches_the_shell_as_a_paste() {
+    let dir = fixture(
+        "#!/bin/sh\nprintf 'READY\\r\\n'\nexec cat >> \"$ASSH_TEST_DIR/typed\"\n",
+        false,
+    );
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text("Tab 0 · 1 open");
+    // Eleven tabs, so that a `1` waits to see whether a `0` follows.
+    for tab in 1..11 {
+        workspace.send(b"\x02d");
+        workspace.wait_text("SESSIONS");
+        workspace.send(b"n");
+        workspace.wait_text(&format!("Tab {tab} · {} open", tab + 1));
+    }
+    workspace.send(b"\x021");
+    workspace.wait_text("Tab 1 · 11 open");
+    // The number of this very tab, then three bytes of a paste's opener:
+    // the number sets them aside and opens nothing when its time is up.
+    workspace.send(b"\x021\x1b[2");
+    // Nothing shows that the number's time is up, so time has to pass:
+    // past its 0.6 s and the 0.25 s it waits for a sequence, and short of
+    // the 2 s an opener waits for its rest.
+    thread::sleep(Duration::from_millis(1300));
+    workspace.send(b"00~pasted\x1b[201~marker\n");
+    let typed = || fs::read_to_string(dir.path().join("typed")).unwrap_or_default();
+    wait_until(|| typed().contains("marker"));
+    assert!(
+        typed().contains("\x1b[200~pasted\x1b[201~marker"),
+        "{:?}",
+        typed()
+    );
+    workspace.quit();
+}
+
+#[test]
 fn a_tab_number_and_its_enter_in_one_read_switch_tabs_and_reach_no_shell() {
     // Whatever a shell receives is kept, in all and per tab, to show the
     // number never got there and where the rest went.
