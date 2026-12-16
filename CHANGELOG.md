@@ -79,9 +79,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - A paste the terminal leaves unfinished no longer stops the dashboard,
-  so it keeps watching the tabs and still locks on time; a tab about to
-  open waits a moment for the rest of a paste that has begun, so its
-  lines never reach the shell as typed keys.
+  so it keeps watching the tabs and still locks on time. A paste that
+  has begun as a tab opens goes on in that tab as one paste, so its lines
+  never reach the shell as typed keys, and a paste begun at the lock is
+  dropped up to its end, however late that comes.
 - Keys that arrive behind replies the terminal sends by itself, such as
   cursor positions, no longer wait in the dashboard to act later: an
   Enter there could open a tab when the dashboard came back, and a `q`
