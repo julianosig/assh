@@ -77,7 +77,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A tab that failed to open stays selected and opens by itself once it
   reconnects, but not while a `Ctrl+B` sequence, a tab number or the
-  mirror port question is still being typed.
+  mirror port question is still being typed. A paste in the meantime never
+  reaches a shell: the port question takes it only if it is a whole port.
 - A tab whose check or resume fails is no longer deleted with its title:
   it stays, marked `failed` with the reason, and is tried again with a
   backoff. A passing failure at start, such as a network that is not up

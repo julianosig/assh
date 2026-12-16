@@ -713,7 +713,21 @@ impl App {
             }
             Event::Paste(text) => {
                 self.idle.touch();
-                if let Some(i) = self.active {
+                // While a key sequence is under way the paste is meant for the
+                // dashboard: a port when the mirror question is open, as a
+                // whole or not at all, and otherwise nothing.
+                if self.input_pending() {
+                    if let Some(prompt) = &mut self.port_prompt {
+                        let port = text.trim();
+                        if !port.is_empty()
+                            && port.bytes().all(|b| b.is_ascii_digit())
+                            && prompt.input.len() + port.len() <= 5
+                        {
+                            prompt.input.push_str(port);
+                            prompt.error.clear();
+                        }
+                    }
+                } else if let Some(i) = self.active {
                     let bracketed = self.sessions[i].parser.screen().bracketed_paste();
                     let text = if bracketed {
                         format!("\x1b[200~{text}\x1b[201~")
@@ -994,13 +1008,16 @@ pub async fn run(
         app.drop_stale_tab_number();
         app.expire_tab_number(Instant::now());
         app.drop_unused_watchers();
-        // A locked interface attaches to nothing; the request waits.
+        // A locked interface attaches to nothing, and neither does one in
+        // the middle of a key sequence, whose rest is meant for it: the
+        // request waits.
         // Right after a tab number, keys already queued for the dashboard
         // are read first: the Enter typed after the number is one of them,
         // and it must be taken as the number's, not reach the shell later.
         let queued_after_number = app.late_enter.is_some() && event::poll(Duration::ZERO)?;
         let direct_ready = if app.direct_requested
             && app.lock.is_none()
+            && !app.input_pending()
             && !queued_after_number
         {
             if let Some(i) = app.active {
@@ -1381,6 +1398,37 @@ mod tests {
         assert_eq!(*written.lock().unwrap(), [Lang::PtBr, Lang::En]);
     }
 
+    #[test]
+    fn a_paste_during_a_key_sequence_never_reaches_a_tab() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = locked_app(dir.path());
+        app.lock = None;
+        let written = |app: &App| app.sessions[0].deferred_input.clone().unwrap_or_default();
+        // After the prefix the paste is dropped.
+        app.prefix = true;
+        app.event(Event::Paste("rm -rf ~\n".into())).unwrap();
+        assert!(written(&app).is_empty());
+        app.prefix = false;
+        // The mirror question takes a port, whole, and nothing else.
+        app.port_prompt = Some(PortPrompt {
+            host: "dev".into(),
+            input: "8".into(),
+            error: String::new(),
+        });
+        for refused in ["5173a", "127.0.0.1:80", "123456", ""] {
+            app.event(Event::Paste(refused.into())).unwrap();
+        }
+        assert_eq!(app.port_prompt.as_ref().unwrap().input, "8");
+        app.event(Event::Paste(" 080\n".into())).unwrap();
+        assert_eq!(app.port_prompt.as_ref().unwrap().input, "8080");
+        app.event(Event::Paste("12".into())).unwrap();
+        assert_eq!(app.port_prompt.as_ref().unwrap().input, "8080");
+        assert!(written(&app).is_empty());
+        // With nothing half typed, a paste goes to the tab as before.
+        app.port_prompt = None;
+        app.event(Event::Paste("ls".into())).unwrap();
+        assert!(!written(&app).is_empty());
+    }
     #[test]
     fn a_half_typed_key_sequence_holds_back_a_tab_that_recovers() {
         let dir = tempfile::tempdir().unwrap();
