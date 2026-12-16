@@ -313,6 +313,11 @@ pub struct Lock {
     pub backup_title: &'static str,
     pub backup_reason: &'static str,
     pub checking: &'static str,
+    /// The notice while a paste begun at the lock is dropped to its end.
+    pub discarding_title: &'static str,
+    pub discarding_reason: &'static str,
+    pub discarding_count: fn(&str) -> String,
+    pub discarding_wait: &'static str,
 }
 
 /// Asking for the access password on the terminal.

@@ -279,6 +279,10 @@ pub static TEXT: Text = Text {
         backup_title: "BACKUP",
         backup_reason: "O backup precisa da senha.",
         checking: "Verificando…",
+        discarding_title: "DESCARTANDO COLAGEM",
+        discarding_reason: "Uma colagem começada no bloqueio é descartada até o fim.",
+        discarding_count: |size: &str| format!("{size} descartados"),
+        discarding_wait: "As teclas voltam a funcionar quando a colagem terminar.",
     },
     backup: Backup {
         damaged: "O objeto de backup está danificado ou não é um backup do assh; ele foi deixado como está",

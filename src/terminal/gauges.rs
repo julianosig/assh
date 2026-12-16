@@ -40,6 +40,12 @@ pub fn pair(used: u64, total: u64) -> String {
 
 const UNITS: [&str; 7] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
 
+/// `bytes` in the largest unit it reaches, such as "12.3 KiB".
+pub fn human_bytes(bytes: u64) -> String {
+    let (amount, name) = scaled(bytes, unit_of(bytes));
+    format!("{amount} {name}")
+}
+
 fn unit_of(bytes: u64) -> usize {
     let mut unit = 0;
     while unit + 1 < UNITS.len() && bytes >= 1u64 << (10 * (unit + 1)) {

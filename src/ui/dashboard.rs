@@ -792,6 +792,7 @@ mod tests {
             watchers: Default::default(),
             late_enter: None,
             carried_input: None,
+            discarding: None,
             chrome: Default::default(),
             port_prompt: None,
         };
@@ -882,6 +883,7 @@ mod tests {
             watchers: Default::default(),
             late_enter: None,
             carried_input: None,
+            discarding: None,
             chrome: Default::default(),
             port_prompt: Some(PortPrompt {
                 host: "dev".into(),
@@ -939,6 +941,7 @@ mod tests {
             watchers: Default::default(),
             late_enter: None,
             carried_input: None,
+            discarding: None,
             chrome: Default::default(),
             port_prompt: None,
         };
@@ -1024,6 +1027,7 @@ mod tests {
             watchers: Default::default(),
             late_enter: None,
             carried_input: None,
+            discarding: None,
             chrome: Default::default(),
             port_prompt: None,
         };
@@ -1103,6 +1107,7 @@ mod tests {
             watchers: Default::default(),
             late_enter: None,
             carried_input: None,
+            discarding: None,
             chrome: Default::default(),
             port_prompt: None,
         };
@@ -1253,6 +1258,7 @@ mod tests {
                 watchers: Default::default(),
                 late_enter: None,
                 carried_input: None,
+                discarding: None,
                 chrome: Default::default(),
                 port_prompt: None,
             };
@@ -1329,6 +1335,7 @@ mod tests {
             watchers: Default::default(),
             late_enter: None,
             carried_input: None,
+            discarding: None,
             chrome: Default::default(),
             port_prompt: None,
         };

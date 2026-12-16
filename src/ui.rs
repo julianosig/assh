@@ -21,6 +21,7 @@ use ratatui::{
 };
 use zeroize::{Zeroize, Zeroizing};
 mod dashboard;
+mod discarding;
 pub(crate) mod input;
 mod lock;
 use std::{
@@ -72,6 +73,9 @@ struct App {
     /// Keys typed after a number in the read that switched tabs, for the
     /// tab it opens and no other.
     carried_input: Option<Carried>,
+    /// How much of a paste begun at the lock has been dropped, and since
+    /// when, while it waits for its end: drawn as a notice.
+    discarding: Option<(u64, Instant)>,
     /// Which parts of the attached terminal's frame are shown; kept across
     /// attachments and saved when it changes.
     chrome: crate::terminal::footer::Chrome,
@@ -652,6 +656,12 @@ impl App {
             Some(lock) => lock.draw(self.text, frame),
             None => dashboard::draw(self, frame),
         }
+        if let Some((dropped, since)) = self.discarding {
+            let elapsed = since.elapsed();
+            if elapsed >= discarding::SHOWN_AFTER {
+                discarding::draw(self.text, frame, dropped, elapsed);
+            }
+        }
     }
     /// Opens the tab a number typed in the attached terminal named. The
     /// Enter some still type after a number belongs to it, not to the
@@ -1084,6 +1094,7 @@ pub async fn run(
         watchers: Default::default(),
         late_enter: None,
         carried_input: None,
+        discarding: None,
         chrome: crate::terminal::footer::Chrome {
             header: !hide_header,
             footer: !hide_footer,
@@ -1445,6 +1456,7 @@ pub async fn run(
             if app.direct_requested && direct_ready {
                 continue;
             }
+            app.discarding = decoder.discarding();
             terminal.draw(|frame| app.draw(frame))?;
             let event = match decoder.next() {
                 Some(event) => Some(event),
@@ -1767,6 +1779,7 @@ mod tests {
             watchers: Default::default(),
             late_enter: None,
             carried_input: None,
+            discarding: None,
             chrome: Default::default(),
         };
         app.engage_lock();
@@ -2179,6 +2192,7 @@ mod tests {
             watchers: Default::default(),
             late_enter: None,
             carried_input: None,
+            discarding: None,
             chrome: Default::default(),
         };
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
@@ -2243,6 +2257,7 @@ mod tests {
             watchers: Default::default(),
             late_enter: None,
             carried_input: None,
+            discarding: None,
             chrome: Default::default(),
         };
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);

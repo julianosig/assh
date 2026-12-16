@@ -1293,6 +1293,37 @@ fn a_paste_begun_at_the_lock_never_reaches_the_tab() {
 }
 
 #[test]
+fn a_paste_begun_at_the_lock_is_dropped_however_long_it_stops() {
+    let dir = fixture(
+        "#!/bin/sh\nprintf 'READY\\r\\n'\nexec cat >> \"$ASSH_TEST_DIR/typed\"\n",
+        false,
+    );
+    // Longer than the pause below, so the lock does not come back in it.
+    lock_after(dir.path(), 5);
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text("LOCKED");
+    workspace.send(format!("{PASSWORD}\r\x1b[200~bad ").as_bytes());
+    // The notice says what happens to the keys meanwhile.
+    workspace.wait_text("DROPPING A PASTE");
+    // Longer than a paste that is not being dropped may stop; nothing
+    // shows when that has passed, so time has to.
+    thread::sleep(Duration::from_secs(3));
+    workspace.send(b"typed meanwhile\r\x1b[201~");
+    workspace.wait_text("Tab 0 · 1 open");
+    workspace.send(b"after\r");
+    let typed = || fs::read_to_string(dir.path().join("typed")).unwrap_or_default();
+    wait_until(|| typed().contains("after"));
+    let typed = typed();
+    assert!(
+        !typed.contains("bad") && !typed.contains("meanwhile"),
+        "{typed:?}"
+    );
+    workspace.wait_text("LOCKED");
+    workspace.send(b"\x03");
+    wait_until(|| workspace.child.try_wait().unwrap().is_some());
+}
+
+#[test]
 fn keys_behind_terminal_replies_at_the_lock_are_dropped_on_unlock() {
     // The password, then thirty cursor positions and `q`, in one write:
     // what comes after the password belongs to nobody, so the `q` must

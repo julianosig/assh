@@ -273,6 +273,10 @@ pub static TEXT: Text = Text {
         backup_title: "BACKUP",
         backup_reason: "A backup needs the password.",
         checking: "Checking…",
+        discarding_title: "DROPPING A PASTE",
+        discarding_reason: "A paste begun at the lock is dropped up to its end.",
+        discarding_count: |size: &str| format!("{size} dropped"),
+        discarding_wait: "Keys work again once the paste ends.",
     },
     backup: Backup {
         damaged: "The backup object is damaged or is not an assh backup; it was left as it is",
