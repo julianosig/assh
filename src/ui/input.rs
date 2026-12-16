@@ -10,10 +10,14 @@
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
+use zeroize::Zeroize;
 
 /// A lone Escape is the key once this long passes without the rest of a
 /// sequence, as a terminal sends a sequence in one go.
 pub const ESCAPE_WAIT: Duration = Duration::from_millis(30);
+/// How long the start of a paste's opening marker waits for its rest: a
+/// paste whose marker is lost would reach a tab as typed keys.
+const OPENER_WAIT: Duration = Duration::from_secs(1);
 /// A paste kept for the dashboard is cut off past this size: the rest is
 /// dropped, never turned into keys.
 const PASTE_LIMIT: usize = 64 * 1024 * 1024;
@@ -32,7 +36,21 @@ pub struct Decoder {
     paste: Option<Vec<u8>>,
     /// Whether the paste under way is dropped when it ends.
     dropping: bool,
+    /// Whether the paste under way began while the dashboard waited for
+    /// more of a key sequence: it is the dashboard's, never a tab's.
+    kept: bool,
+    /// Whether a paste that `pending` opens is dropped: it had begun when
+    /// input was discarded.
+    drop_opener: bool,
     events: VecDeque<Event>,
+}
+
+/// How many bytes of the paste's closing marker `paste` ends with.
+pub fn end_marker_matched(paste: &[u8]) -> usize {
+    (1..PASTE_END.len())
+        .rev()
+        .find(|&len| paste.ends_with(&PASTE_END[..len]))
+        .unwrap_or(0)
 }
 
 /// What the start of `pending` is.
@@ -61,11 +79,15 @@ impl Decoder {
                 }
                 if paste.ends_with(PASTE_END) {
                     let mut text = self.paste.take().unwrap_or_default();
-                    text.truncate(text.len() - PASTE_END.len());
+                    let end = text.len() - PASTE_END.len();
+                    self.kept = false;
                     if !std::mem::take(&mut self.dropping) {
-                        self.events
-                            .push_back(Event::Paste(String::from_utf8_lossy(&text).into_owned()));
+                        self.events.push_back(Event::Paste(
+                            String::from_utf8_lossy(&text[..end]).into_owned(),
+                        ));
                     }
+                    // A paste may hold a password.
+                    text.zeroize();
                 }
                 continue;
             }
@@ -85,6 +107,7 @@ impl Decoder {
                 Parsed::Done { event, len } => {
                     self.pending.drain(..len);
                     self.events.extend(event);
+                    self.drop_opener = false;
                 }
                 Parsed::PasteStart { len } => {
                     self.pending.drain(..len);
@@ -92,6 +115,7 @@ impl Decoder {
                     let rest = std::mem::take(&mut self.pending);
                     self.pending_since = None;
                     self.paste = Some(vec![]);
+                    self.dropping = std::mem::take(&mut self.drop_opener);
                     self.feed(&rest, Instant::now());
                     return;
                 }
@@ -117,7 +141,12 @@ impl Decoder {
         if self.paste.is_some() {
             return None;
         }
-        self.pending_since.map(|since| since + ESCAPE_WAIT)
+        let wait = if self.pending.len() >= 3 && PASTE_START.starts_with(&self.pending) {
+            OPENER_WAIT
+        } else {
+            ESCAPE_WAIT
+        };
+        self.pending_since.map(|since| since + wait)
     }
 
     /// Settles what waited past its deadline: a lone Escape is the key,
@@ -128,6 +157,9 @@ impl Decoder {
         }
         let pending = std::mem::take(&mut self.pending);
         self.pending_since = None;
+        if std::mem::take(&mut self.drop_opener) {
+            return;
+        }
         match pending.as_slice() {
             [0x1b] => self.events.push_back(key(KeyCode::Esc, KeyModifiers::NONE)),
             [0x1b, byte] => {
@@ -146,45 +178,78 @@ impl Decoder {
 
     /// Takes what has begun and not ended, as the bytes the terminal sent:
     /// the tab that opens now reads them first, and the rest after them.
+    /// A paste the dashboard keeps or drops is not handed over, and no tab
+    /// opens until it ends (see `holds_paste`).
     pub fn take_unfinished(&mut self) -> Vec<u8> {
         let mut bytes = Vec::new();
-        if let Some(paste) = self.paste.take()
-            && !std::mem::take(&mut self.dropping)
+        if !self.holds_paste()
+            && let Some(paste) = self.paste.take()
         {
             bytes.extend(PASTE_START);
             bytes.extend(paste);
         }
-        self.dropping = false;
-        bytes.extend(std::mem::take(&mut self.pending));
-        self.pending_since = None;
+        if !self.drop_opener {
+            bytes.extend(std::mem::take(&mut self.pending));
+            self.pending_since = None;
+        }
         bytes
     }
 
-    /// Whether a paste under way is being dropped: its rest must not
-    /// reach a tab either.
-    pub fn dropping_paste(&self) -> bool {
-        self.paste.is_some() && self.dropping
+    /// Whether a paste under way is the dashboard's to keep or to drop: its
+    /// rest must not reach a tab.
+    pub fn holds_paste(&self) -> bool {
+        self.paste.is_some() && (self.dropping || self.kept)
     }
 
-    /// Drops every key and paste decoded, what has begun, and the rest of
-    /// a paste under way, up to its end.
-    pub fn discard(&mut self) {
-        self.events.clear();
-        self.pending.clear();
-        self.pending_since = None;
-        if self.paste.is_some() {
-            self.paste = Some(vec![]);
-            self.dropping = true;
+    /// Makes the paste under way the dashboard's.
+    pub fn keep_paste(&mut self) {
+        if self.paste.is_some() && !self.dropping {
+            self.kept = true;
         }
     }
 
-    /// Takes up a paste that someone else was reading when it stopped: its
-    /// rest is dropped, never decoded as keys.
-    pub fn drop_paste_under_way(&mut self) {
+    /// Whether the paste under way is the dashboard's to keep.
+    pub fn paste_kept(&self) -> bool {
+        self.paste.is_some() && self.kept
+    }
+
+    /// Drops the paste under way up to its end.
+    pub fn drop_paste(&mut self) {
+        if let Some(paste) = &mut self.paste {
+            let matched = end_marker_matched(paste);
+            paste.zeroize();
+            paste.clear();
+            paste.extend(&PASTE_END[..matched]);
+            self.dropping = true;
+            self.kept = false;
+        }
+    }
+
+    /// Drops every key and paste decoded, what has begun, and the rest of
+    /// a paste under way, up to its end. The start of a paste's opening
+    /// marker is kept, to drop the paste it opens.
+    pub fn discard(&mut self) {
+        self.events.clear();
+        if !self.pending.is_empty() && PASTE_START.starts_with(&self.pending) {
+            self.drop_opener = true;
+        } else {
+            self.pending.zeroize();
+            self.pending.clear();
+            self.pending_since = None;
+        }
+        self.drop_paste();
+    }
+
+    /// Takes up a paste that a tab was reading when it stopped, with
+    /// `matched` bytes of its closing marker read: its rest is dropped,
+    /// never decoded as keys.
+    pub fn drop_paste_under_way(&mut self, matched: usize) {
         self.pending.clear();
         self.pending_since = None;
-        self.paste = Some(vec![]);
+        self.drop_opener = false;
+        self.paste = Some(PASTE_END[..matched.min(PASTE_END.len() - 1)].to_vec());
         self.dropping = true;
+        self.kept = false;
     }
 }
 
@@ -528,7 +593,7 @@ mod tests {
         let now = Instant::now();
         decoder.feed(b"a\x1b[200~echo bad", now);
         decoder.discard();
-        assert!(decoder.dropping_paste());
+        assert!(decoder.holds_paste());
         decoder.feed(b" more\r\x1b[201~b", now);
         let events: Vec<_> = std::iter::from_fn(|| decoder.next()).collect();
         assert_eq!(events, vec![key(KeyCode::Char('b'), KeyModifiers::NONE)]);
@@ -537,9 +602,74 @@ mod tests {
         decoder.discard();
         assert!(decoder.take_unfinished().is_empty());
         // A paste another reader stopped in the middle of: the rest goes.
-        decoder.drop_paste_under_way();
+        decoder.drop_paste_under_way(0);
         decoder.feed(b"q\r\x1b[201~w", now);
         let events: Vec<_> = std::iter::from_fn(|| decoder.next()).collect();
         assert_eq!(events, vec![key(KeyCode::Char('w'), KeyModifiers::NONE)]);
+    }
+
+    #[test]
+    fn a_paste_is_dropped_whatever_byte_of_a_marker_the_discard_falls_on() {
+        // From the paste's first byte on: a discard before it drops nothing
+        // of what comes later.
+        let whole = b"k\x1b[200~secret\r\x1b[201~w";
+        for at in 2..whole.len() - 1 {
+            let mut decoder = Decoder::default();
+            let now = Instant::now();
+            decoder.feed(&whole[..at], now);
+            decoder.discard();
+            decoder.feed(&whole[at..], now);
+            let events: Vec<_> = std::iter::from_fn(|| decoder.next()).collect();
+            assert_eq!(
+                events,
+                vec![key(KeyCode::Char('w'), KeyModifiers::NONE)],
+                "split at {at}"
+            );
+            assert!(decoder.take_unfinished().is_empty(), "split at {at}");
+        }
+    }
+
+    #[test]
+    fn a_tab_that_stopped_inside_a_closing_marker_hands_over_what_it_read() {
+        for matched in 0..PASTE_END.len() {
+            let mut decoder = Decoder::default();
+            decoder.drop_paste_under_way(matched);
+            decoder.feed(&PASTE_END[matched..], Instant::now());
+            decoder.feed(b"w", Instant::now());
+            assert_eq!(
+                decoder.next(),
+                Some(key(KeyCode::Char('w'), KeyModifiers::NONE)),
+                "matched {matched}"
+            );
+        }
+        assert_eq!(end_marker_matched(b"text\x1b[20"), 4);
+        assert_eq!(end_marker_matched(b"text"), 0);
+    }
+
+    #[test]
+    fn the_start_of_an_opener_waits_long_for_its_rest() {
+        let mut decoder = Decoder::default();
+        let now = Instant::now();
+        decoder.feed(b"\x1b[20", now);
+        decoder.expire(now + ESCAPE_WAIT * 2);
+        decoder.feed(b"0~text\x1b[201~", now);
+        assert_eq!(decoder.next(), Some(Event::Paste("text".into())));
+    }
+
+    #[test]
+    fn a_kept_paste_is_never_handed_to_a_tab() {
+        let mut decoder = Decoder::default();
+        let now = Instant::now();
+        decoder.feed(b"\x1b[200~8080", now);
+        decoder.keep_paste();
+        assert!(decoder.holds_paste());
+        assert!(decoder.take_unfinished().is_empty());
+        decoder.feed(b"\x1b[201~", now);
+        assert_eq!(decoder.next(), Some(Event::Paste("8080".into())));
+        decoder.feed(b"\x1b[200~ls", now);
+        decoder.keep_paste();
+        decoder.drop_paste();
+        decoder.feed(b"\r\x1b[201~", now);
+        assert!(decoder.next().is_none());
     }
 }

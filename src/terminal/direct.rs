@@ -87,9 +87,10 @@ pub struct Tabs {
     /// and what the dashboard read of a sequence or paste that has begun:
     /// read first, before the terminal.
     pub input: Vec<u8>,
-    /// Set while a paste is under way, so that when this attachment ends
-    /// in the middle of one, the dashboard drops its rest.
-    pub paste_open: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// While a paste is under way, one more than the bytes of its closing
+    /// marker read, and otherwise 0: when this attachment ends in the
+    /// middle of a paste, the dashboard drops its rest.
+    pub paste_state: std::sync::Arc<std::sync::atomic::AtomicU8>,
 }
 
 /// A sample older than this is drawn as no longer current.
@@ -154,8 +155,9 @@ async fn run_inner(
         chrome: chosen,
         late_enter: reserved_enter,
         input: mut carried,
-        paste_open,
+        paste_state,
     } = tabs;
+    let mut paste_shared = 0u8;
     // The frame this attachment is laid out with.
     let chrome = *chosen.lock().unwrap_or_else(|poison| poison.into_inner());
     footer = footer.with_chrome(chrome);
@@ -745,7 +747,14 @@ async fn run_inner(
                 continue;
             }
             let pasted = paste.push(byte);
-            paste_open.store(paste.paste.is_some(), std::sync::atomic::Ordering::Relaxed);
+            let state = paste.paste.as_deref().map_or(0, |text| {
+                // At most five bytes of a six-byte marker.
+                1 + crate::ui::input::end_marker_matched(text) as u8
+            });
+            if state != paste_shared {
+                paste_shared = state;
+                paste_state.store(state, std::sync::atomic::Ordering::Relaxed);
+            }
             if let Some(event) = pasted {
                 if is_input(&event, &mut activity) {
                     idle.touch();

@@ -19,6 +19,7 @@ use ratatui::{
     style::{Color, Modifier, Style},
     text::Span,
 };
+use zeroize::{Zeroize, Zeroizing};
 mod dashboard;
 pub(crate) mod input;
 mod lock;
@@ -27,7 +28,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -946,16 +947,37 @@ fn discard_input(
     decoder: &mut input::Decoder,
     bytes: &mut [u8],
 ) -> Result<()> {
+    decoder.discard();
     if let Some(terminal) = terminal {
-        while let Some(read) = terminal.try_read(bytes)? {
-            if read == 0 {
-                break;
+        // Dropped read by read, so nothing piles up; a terminal that sends
+        // without end is not a person typing, and the rest is read later.
+        for _ in 0..DISCARD_READS {
+            match terminal.try_read(bytes)? {
+                Some(read) if read > 0 => {
+                    decoder.feed(&bytes[..read], Instant::now());
+                    bytes[..read].zeroize();
+                    decoder.discard();
+                }
+                _ => break,
             }
-            decoder.feed(&bytes[..read], Instant::now());
         }
     }
-    decoder.discard();
     Ok(())
+}
+
+/// The most reads one discard drops: 32 MiB.
+const DISCARD_READS: usize = 4096;
+
+/// A paste that begins while the dashboard waits for more of a key
+/// sequence is the dashboard's: a port for the mirror question, or
+/// nothing. If the sequence ends first, as a tab number does when it opens
+/// its tab, the paste is dropped instead of reaching that tab.
+fn own_paste(app: &App, decoder: &mut input::Decoder) {
+    if app.input_pending() {
+        decoder.keep_paste();
+    } else if decoder.paste_kept() {
+        decoder.drop_paste();
+    }
 }
 
 /// What entering the password gave the interface: the unlocked store, the
@@ -1080,9 +1102,10 @@ pub async fn run(
     // A new size is drawn at once.
     let mut resized =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change())?;
-    let mut bytes = vec![0; 8192];
+    // Zeroed after each read, as the lock's password passes through it.
+    let mut bytes = Zeroizing::new(vec![0; 8192]);
     // Set by an attachment that ended in the middle of a paste.
-    let paste_open = Arc::new(AtomicBool::new(false));
+    let paste_state = Arc::new(AtomicU8::new(0));
     // The marks as restored: unchanged, they are not written again.
     let mut ending_saved: Vec<(String, String)> = app
         .sessions
@@ -1125,6 +1148,7 @@ pub async fn run(
             }
             app.drop_stale_tab_number();
             app.expire_tab_number(Instant::now());
+            own_paste(&app, &mut decoder);
             app.drop_unused_watchers();
             // A locked interface attaches to nothing, and neither does one in
             // the middle of a key sequence, whose rest is meant for it: the
@@ -1136,7 +1160,7 @@ pub async fn run(
             // dropped to its end first, so no part of it reaches the tab.
             let queued = app.direct_requested
                 && (decoder.has_events()
-                    || decoder.dropping_paste()
+                    || decoder.holds_paste()
                     || crate::platform::input_waiting(0));
             let direct_ready = if app.direct_requested
                 && app.lock.is_none()
@@ -1178,7 +1202,7 @@ pub async fn run(
                         take_carried(&mut app.carried_input, &saved, Instant::now());
                     // What has begun in the dashboard goes on in the tab.
                     carried.extend(decoder.take_unfinished());
-                    paste_open.store(false, Ordering::Relaxed);
+                    paste_state.store(0, Ordering::Relaxed);
                     if let Some(index) = app.hosts.iter().position(|host| host == &saved.host) {
                         app.selected_host = index;
                     }
@@ -1251,7 +1275,7 @@ pub async fn run(
                                     .take()
                                     .filter(|until| Instant::now() < *until),
                                 input: carried,
-                                paste_open: paste_open.clone(),
+                                paste_state: paste_state.clone(),
                             },
                             text,
                             idle,
@@ -1314,8 +1338,8 @@ pub async fn run(
                         app.sessions[i].confirm_end(&app.config);
                     }
                     sync_ending(&app, &mut ending_saved);
-                    if paste_open.load(Ordering::Relaxed) {
-                        decoder.drop_paste_under_way();
+                    if let Some(matched) = paste_state.load(Ordering::Relaxed).checked_sub(1) {
+                        decoder.drop_paste_under_way(usize::from(matched));
                     }
                     terminal = ratatui::init();
                     events = Some(crate::terminal::async_io::TerminalFd::duplicate(0)?);
@@ -1425,6 +1449,7 @@ pub async fn run(
                                 break;
                             }
                             decoder.feed(&bytes[..read], Instant::now());
+                            bytes[..read].zeroize();
                             decoder.next()
                         },
                         _ = async { if let Some(at) = escape { tokio::time::sleep_until(at.into()).await } else { std::future::pending::<()>().await } } => {
@@ -1449,6 +1474,7 @@ pub async fn run(
                 } else if !app.event(event)? {
                     break;
                 }
+                own_paste(&app, &mut decoder);
             }
         }
         Ok(())
@@ -1820,6 +1846,29 @@ mod tests {
         type_keys(&mut app, &[KeyCode::Enter]);
         assert_eq!(app.active, Some(1));
         assert_eq!(app.sessions.len(), 11);
+        assert_eq!(app.sessions[1].deferred_input.as_deref(), Some(&[][..]));
+    }
+
+    #[test]
+    fn a_paste_begun_with_a_tab_number_pending_never_reaches_the_tab() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 11);
+        for session in &mut app.sessions {
+            session.deferred_input = Some(vec![]);
+        }
+        let mut decoder = input::Decoder::default();
+        decoder.feed(b"1\x1b[200~rm -rf ", Instant::now());
+        let digit = decoder.next().unwrap();
+        assert!(app.event(digit).unwrap());
+        own_paste(&app, &mut decoder);
+        assert!(decoder.holds_paste(), "no tab may open meanwhile");
+        // The number opens its tab before the paste ends.
+        app.tab_number.as_mut().unwrap().due = Instant::now();
+        assert!(app.expire_tab_number(Instant::now()));
+        own_paste(&app, &mut decoder);
+        assert!(decoder.take_unfinished().is_empty());
+        decoder.feed(b"~\r\x1b[201~", Instant::now());
+        assert!(decoder.next().is_none());
         assert_eq!(app.sessions[1].deferred_input.as_deref(), Some(&[][..]));
     }
 
