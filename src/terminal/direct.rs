@@ -1118,6 +1118,8 @@ enum ReplyState {
     Ground,
     Escape,
     Control,
+    /// The three raw bytes of a legacy mouse report, `ESC [ M` first.
+    Mouse(u8),
     /// An OSC, DCS, APC or PM string, up to BEL or ST.
     Text,
     TextEscape,
@@ -1149,12 +1151,30 @@ impl Replies {
                     byte != b'O'
                 }
             },
+            // A legacy mouse report: three raw bytes follow.
+            ReplyState::Control if byte == b'M' && self.params.is_empty() => {
+                self.state = ReplyState::Mouse(3);
+                false
+            }
             ReplyState::Control if (0x40..=0x7e).contains(&byte) => {
                 self.state = ReplyState::Ground;
+                // Mouse in every encoding, cursor position, focus, device
+                // attributes and status, window and mode reports.
                 let report = self.params.first() == Some(&b'<')
                     || self.params.first() == Some(&b'?')
-                    || matches!(byte, b'R' | b'I' | b'O' | b'c' | b'n' | b't' | b'y');
+                    || matches!(
+                        byte,
+                        b'M' | b'm' | b'R' | b'I' | b'O' | b'c' | b'n' | b't' | b'y'
+                    );
                 !report
+            }
+            ReplyState::Mouse(left) => {
+                self.state = if left > 1 {
+                    ReplyState::Mouse(left - 1)
+                } else {
+                    ReplyState::Ground
+                };
+                false
             }
             ReplyState::Control => {
                 if self.params.len() < 32 {
@@ -1201,6 +1221,8 @@ mod tests {
             b"\x1b]11;rgb:0000/0000/0000\x07",
             b"\x1b]10;rgb:ffff/ffff/ffff\x1b\\",
             b"\x1bP1$r0m\x1b\\",
+            b"\x1b[M #!",
+            b"\x1b[32;10;5M",
         ] {
             assert_eq!(keys(reply), 0, "{reply:?}");
         }
@@ -1216,6 +1238,9 @@ mod tests {
         ] {
             assert_eq!(keys(key), 1, "{key:?}");
         }
+        // An accented letter is keys too, although UTF-8 carries 0x9b in
+        // it, the byte of the eight-bit CSI terminals do not send in UTF-8.
+        assert_eq!(keys("ě".as_bytes()), 2);
         // A reply followed by Enter leaves the Enter as the first key.
         let mut replies = Replies::default();
         let first = b"\x1b]11;rgb:0/0/0\x07\r"
