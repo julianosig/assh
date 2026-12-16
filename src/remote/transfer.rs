@@ -251,15 +251,19 @@ impl TempImage {
 #[cfg(target_os = "macos")]
 impl Drop for TempImage {
     fn drop(&mut self) {
-        let dir = std::mem::take(&mut self.dir);
-        // Off the runtime when there is one: removing is blocking.
+        // Removed before this returns, so that nothing is left even when
+        // the process ends right after; on a runtime worker the runtime is
+        // told first that this thread blocks for a moment.
+        let remove = || {
+            let _ = fs::remove_dir_all(&self.dir);
+        };
         match tokio::runtime::Handle::try_current() {
-            Ok(runtime) => {
-                runtime.spawn_blocking(move || fs::remove_dir_all(dir));
+            Ok(runtime)
+                if runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread =>
+            {
+                tokio::task::block_in_place(remove)
             }
-            Err(_) => {
-                let _ = fs::remove_dir_all(dir);
-            }
+            _ => remove(),
         }
     }
 }
@@ -294,16 +298,21 @@ mod tests {
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn a_cancelled_paste_leaves_no_image_behind() {
-        let (sent, created) = std::sync::mpsc::channel();
+        let (sent, created) = tokio::sync::oneshot::channel();
+        let (release, cancelled) = std::sync::mpsc::channel::<()>();
         let task = tokio::task::spawn_blocking(move || {
             let image = TempImage::write(b"png bytes")?;
             sent.send(image.dir.clone()).unwrap();
             // The paste is cancelled while the worker still runs.
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            let _ = cancelled.recv_timeout(std::time::Duration::from_secs(5));
             Ok::<_, anyhow::Error>(image)
         });
-        let dir = created.recv().unwrap();
+        let dir = tokio::time::timeout(std::time::Duration::from_secs(5), created)
+            .await
+            .unwrap()
+            .unwrap();
         drop(task);
+        release.send(()).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while dir.exists() {
             assert!(std::time::Instant::now() < deadline, "{dir:?} was left");

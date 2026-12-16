@@ -117,11 +117,11 @@ In the direct terminal, press **`Ctrl+B`**, release, and press one of the keys b
 | `[` | Previous tab |
 | `]` or `/` | Next tab |
 | `,` | Rename the current tab; Enter saves, Esc cancels |
-| `0`–`99` | Open the tab with that number. With at most 10 tabs every number has one digit, and it opens at once. With more, it opens once no other digit follows for 0.6 s, or at once on Enter; Backspace corrects, Esc cancels. An Enter that is the very next key within a second is taken as the number's and dropped, whether a tab opened or none had that number |
+| `0`–`99` | Open the tab with that number. With at most 10 tabs every number has one digit, and it opens at once. With more, it opens once no other digit follows for 0.6 s, or at once on Enter; Backspace corrects, Esc cancels. Unless an Enter already confirmed the number, an Enter that is the very next key within a second is taken as the number's and dropped, whether a tab opened or none had that number; replies the terminal sends by itself, such as mouse reports, do not count as that key |
 | `h` | Hide or show the tab frame at the top; the choice is kept for the next start |
 | `f` | Hide or show the footer (status, keys and gauges); the choice is kept for the next start. With it hidden, prompts such as renaming use the shell's last line for a moment |
 | `m` | Toggle local selection to copy text; `Esc` returns to live output |
-| `p` | Paste the native Mac clipboard: files, image or text. A PNG, such as a screenshot, is sent as the app copied it, metadata included; another image is converted to PNG |
+| `p` | Paste the native Mac clipboard: files, image or text. A PNG, such as a screenshot, is sent as the app copied it, metadata included; another image is converted to PNG by macOS, keeping its bit depth. The temporary copy is private and removed after the upload, also when the paste is cancelled |
 | `g` | Download a remote path and copy it to the Mac clipboard |
 | `r` | Reconnect the current session |
 | `q` | Quit the client, keeping the remote process |
