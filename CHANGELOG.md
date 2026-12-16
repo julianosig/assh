@@ -82,8 +82,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   so it keeps watching the tabs and still locks on time. A paste that
   has begun as a tab opens goes on in that tab as one paste, so its lines
   never reach the shell as typed keys, and a paste begun at the lock is
-  dropped up to its end, however late that comes. A paste that stops for
-  two seconds without its end is dropped, so the keys typed next work.
+  dropped up to its end. A paste that stops for two seconds without its
+  end is dropped, in the dashboard and in a tab, so the keys typed next
+  work.
 - Keys that arrive behind replies the terminal sends by itself, such as
   cursor positions, no longer wait in the dashboard to act later: an
   Enter there could open a tab when the dashboard came back, and a `q`
