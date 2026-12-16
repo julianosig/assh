@@ -1168,6 +1168,38 @@ fn an_idle_dashboard_locks_and_only_the_password_brings_it_back() {
 }
 
 #[test]
+fn a_key_behind_many_terminal_replies_is_read_before_a_tab_opens() {
+    // `n` opens a tab; in the same write come thirty cursor positions, as
+    // a program that asked for them may leave behind, and then Enter. The
+    // Enter is read before the tab opens: left behind the replies, it
+    // would wait in the dashboard's queue and, back there, open a tab.
+    let dir = fixture(
+        "#!/bin/sh\nprintf x >> \"$ASSH_TEST_DIR/starts\"\nprintf 'READY\\r\\n'\nexec sleep 30\n",
+        false,
+    );
+    let mut workspace = Workspace::start_with(dir.path(), false, None);
+    workspace.wait_text("SESSIONS");
+    let mut keys = b"n".to_vec();
+    for _ in 0..30 {
+        keys.extend(b"\x1b[12;40R");
+    }
+    keys.push(b'\r');
+    workspace.send(&keys);
+    workspace.wait_text("READY");
+    workspace.send(b"\x02d");
+    workspace.wait_text("tab saved");
+    // A key typed now comes after anything still queued: once it has
+    // acted, a queued Enter would have opened a tab.
+    workspace.send(b"l");
+    wait_until(|| {
+        fs::read_to_string(dir.path().join("state/settings.json"))
+            .is_ok_and(|saved| saved.contains("pt-BR"))
+    });
+    assert_eq!(lines_or_bytes(&dir.path().join("starts")), 1);
+    workspace.quit();
+}
+
+#[test]
 fn a_paste_that_never_ends_does_not_hold_up_the_dashboard() {
     // A terminal that stops in the middle of a paste: the dashboard must
     // keep running, and so lock on time.
