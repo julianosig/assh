@@ -639,6 +639,14 @@ impl App {
             None => dashboard::draw(self, frame),
         }
     }
+    /// Opens the tab a number typed in the attached terminal named. The
+    /// Enter some still type after a number belongs to it, not to the
+    /// shell of the tab it opened, unless an Enter already confirmed it.
+    fn select_by_number(&mut self, index: usize, typed_enter: bool) {
+        self.active = Some(index);
+        self.direct_requested = true;
+        self.late_enter = (!typed_enter).then(|| Instant::now() + LATE_ENTER);
+    }
     /// Whether a key sequence was started and not finished: a prefix, a
     /// tab number or the mirror port question. A reserved late Enter is not
     /// one: it goes along to the tab that opens.
@@ -1224,15 +1232,10 @@ pub async fn run(
                             error: String::new(),
                         });
                     }
-                    Ok(crate::terminal::direct::Exit::Select(index))
-                        if index < app.sessions.len() =>
-                    {
-                        app.active = Some(index);
-                        app.direct_requested = true;
-                        // The Enter some still type after a number belongs
-                        // to it, not to the shell of the tab it opened.
-                        app.late_enter = Some(Instant::now() + LATE_ENTER);
-                    }
+                    Ok(crate::terminal::direct::Exit::Select {
+                        tab: index,
+                        typed_enter,
+                    }) if index < app.sessions.len() => app.select_by_number(index, typed_enter),
                     Ok(_) => app.active = None,
                     Err(error) => {
                         app.failed_to_open(
@@ -1521,6 +1524,19 @@ mod tests {
             app.event(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)))
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn only_a_number_that_opened_by_itself_takes_the_next_enter() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 3);
+        app.select_by_number(1, false);
+        assert_eq!(app.active, Some(1));
+        assert!(app.direct_requested && app.late_enter.is_some());
+        // Confirmed with Enter already: the next Enter is the shell's.
+        app.select_by_number(2, true);
+        assert_eq!(app.active, Some(2));
+        assert!(app.direct_requested && app.late_enter.is_none());
     }
 
     #[test]

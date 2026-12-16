@@ -34,7 +34,13 @@ pub enum Exit {
     Locked,
     Next,
     Previous,
-    Select(usize),
+    /// Opens the tab with this number. `typed_enter` says the number was
+    /// confirmed with Enter; otherwise the Enter that may follow is still
+    /// the number's.
+    Select {
+        tab: usize,
+        typed_enter: bool,
+    },
     /// The tab frame or the footer was shown or hidden: the caller attaches
     /// this same tab again, which lays the screen out anew as a tab switch
     /// does. The choice itself is in [`Tabs::chrome`].
@@ -107,7 +113,7 @@ pub async fn run(
             | Exit::Tunnel
             | Exit::Next
             | Exit::Previous
-            | Exit::Select(_)
+            | Exit::Select { .. }
             | Exit::Relayout
             | Exit::Locked)
     ) {
@@ -428,7 +434,10 @@ async fn run_inner(
                 if let Some(mut digits) = tab_number.take() {
                     match number_key(&mut digits, b'\r', titles_len) {
                         NumberKey::Open(index) if index != tab_index => {
-                            return Ok(Exit::Select(index));
+                            return Ok(Exit::Select {
+                                tab: index,
+                                typed_enter: false,
+                            });
                         }
                         // This very tab: nothing to switch, but the Enter
                         // that may follow is still the number's.
@@ -543,7 +552,10 @@ async fn run_inner(
                     NumberKey::Open(index) => {
                         tab_number = None;
                         if index != tab_index {
-                            return Ok(Exit::Select(index));
+                            return Ok(Exit::Select {
+                                tab: index,
+                                typed_enter: true,
+                            });
                         }
                         continue;
                     }
@@ -607,7 +619,10 @@ async fn run_inner(
                         if index >= titles_len {
                             status = Notice::error((t.no_such_tab)(&char::from(digit).to_string()));
                         } else if index != tab_index {
-                            return Ok(Exit::Select(index));
+                            return Ok(Exit::Select {
+                                tab: index,
+                                typed_enter: false,
+                            });
                         }
                         // Also on this very tab: the Enter that may follow
                         // is the number's.
