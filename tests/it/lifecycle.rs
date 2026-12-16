@@ -1197,7 +1197,7 @@ fn a_key_behind_many_terminal_replies_is_read_before_a_tab_opens() {
         "#!/bin/sh\nprintf x >> \"$ASSH_TEST_DIR/starts\"\nprintf 'READY\\r\\n'\nexec sleep 30\n",
         false,
     );
-    let mut workspace = Workspace::start_with(dir.path(), false, None);
+    let mut workspace = Workspace::start_with(dir.path(), false, Some("en"));
     workspace.wait_text("SESSIONS");
     let mut keys = b"n".to_vec();
     for _ in 0..30 {

@@ -284,6 +284,9 @@ mod tests {
         let before = flags();
         {
             let _guard = NonBlocking::set(fd).unwrap();
+            // Checked before reading, so a broken guard fails here instead
+            // of waiting forever on the empty pipe.
+            assert_ne!(flags() & libc::O_NONBLOCK, 0);
             let error = reader.read(&mut [0; 4]).unwrap_err();
             assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
             // Asked again while it holds: nothing to put back twice.
