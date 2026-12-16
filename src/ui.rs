@@ -724,7 +724,11 @@ impl App {
                         lock::Pressed::Nothing => {}
                     }
                 }
-                Event::Paste(text) => lock.paste(&text),
+                Event::Paste(mut text) => {
+                    lock.paste(&text);
+                    // It may hold the password.
+                    text.zeroize();
+                }
                 _ => {}
             }
             return Ok(true);
