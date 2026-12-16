@@ -1225,13 +1225,19 @@ pub async fn run(
                 if let Some(error) = chrome_error {
                     app.message = (app.text.ui.layout_not_saved)(&error.to_string());
                 }
+                // A shell that ended cleanly waits for its server to confirm
+                // it, and so may tabs that ended in the background: marked
+                // before anything below touches the terminal and fails.
+                if matches!(result, Ok(crate::terminal::direct::Exit::SessionEnded)) {
+                    app.sessions[i].confirm_end(&app.config);
+                }
+                sync_ending(&app, &mut ending_saved);
                 terminal = ratatui::init();
                 events = Some(crate::terminal::async_io::TerminalFd::duplicate(0)?);
                 execute!(io::stdout(), event::EnableBracketedPaste)?;
                 match result {
                     Ok(crate::terminal::direct::Exit::SessionEnded) => {
                         // Removed once the server confirms the shell ended.
-                        app.sessions[i].confirm_end(&app.config);
                         app.active = None;
                     }
                     Ok(crate::terminal::direct::Exit::Failed(code, diagnostic)) => {
@@ -1332,10 +1338,11 @@ pub async fn run(
             }
         }
     }
-    sync_ending(&app, &mut ending_saved);
     Ok(())
     }
     .await;
+    // Also when the loop ended in an error.
+    sync_ending(&app, &mut ending_saved);
     // Finish writing preferences while this process still holds the lock: a
     // write left behind could land after another instance had saved its own.
     if let Some(lang) = app.unsaved_language.take() {
