@@ -40,6 +40,9 @@ pub struct Decoder {
     paste: Option<Vec<u8>>,
     /// When the paste under way last received a byte.
     paste_since: Option<Instant>,
+    /// Whether what is dropped began at the lock: it is dropped to its end
+    /// however late, while anything else dropped gives up when it stops.
+    lock_drop: bool,
     /// Bytes of a paste being dropped so far, and since when.
     dropped: u64,
     dropped_since: Option<Instant>,
@@ -99,6 +102,7 @@ impl Decoder {
                     let mut text = self.paste.take().unwrap_or_default();
                     let end = text.len() - PASTE_END.len();
                     self.kept = false;
+                    self.lock_drop = false;
                     self.dropped = 0;
                     self.dropped_since = None;
                     if !std::mem::take(&mut self.dropping) {
@@ -129,6 +133,7 @@ impl Decoder {
                     self.events.extend(event);
                     self.drop_opener = false;
                     self.keep_opener = false;
+                    self.lock_drop = false;
                 }
                 Parsed::PasteStart { len } => {
                     self.pending.drain(..len);
@@ -167,13 +172,13 @@ impl Decoder {
         if self.paste.is_some() {
             // A paste begun at the lock is dropped to its end however late
             // that comes, as its rest must never become keys.
-            if self.dropping {
+            if self.dropping && self.lock_drop {
                 return None;
             }
             return self.paste_since.map(|since| since + PASTE_STALL);
         }
-        // So is the one a discarded opener starts.
-        if self.drop_opener && self.opener_pending() {
+        // So is the one an opener dropped at the lock starts.
+        if self.drop_opener && self.lock_drop && self.opener_pending() {
             return None;
         }
         let wait = if self.pending.len() >= 3 && PASTE_START.starts_with(&self.pending) {
@@ -196,9 +201,13 @@ impl Decoder {
             self.paste_since = None;
             self.dropping = false;
             self.kept = false;
+            self.lock_drop = false;
+            self.dropped = 0;
+            self.dropped_since = None;
             return;
         }
         self.keep_opener = false;
+        self.lock_drop = false;
         let pending = std::mem::take(&mut self.pending);
         self.pending_since = None;
         if std::mem::take(&mut self.drop_opener) {
@@ -242,7 +251,7 @@ impl Decoder {
     /// How much of a paste begun at the lock has been dropped, and since
     /// when, while it waits for its end.
     pub fn discarding(&self) -> Option<(u64, Instant)> {
-        if self.paste.is_some() && self.dropping {
+        if self.paste.is_some() && self.dropping && self.lock_drop {
             return self.dropped_since.map(|since| (self.dropped, since));
         }
         None
@@ -279,6 +288,19 @@ impl Decoder {
     /// Drops the paste under way, or the one `pending` may open, up to its
     /// end.
     pub fn drop_paste(&mut self) {
+        self.drop_paste_for(false);
+    }
+
+    /// Drops the paste under way, or the one `pending` may open, as one
+    /// begun at the lock: to its end, however late.
+    pub fn drop_paste_at_lock(&mut self) {
+        self.drop_paste_for(true);
+    }
+
+    fn drop_paste_for(&mut self, lock: bool) {
+        if lock && (self.paste.is_some() || self.opener_pending()) {
+            self.lock_drop = true;
+        }
         if let Some(paste) = &mut self.paste {
             let matched = end_marker_matched(paste);
             // A small buffer from here on: the large one is wiped once.
@@ -316,12 +338,13 @@ impl Decoder {
             self.pending.clear();
             self.pending_since = None;
         }
-        self.drop_paste();
+        self.drop_paste_at_lock();
     }
 
     /// Takes up the start of a paste's opening marker that a tab had read
     /// when it stopped: the paste it opens is dropped.
-    pub fn drop_opener_under_way(&mut self, len: usize, now: Instant) {
+    pub fn drop_opener_under_way(&mut self, len: usize, lock: bool, now: Instant) {
+        self.lock_drop = lock;
         self.pending.clear();
         self.pending
             .extend(&PASTE_START[..len.min(PASTE_START.len() - 1)]);
@@ -333,7 +356,8 @@ impl Decoder {
     /// Takes up a paste that a tab was reading when it stopped, with
     /// `matched` bytes of its closing marker read: its rest is dropped,
     /// never decoded as keys.
-    pub fn drop_paste_under_way(&mut self, matched: usize) {
+    pub fn drop_paste_under_way(&mut self, matched: usize, lock: bool) {
+        self.lock_drop = lock;
         self.pending.clear();
         self.pending_since = None;
         self.drop_opener = false;
@@ -705,7 +729,7 @@ mod tests {
         decoder.discard();
         assert!(decoder.take_unfinished().is_empty());
         // A paste another reader stopped in the middle of: the rest goes.
-        decoder.drop_paste_under_way(0);
+        decoder.drop_paste_under_way(0, true);
         decoder.feed(b"q\r\x1b[201~w", now);
         let events: Vec<_> = std::iter::from_fn(|| decoder.next()).collect();
         assert_eq!(events, vec![key(KeyCode::Char('w'), KeyModifiers::NONE)]);
@@ -736,7 +760,7 @@ mod tests {
     fn a_tab_that_stopped_inside_a_closing_marker_hands_over_what_it_read() {
         for matched in 0..PASTE_END.len() {
             let mut decoder = Decoder::default();
-            decoder.drop_paste_under_way(matched);
+            decoder.drop_paste_under_way(matched, true);
             decoder.feed(&PASTE_END[matched..], Instant::now());
             decoder.feed(b"w", Instant::now());
             assert_eq!(
@@ -833,9 +857,9 @@ mod tests {
 
     #[test]
     fn a_tab_that_stopped_inside_an_opening_marker_hands_over_what_it_read() {
-        for len in 2..PASTE_START.len() {
+        for len in 1..PASTE_START.len() {
             let mut decoder = Decoder::default();
-            decoder.drop_opener_under_way(len, Instant::now());
+            decoder.drop_opener_under_way(len, true, Instant::now());
             assert!(decoder.holds_paste(), "len {len}");
             decoder.feed(&PASTE_START[len..], Instant::now());
             decoder.feed(b"secret\r\x1b[201~w", Instant::now());
@@ -873,5 +897,40 @@ mod tests {
         decoder.expire(now + PASTE_STALL * 100);
         decoder.feed(b"0~x", now);
         assert!(decoder.discarding().is_some());
+    }
+
+    #[test]
+    fn only_what_began_at_the_lock_is_dropped_however_late() {
+        let now = Instant::now();
+        // Left by a tab that did not lock: given up once it stops.
+        let mut decoder = Decoder::default();
+        decoder.drop_paste_under_way(0, false);
+        assert!(decoder.discarding().is_none());
+        assert!(decoder.escape_deadline().is_some());
+        decoder.expire(Instant::now() + PASTE_STALL);
+        decoder.feed(b"q", now);
+        assert_eq!(
+            decoder.next(),
+            Some(key(KeyCode::Char('q'), KeyModifiers::NONE))
+        );
+        // Dropped when a number opened its tab first: the same.
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b[200~x", now);
+        decoder.keep_paste();
+        decoder.drop_paste();
+        assert!(decoder.escape_deadline().is_some());
+        // Dropped while the password is checked: to its end.
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b[", now);
+        decoder.drop_paste_at_lock();
+        assert!(decoder.escape_deadline().is_none());
+        decoder.expire(now + PASTE_STALL * 10);
+        decoder.feed(b"200~secret", now);
+        assert!(decoder.discarding().is_some());
+        decoder.feed(b"\x1b[201~w", now);
+        assert_eq!(
+            decoder.next(),
+            Some(key(KeyCode::Char('w'), KeyModifiers::NONE))
+        );
     }
 }

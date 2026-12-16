@@ -88,6 +88,11 @@ impl Lock {
 
     /// A paste goes into the password field, for password managers; like
     /// every other input here, it goes nowhere else.
+    /// Whether a password is being checked.
+    pub fn is_checking(&self) -> bool {
+        self.checking.is_some()
+    }
+
     pub fn paste(&mut self, text: &str) {
         if self.checking.is_none() {
             self.input.extend(text.chars().filter(|c| !c.is_control()));

@@ -443,7 +443,15 @@ async fn run_inner(
                         number_due = Some(Instant::now() + std::time::Duration::from_millis(31));
                         continue;
                     }
-                    skipping = None;
+                    // The start of a paste's opener the number had set aside:
+                    // whoever reads next drops the paste it opens.
+                    if let Some((sequence, _)) = skipping.take()
+                        && let Some(len) = sequence.opener_len()
+                        && paste.is_idle()
+                    {
+                        paste_shared = 10 + len;
+                        paste_state.store(paste_shared, std::sync::atomic::Ordering::Relaxed);
+                    }
                     number_escape = None;
                     number_postponed = None;
                     number_due = None;
@@ -483,6 +491,11 @@ async fn run_inner(
                 _ = crate::terminal::async_io::CHANGED.notified() => { continue; },
                 _ = async { if let Some(deadline) = escape_deadline { tokio::time::sleep_until(deadline).await; } else { std::future::pending::<()>().await; } } => {
                     if let Some(bytes) = paste.flush_escape() { if viewport.active() { live_requested=true; } else { write_input(session, &bytes)?; } }
+                    let state = paste.shared_state();
+                    if state != paste_shared {
+                        paste_shared = state;
+                        paste_state.store(state, std::sync::atomic::Ordering::Relaxed);
+                    }
                     continue;
                 },
             }
@@ -862,6 +875,16 @@ enum Sequence {
     TextEscape,
 }
 impl Sequence {
+    /// How many bytes of a paste's opener were read, when this may still
+    /// become one.
+    fn opener_len(self) -> Option<u8> {
+        match self {
+            Self::Start => Some(1),
+            Self::CsiStart => Some(2),
+            Self::PastePrefix(digits) => Some(2 + digits),
+            _ => None,
+        }
+    }
     /// Takes the next byte.
     fn next(&mut self, byte: u8) -> Step {
         let (next, step) = match (*self, byte) {
@@ -1086,6 +1109,15 @@ struct PasteRouter {
     /// When the paste under way last received bytes.
     paste_since: Option<Instant>,
 }
+impl Drop for PasteRouter {
+    /// What it held may be a password pasted into the shell.
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.candidate);
+        if let Some(text) = &mut self.paste {
+            zeroize::Zeroize::zeroize(text);
+        }
+    }
+}
 impl PasteRouter {
     fn is_idle(&self) -> bool {
         self.candidate.is_empty() && self.paste.is_none()
@@ -1154,7 +1186,7 @@ impl PasteRouter {
             // At most five bytes of a six-byte marker.
             return 1 + crate::ui::input::end_marker_matched(text) as u8;
         }
-        if self.candidate.len() >= 2 && b"\x1b[200~".starts_with(&self.candidate) {
+        if !self.candidate.is_empty() && b"\x1b[200~".starts_with(&self.candidate) {
             return 10 + self.candidate.len() as u8;
         }
         0
@@ -1469,6 +1501,20 @@ mod tests {
     }
 
     #[test]
+    fn a_number_knows_how_much_of_an_opener_it_set_aside() {
+        let mut sequence = Sequence::Start;
+        let mut lens = vec![sequence.opener_len()];
+        for &byte in b"[200" {
+            sequence.next(byte);
+            lens.push(sequence.opener_len());
+        }
+        assert_eq!(lens, vec![Some(1), Some(2), Some(3), Some(4), Some(5)]);
+        let mut sequence = Sequence::Start;
+        sequence.next(b']');
+        assert_eq!(sequence.opener_len(), None);
+    }
+
+    #[test]
     fn a_tab_shares_how_far_into_a_paste_marker_it_is() {
         let mut router = PasteRouter::default();
         let mut states = vec![];
@@ -1476,7 +1522,7 @@ mod tests {
             router.push(byte);
             states.push(router.shared_state());
         }
-        assert_eq!(states, vec![0, 12, 13, 14, 15, 1, 1, 1, 2, 3, 4, 5, 6, 0]);
+        assert_eq!(states, vec![11, 12, 13, 14, 15, 1, 1, 1, 2, 3, 4, 5, 6, 0]);
     }
 
     #[test]

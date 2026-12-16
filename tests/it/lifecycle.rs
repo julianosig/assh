@@ -1324,6 +1324,32 @@ fn a_paste_begun_at_the_lock_is_dropped_however_long_it_stops() {
 }
 
 #[test]
+fn a_paste_opener_split_while_the_password_is_checked_never_reaches_the_tab() {
+    let dir = fixture(
+        "#!/bin/sh\nprintf 'READY\\r\\n'\nexec cat >> \"$ASSH_TEST_DIR/typed\"\n",
+        false,
+    );
+    lock_after(dir.path(), 2);
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text("LOCKED");
+    workspace.send(format!("{PASSWORD}\r").as_bytes());
+    // Two bytes of the opener while the password is checked, the rest of
+    // the paste once the lock has opened.
+    workspace.send(b"\x1b[");
+    workspace.wait_text("dashboard");
+    workspace.send(b"200~echo bad\r\x1b[201~");
+    workspace.wait_text("Tab 0 · 1 open");
+    workspace.send(b"after\r");
+    let typed = || fs::read_to_string(dir.path().join("typed")).unwrap_or_default();
+    wait_until(|| typed().contains("after"));
+    let typed = typed();
+    assert!(!typed.contains("bad"), "{typed:?}");
+    workspace.wait_text("LOCKED");
+    workspace.send(b"\x03");
+    wait_until(|| workspace.child.try_wait().unwrap().is_some());
+}
+
+#[test]
 fn keys_behind_terminal_replies_at_the_lock_are_dropped_on_unlock() {
     // The password, then thirty cursor positions and `q`, in one write:
     // what comes after the password belongs to nobody, so the `q` must

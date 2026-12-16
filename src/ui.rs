@@ -986,8 +986,12 @@ const DISCARD_READS: usize = 4096;
 /// sequence is the dashboard's: a port for the mirror question, or
 /// nothing. If the sequence ends first, as a tab number does when it opens
 /// its tab, the paste is dropped instead of reaching that tab.
+/// A paste or its opener that arrives while the password is checked is
+/// dropped to its end, as is anything else typed then.
 fn own_paste(app: &App, decoder: &mut input::Decoder) {
-    if app.input_pending() {
+    if app.lock.as_ref().is_some_and(lock::Lock::is_checking) {
+        decoder.drop_paste_at_lock();
+    } else if app.input_pending() {
         decoder.keep_paste();
     } else if decoder.paste_kept() {
         decoder.drop_paste();
@@ -1356,10 +1360,19 @@ pub async fn run(
                         app.sessions[i].confirm_end(&app.config);
                     }
                     sync_ending(&app, &mut ending_saved);
+                    // At the lock, what the tab was reading is dropped to its
+                    // end; otherwise it is given up once it stops.
+                    let locked = matches!(result, Ok(crate::terminal::direct::Exit::Locked));
                     match paste_state.load(Ordering::Relaxed) {
                         0 => {}
-                        state @ 1..10 => decoder.drop_paste_under_way(usize::from(state - 1)),
-                        state => decoder.drop_opener_under_way(usize::from(state - 10), Instant::now()),
+                        state @ 1..10 => {
+                            decoder.drop_paste_under_way(usize::from(state - 1), locked)
+                        }
+                        state => decoder.drop_opener_under_way(
+                            usize::from(state - 10),
+                            locked,
+                            Instant::now(),
+                        ),
                     }
                     terminal = ratatui::init();
                     events = Some(crate::terminal::async_io::TerminalFd::duplicate(0)?);
