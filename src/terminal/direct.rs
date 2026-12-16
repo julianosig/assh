@@ -630,16 +630,24 @@ async fn run_inner(
                     b'[' => return Ok(Exit::Previous),
                     // With no tab of two digits the number is complete at
                     // once; what came with it in the same read goes to the
-                    // tab it opens.
-                    digit @ b'0'..=b'9' if titles_len <= SINGLE_DIGIT_TABS => {
+                    // tab it opens. Not a paste, whose end may come in a
+                    // later read: that ends the number, as before.
+                    digit @ b'0'..=b'9'
+                        if titles_len <= SINGLE_DIGIT_TABS && !holds_paste(&queue) =>
+                    {
                         let index = usize::from(digit - b'0');
                         if index >= titles_len {
                             status = Notice::error((t.no_such_tab)(&char::from(digit).to_string()));
                         } else if index != tab_index {
+                            let mut rest: Vec<u8> = queue.drain(..).collect();
+                            // An Enter typed for the number is used up here,
+                            // so it can never reach the tab however long the
+                            // tab takes to open.
+                            let typed_enter = take_first_enter(&mut rest);
                             return Ok(Exit::Select {
                                 tab: index,
-                                typed_enter: false,
-                                rest: queue.drain(..).collect(),
+                                typed_enter,
+                                rest,
                             });
                         }
                         // Also on this very tab: the Enter that may follow
@@ -1122,6 +1130,29 @@ impl PasteRouter {
     }
 }
 
+/// Whether `queue` holds the start of a bracketed paste.
+fn holds_paste(queue: &std::collections::VecDeque<u8>) -> bool {
+    let bytes: Vec<u8> = queue.iter().copied().collect();
+    bytes.windows(6).any(|window| window == b"\x1b[200~")
+}
+
+/// Removes the Enter from `keys` if it is the first key in them, past any
+/// replies the terminal sent by itself, and says whether it did.
+fn take_first_enter(keys: &mut Vec<u8>) -> bool {
+    let mut replies = Replies::default();
+    for (at, &byte) in keys.iter().enumerate() {
+        let alone = replies.state == ReplyState::Ground;
+        if replies.key_ends(byte) {
+            if alone && byte == b'\r' {
+                keys.remove(at);
+                return true;
+            }
+            return false;
+        }
+    }
+    false
+}
+
 /// Tells keys from replies the terminal sends by itself, byte by byte,
 /// for the Enter a tab number reserves.
 #[derive(Default)]
@@ -1223,6 +1254,29 @@ impl Replies {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_enter_of_a_number_is_used_up_before_the_rest_reaches_a_tab() {
+        let rest = |bytes: &[u8]| {
+            let mut keys = bytes.to_vec();
+            let taken = take_first_enter(&mut keys);
+            (taken, keys)
+        };
+        assert_eq!(rest(b"\rls\r"), (true, b"ls\r".to_vec()));
+        // Past a mouse report the terminal sent by itself.
+        assert_eq!(
+            rest(b"\x1b[<35;10;5M\rls"),
+            (true, b"\x1b[<35;10;5Mls".to_vec())
+        );
+        // An Enter after another key was typed for the shell.
+        assert_eq!(rest(b"ls\r"), (false, b"ls\r".to_vec()));
+        // Alt+Enter is not the number's Enter.
+        assert_eq!(rest(b"\x1b\r"), (false, b"\x1b\r".to_vec()));
+        assert_eq!(rest(b""), (false, vec![]));
+        let queue = |bytes: &[u8]| bytes.iter().copied().collect();
+        assert!(holds_paste(&queue(b"ab\x1b[200~x")));
+        assert!(!holds_paste(&queue(b"ab\r")));
+    }
+
     #[test]
     fn only_keys_spend_the_reserved_enter_and_terminal_replies_do_not() {
         let keys = |bytes: &[u8]| {
