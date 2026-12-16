@@ -1064,11 +1064,16 @@ pub async fn run(
         // Keys already queued for the dashboard are read before a tab is
         // entered: the Enter typed after a number is one of them, and none
         // of them may wait in the dashboard's queue until it comes back.
-        // Asked twice: a poll that skipped a reply the terminal sent by
-        // itself, such as a cursor position, may say no while a key behind
-        // it is already parsed, and the second poll returns that key.
-        let queued =
-            app.direct_requested && (event::poll(Duration::ZERO)? || event::poll(Duration::ZERO)?);
+        // Bytes still in the terminal are left to the read below, which
+        // was there before: asking crossterm here could wait for the end of
+        // a paste. With none, crossterm only reports what it already
+        // parsed, asked twice: a poll that skipped a reply the terminal
+        // sent by itself, such as a cursor position, may say no while a key
+        // behind it is parsed, and the second poll returns that key.
+        let queued = app.direct_requested
+            && (crate::platform::input_waiting(0)
+                || event::poll(Duration::ZERO)?
+                || event::poll(Duration::ZERO)?);
         let direct_ready = if app.direct_requested
             && app.lock.is_none()
             && !app.input_pending()

@@ -54,6 +54,20 @@ pub fn effective_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+/// Whether `fd` has input to read right now. It never waits and reads
+/// nothing.
+pub fn input_waiting(fd: std::os::fd::RawFd) -> bool {
+    let mut poll = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `poll` points to one initialised pollfd that outlives the
+    // call, and a timeout of zero returns at once.
+    let ready = unsafe { libc::poll(&mut poll, 1, 0) };
+    ready > 0 && poll.revents & libc::POLLIN != 0
+}
+
 /// Sends SIGKILL to every process in the group led by `pid`.
 ///
 /// Best effort: a group that has already exited is not an error.
@@ -162,6 +176,17 @@ pub fn make_fifo(path: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn waiting_input_is_seen_without_reading_or_waiting() {
+        use std::io::Write;
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&reader);
+        assert!(!input_waiting(fd));
+        writer.write_all(b"x").unwrap();
+        assert!(input_waiting(fd));
+        // Seen, not taken: it is still there.
+        assert!(input_waiting(fd));
+    }
     use std::{fs, io::Read, os::unix::fs::symlink};
 
     #[test]
