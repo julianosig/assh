@@ -48,6 +48,9 @@ pub struct Decoder {
     /// Whether a paste that `pending` opens is dropped: it had begun when
     /// input was discarded.
     drop_opener: bool,
+    /// Whether a paste that `pending` opens is the dashboard's: it began
+    /// while the dashboard waited for more of a key sequence.
+    keep_opener: bool,
     events: VecDeque<Event>,
 }
 
@@ -117,6 +120,7 @@ impl Decoder {
                     self.pending.drain(..len);
                     self.events.extend(event);
                     self.drop_opener = false;
+                    self.keep_opener = false;
                 }
                 Parsed::PasteStart { len } => {
                     self.pending.drain(..len);
@@ -126,6 +130,7 @@ impl Decoder {
                     self.paste = Some(vec![]);
                     self.paste_since = Some(now);
                     self.dropping = std::mem::take(&mut self.drop_opener);
+                    self.kept = std::mem::take(&mut self.keep_opener) && !self.dropping;
                     self.feed(&rest, now);
                     return;
                 }
@@ -173,6 +178,7 @@ impl Decoder {
             self.kept = false;
             return;
         }
+        self.keep_opener = false;
         let pending = std::mem::take(&mut self.pending);
         self.pending_since = None;
         if std::mem::take(&mut self.drop_opener) {
@@ -206,7 +212,7 @@ impl Decoder {
             bytes.extend(PASTE_START);
             bytes.extend(paste);
         }
-        if !self.drop_opener {
+        if !self.holds_paste() {
             bytes.extend(std::mem::take(&mut self.pending));
             self.pending_since = None;
         }
@@ -216,46 +222,80 @@ impl Decoder {
     /// Whether a paste under way is the dashboard's to keep or to drop: its
     /// rest must not reach a tab.
     pub fn holds_paste(&self) -> bool {
-        self.paste.is_some() && (self.dropping || self.kept)
+        (self.paste.is_some() && (self.dropping || self.kept))
+            || ((self.drop_opener || self.keep_opener) && self.opener_pending())
     }
 
-    /// Makes the paste under way the dashboard's.
+    /// Whether `pending` may be the start of a paste's opening marker.
+    fn opener_pending(&self) -> bool {
+        !self.pending.is_empty() && PASTE_START.starts_with(&self.pending)
+    }
+
+    /// Makes the paste under way, or the one that `pending` may open, the
+    /// dashboard's.
     pub fn keep_paste(&mut self) {
-        if self.paste.is_some() && !self.dropping {
-            self.kept = true;
+        if self.paste.is_some() {
+            self.kept |= !self.dropping;
+        } else if self.opener_pending() && !self.drop_opener {
+            self.keep_opener = true;
         }
     }
 
-    /// Whether the paste under way is the dashboard's to keep.
+    /// Whether the paste under way, or the one `pending` may open, is the
+    /// dashboard's to keep.
     pub fn paste_kept(&self) -> bool {
-        self.paste.is_some() && self.kept
+        (self.paste.is_some() && self.kept) || (self.keep_opener && self.opener_pending())
     }
 
-    /// Drops the paste under way up to its end.
+    /// Drops the paste under way, or the one `pending` may open, up to its
+    /// end.
     pub fn drop_paste(&mut self) {
         if let Some(paste) = &mut self.paste {
             let matched = end_marker_matched(paste);
-            paste.zeroize();
-            paste.clear();
-            paste.extend(&PASTE_END[..matched]);
+            // A small buffer from here on: the large one is wiped once.
+            let mut old = std::mem::replace(paste, PASTE_END[..matched].to_vec());
+            old.zeroize();
             self.dropping = true;
             self.kept = false;
+        } else if self.opener_pending() {
+            self.drop_opener = true;
+            self.keep_opener = false;
         }
+    }
+
+    /// Wipes the decoded events before they go: a paste among them may
+    /// hold a password.
+    fn clear_events(&mut self) {
+        for event in &mut self.events {
+            if let Event::Paste(text) = event {
+                text.zeroize();
+            }
+        }
+        self.events.clear();
     }
 
     /// Drops every key and paste decoded, what has begun, and the rest of
     /// a paste under way, up to its end. The start of a paste's opening
     /// marker is kept, to drop the paste it opens.
     pub fn discard(&mut self) {
-        self.events.clear();
-        if !self.pending.is_empty() && PASTE_START.starts_with(&self.pending) {
-            self.drop_opener = true;
-        } else {
+        self.clear_events();
+        if !self.opener_pending() {
             self.pending.zeroize();
             self.pending.clear();
             self.pending_since = None;
         }
         self.drop_paste();
+    }
+
+    /// Takes up the start of a paste's opening marker that a tab had read
+    /// when it stopped: the paste it opens is dropped.
+    pub fn drop_opener_under_way(&mut self, len: usize, now: Instant) {
+        self.pending.clear();
+        self.pending
+            .extend(&PASTE_START[..len.min(PASTE_START.len() - 1)]);
+        self.pending_since = Some(now);
+        self.drop_opener = true;
+        self.keep_opener = false;
     }
 
     /// Takes up a paste that a tab was reading when it stopped, with
@@ -265,10 +305,21 @@ impl Decoder {
         self.pending.clear();
         self.pending_since = None;
         self.drop_opener = false;
+        self.keep_opener = false;
         self.paste = Some(PASTE_END[..matched.min(PASTE_END.len() - 1)].to_vec());
         self.paste_since = Some(Instant::now());
         self.dropping = true;
         self.kept = false;
+    }
+}
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        self.pending.zeroize();
+        if let Some(paste) = &mut self.paste {
+            paste.zeroize();
+        }
+        self.clear_events();
     }
 }
 
@@ -706,5 +757,60 @@ mod tests {
             decoder.next(),
             Some(key(KeyCode::Char('q'), KeyModifiers::NONE))
         );
+    }
+
+    #[test]
+    fn the_start_of_an_opener_is_held_when_kept_or_dropped() {
+        let now = Instant::now();
+        // Dropped at the lock: no tab opens, and the paste goes.
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b[20", now);
+        decoder.discard();
+        assert!(decoder.holds_paste());
+        assert!(decoder.take_unfinished().is_empty());
+        decoder.feed(b"0~secret\x1b[201~w", now);
+        assert_eq!(
+            decoder.next(),
+            Some(key(KeyCode::Char('w'), KeyModifiers::NONE))
+        );
+        // Begun while a number waited: the dashboard's, then dropped when
+        // the number opened its tab first.
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b[2", now);
+        decoder.keep_paste();
+        assert!(decoder.paste_kept() && decoder.holds_paste());
+        assert!(decoder.take_unfinished().is_empty());
+        decoder.drop_paste();
+        decoder.feed(b"00~ls\r\x1b[201~", now);
+        assert!(decoder.next().is_none());
+        // Kept, it reaches the dashboard whole.
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b[20", now);
+        decoder.keep_paste();
+        decoder.feed(b"0~8080\x1b[201~", now);
+        assert_eq!(decoder.next(), Some(Event::Paste("8080".into())));
+        // An arrow key that began like an opener is a key again.
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b[", now);
+        decoder.discard();
+        decoder.feed(b"A", now);
+        assert!(!decoder.holds_paste());
+        assert_eq!(decoder.next(), Some(key(KeyCode::Up, KeyModifiers::NONE)));
+    }
+
+    #[test]
+    fn a_tab_that_stopped_inside_an_opening_marker_hands_over_what_it_read() {
+        for len in 2..PASTE_START.len() {
+            let mut decoder = Decoder::default();
+            decoder.drop_opener_under_way(len, Instant::now());
+            assert!(decoder.holds_paste(), "len {len}");
+            decoder.feed(&PASTE_START[len..], Instant::now());
+            decoder.feed(b"secret\r\x1b[201~w", Instant::now());
+            assert_eq!(
+                decoder.next(),
+                Some(key(KeyCode::Char('w'), KeyModifiers::NONE)),
+                "len {len}"
+            );
+        }
     }
 }

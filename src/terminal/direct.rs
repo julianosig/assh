@@ -87,9 +87,9 @@ pub struct Tabs {
     /// and what the dashboard read of a sequence or paste that has begun:
     /// read first, before the terminal.
     pub input: Vec<u8>,
-    /// While a paste is under way, one more than the bytes of its closing
-    /// marker read, and otherwise 0: when this attachment ends in the
-    /// middle of a paste, the dashboard drops its rest.
+    /// How far this attachment is into a paste (see
+    /// `PasteRouter::shared_state`): when it ends in the middle of one, the
+    /// dashboard drops its rest.
     pub paste_state: std::sync::Arc<std::sync::atomic::AtomicU8>,
 }
 
@@ -411,12 +411,7 @@ async fn run_inner(
             return Ok(Exit::Relayout);
         }
         let mut bytes = [0; 8192];
-        let escape_deadline = paste
-            .escape_since
-            .filter(|_| !paste.candidate.is_empty())
-            .map(|time| {
-                tokio::time::Instant::from_std(time + std::time::Duration::from_millis(30))
-            });
+        let escape_deadline = paste.deadline().map(tokio::time::Instant::from_std);
         let lone_escape = number_escape
             .filter(|_| matches!(skipping, Some((Sequence::Start, _))))
             .map(|time| {
@@ -503,6 +498,9 @@ async fn run_inner(
         // A queue rather than the read itself, so that a paste opener the
         // number skipped can be handed back to the paste handling below.
         let mut queue: std::collections::VecDeque<u8> = bytes[..n].iter().copied().collect();
+        if paste.paste.is_some() {
+            paste.paste_since = Some(Instant::now());
+        }
         while let Some(byte) = queue.pop_front() {
             // Only the very next key may be the late Enter. Replies the
             // terminal sends by itself, such as a mouse report or a colour,
@@ -747,10 +745,7 @@ async fn run_inner(
                 continue;
             }
             let pasted = paste.push(byte);
-            let state = paste.paste.as_deref().map_or(0, |text| {
-                // At most five bytes of a six-byte marker.
-                1 + crate::ui::input::end_marker_matched(text) as u8
-            });
+            let state = paste.shared_state();
             if state != paste_shared {
                 paste_shared = state;
                 paste_state.store(state, std::sync::atomic::Ordering::Relaxed);
@@ -1088,6 +1083,8 @@ struct PasteRouter {
     candidate: Vec<u8>,
     paste: Option<Vec<u8>>,
     escape_since: Option<Instant>,
+    /// When the paste under way last received bytes.
+    paste_since: Option<Instant>,
 }
 impl PasteRouter {
     fn is_idle(&self) -> bool {
@@ -1129,13 +1126,52 @@ impl PasteRouter {
             if self.candidate == b"\x1b[200~" {
                 self.candidate.clear();
                 self.paste = Some(vec![]);
+                self.paste_since = Some(Instant::now());
                 return None;
             }
             return Some(PasteEvent::Bytes(std::mem::take(&mut self.candidate)));
         }
         Some(PasteEvent::Bytes(vec![byte]))
     }
+    /// When something waits no longer: an Escape for the rest of its
+    /// sequence, or a paste that stopped for its end.
+    fn deadline(&self) -> Option<Instant> {
+        if self.paste.is_some() {
+            return self
+                .paste_since
+                .map(|since| since + crate::ui::input::PASTE_STALL);
+        }
+        self.escape_since
+            .filter(|_| !self.candidate.is_empty())
+            .map(|time| time + std::time::Duration::from_millis(30))
+    }
+    /// What this tab shares of what it read, for the dashboard to go on
+    /// from when the tab stops: 1 + the bytes of a paste's closing marker
+    /// read while a paste is under way, 10 + the bytes of an opening
+    /// marker read, or 0.
+    fn shared_state(&self) -> u8 {
+        if let Some(text) = &self.paste {
+            // At most five bytes of a six-byte marker.
+            return 1 + crate::ui::input::end_marker_matched(text) as u8;
+        }
+        if self.candidate.len() >= 2 && b"\x1b[200~".starts_with(&self.candidate) {
+            return 10 + self.candidate.len() as u8;
+        }
+        0
+    }
     fn flush_escape(&mut self) -> Option<Vec<u8>> {
+        // A paste that stopped for good is dropped, never turned into keys.
+        if self.paste.is_some()
+            && self
+                .deadline()
+                .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            if let Some(mut text) = self.paste.take() {
+                zeroize::Zeroize::zeroize(&mut text);
+            }
+            self.paste_since = None;
+            return None;
+        }
         if !self.candidate.is_empty()
             && self
                 .escape_since
@@ -1419,6 +1455,30 @@ mod tests {
         // Anything else leaves it and goes on as a key.
         assert_eq!(feed(b"1x", 5), [Typing, Other]);
     }
+    #[test]
+    fn a_paste_that_stopped_in_a_tab_is_dropped_and_keys_count_again() {
+        let mut router = PasteRouter::default();
+        for &byte in b"\x1b[200~half" {
+            assert!(router.push(byte).is_none());
+        }
+        assert_eq!(router.shared_state(), 1);
+        router.paste_since = Some(Instant::now() - crate::ui::input::PASTE_STALL);
+        assert!(router.flush_escape().is_none());
+        assert!(router.is_idle());
+        assert!(matches!(router.push(b'q'), Some(PasteEvent::Bytes(bytes)) if bytes == b"q"));
+    }
+
+    #[test]
+    fn a_tab_shares_how_far_into_a_paste_marker_it_is() {
+        let mut router = PasteRouter::default();
+        let mut states = vec![];
+        for &byte in b"\x1b[200~ab\x1b[201~" {
+            router.push(byte);
+            states.push(router.shared_state());
+        }
+        assert_eq!(states, vec![0, 12, 13, 14, 15, 1, 1, 1, 2, 3, 4, 5, 6, 0]);
+    }
+
     #[test]
     fn split_paste_and_terminal_replies_preserve_bytes() {
         let mut router = PasteRouter::default();

@@ -1250,7 +1250,9 @@ fn a_paste_split_as_a_tab_opens_never_reaches_the_shell_as_keys() {
     let mut workspace = Workspace::start(dir.path());
     workspace.wait_text("SESSIONS");
     workspace.send(b"n\x1b[200~first ");
-    workspace.wait_text("READY");
+    // The tab is drawn; its server may still be starting. Waiting for that
+    // could outlast the two seconds after which a paste counts as stopped.
+    workspace.wait_text("Tab 0 · 1 open");
     workspace.send(b"half\r\x1b[201~marker\r");
     let typed = || fs::read_to_string(dir.path().join("typed")).unwrap_or_default();
     wait_until(|| typed().contains("marker"));

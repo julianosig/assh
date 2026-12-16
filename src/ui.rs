@@ -1151,6 +1151,9 @@ pub async fn run(
                 app.message = notice;
             }
             app.drop_stale_tab_number();
+            // What was read since is the dashboard's if a sequence waits,
+            // before the number's deadline ends that sequence.
+            own_paste(&app, &mut decoder);
             app.expire_tab_number(Instant::now());
             own_paste(&app, &mut decoder);
             app.drop_unused_watchers();
@@ -1342,8 +1345,10 @@ pub async fn run(
                         app.sessions[i].confirm_end(&app.config);
                     }
                     sync_ending(&app, &mut ending_saved);
-                    if let Some(matched) = paste_state.load(Ordering::Relaxed).checked_sub(1) {
-                        decoder.drop_paste_under_way(usize::from(matched));
+                    match paste_state.load(Ordering::Relaxed) {
+                        0 => {}
+                        state @ 1..10 => decoder.drop_paste_under_way(usize::from(state - 1)),
+                        state => decoder.drop_opener_under_way(usize::from(state - 10), Instant::now()),
                     }
                     terminal = ratatui::init();
                     events = Some(crate::terminal::async_io::TerminalFd::duplicate(0)?);
@@ -1454,6 +1459,7 @@ pub async fn run(
                             }
                             decoder.feed(&bytes[..read], Instant::now());
                             bytes[..read].zeroize();
+                            own_paste(&app, &mut decoder);
                             decoder.next()
                         },
                         _ = async { if let Some(at) = escape { tokio::time::sleep_until(at.into()).await } else { std::future::pending::<()>().await } } => {
