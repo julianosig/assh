@@ -68,6 +68,20 @@ pub fn input_waiting(fd: std::os::fd::RawFd) -> bool {
     ready > 0 && poll.revents & libc::POLLIN != 0
 }
 
+/// How many bytes are waiting to be read from `fd`, without reading them;
+/// none when that cannot be told.
+pub fn bytes_waiting(fd: std::os::fd::RawFd) -> usize {
+    let mut count: libc::c_int = 0;
+    // SAFETY: FIONREAD writes one int to the address given, which points
+    // to `count` for the whole call.
+    let result = unsafe { libc::ioctl(fd, libc::FIONREAD, &mut count) };
+    if result < 0 {
+        0
+    } else {
+        usize::try_from(count).unwrap_or(0)
+    }
+}
+
 /// Puts the terminal on standard input when standard input is something
 /// else, such as the pipe a password came from, and says whether it did.
 /// The terminal is the one standard output or standard error writes to,
@@ -288,6 +302,7 @@ mod tests {
         assert!(!input_waiting(fd));
         writer.write_all(b"x").unwrap();
         assert!(input_waiting(fd));
+        assert_eq!(bytes_waiting(fd), 1);
         // Seen, not taken: it is still there.
         assert!(input_waiting(fd));
     }

@@ -1235,6 +1235,29 @@ fn with_the_password_from_a_pipe_an_unfinished_paste_does_not_hold_up_the_dashbo
 }
 
 #[test]
+fn a_paste_split_as_a_tab_opens_never_reaches_the_shell_as_keys() {
+    // `n` opens a tab, and a paste starts in the same write; its rest
+    // comes a moment later. The tab waits for it, so the rest is part of
+    // the paste instead of keys typed into the shell.
+    let dir = fixture(
+        "#!/bin/sh\nprintf 'READY\\r\\n'\nexec cat >> \"$ASSH_TEST_DIR/typed\"\n",
+        false,
+    );
+    let mut workspace = Workspace::start(dir.path());
+    workspace.wait_text("SESSIONS");
+    workspace.send(b"n\x1b[200~first ");
+    // The terminal sends the rest of the paste a moment later.
+    thread::sleep(Duration::from_millis(150));
+    workspace.send(b"half\r\x1b[201~");
+    workspace.wait_text("READY");
+    workspace.send(b"marker\r");
+    let typed = || fs::read_to_string(dir.path().join("typed")).unwrap_or_default();
+    wait_until(|| typed().contains("marker"));
+    assert!(!typed().contains("half"), "{}", typed());
+    workspace.quit();
+}
+
+#[test]
 fn keys_behind_terminal_replies_at_the_lock_are_dropped_on_unlock() {
     // The password, then thirty cursor positions and `q`, in one write:
     // what comes after the password belongs to nobody, so the `q` must

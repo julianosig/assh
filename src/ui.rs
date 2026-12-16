@@ -913,6 +913,86 @@ const CARRIED_FOR: Duration = Duration::from_secs(2);
 /// behind any run of replies in one read.
 const PARSED_POLLS: usize = 1024 / 4 + 1;
 
+/// Bytes crossterm read from the terminal that the events it returned do
+/// not account for: the start of a paste whose rest has yet to come, or
+/// replies the terminal sent by itself, which crossterm keeps to itself.
+#[derive(Default)]
+struct Unparsed {
+    bytes: usize,
+    since: Option<Instant>,
+}
+
+impl Unparsed {
+    /// `poll_now`, counting what crossterm read meanwhile.
+    fn poll(&mut self) -> Result<bool> {
+        let before = crate::platform::bytes_waiting(0);
+        let ready = poll_now()?;
+        let read = before.saturating_sub(crate::platform::bytes_waiting(0));
+        if read > 0 {
+            self.bytes += read;
+            self.since = Some(Instant::now());
+        }
+        Ok(ready)
+    }
+    /// The next event, taking away the bytes it came from.
+    fn read(&mut self) -> Result<Event> {
+        let event = event::read()?;
+        self.bytes = self.bytes.saturating_sub(encoded_len(&event));
+        if self.bytes == 0 {
+            self.since = None;
+        }
+        Ok(event)
+    }
+    /// Whether bytes are left over from a moment ago: their rest may still
+    /// come. Later than that they are taken for replies and forgotten.
+    fn unfinished(&mut self) -> bool {
+        match self.since {
+            Some(since) if since.elapsed() < UNFINISHED_INPUT => self.bytes > 0,
+            _ => {
+                self.bytes = 0;
+                self.since = None;
+                false
+            }
+        }
+    }
+}
+
+/// The fewest bytes a terminal sends for `event`. Never more than it sent:
+/// counting too few only makes a tab wait a moment, too many could hide
+/// the start of a paste.
+fn encoded_len(event: &Event) -> usize {
+    match event {
+        Event::Key(key) => {
+            let alt = usize::from(key.modifiers.contains(KeyModifiers::ALT));
+            alt + match key.code {
+                KeyCode::Char(c) => c.len_utf8(),
+                KeyCode::Enter
+                | KeyCode::Tab
+                | KeyCode::Backspace
+                | KeyCode::Esc
+                | KeyCode::Null => 1,
+                KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::Home
+                | KeyCode::End
+                | KeyCode::BackTab
+                | KeyCode::F(1..=4) => 3,
+                _ => 4,
+            }
+        }
+        // The text between the two six-byte markers.
+        Event::Paste(text) => text.len() + 12,
+        Event::Mouse(_) => 6,
+        Event::FocusGained | Event::FocusLost => 3,
+        Event::Resize(..) => 0,
+    }
+}
+
+/// How long a tab waits for the rest of what may be a paste.
+const UNFINISHED_INPUT: Duration = Duration::from_millis(500);
+
 /// Whether crossterm has an event, without waiting. crossterm reads the
 /// terminal until it parses one, and on a descriptor that waits, the first
 /// half of a paste would hold the dashboard, its lock included, until the
@@ -958,11 +1038,11 @@ fn sync_ending(app: &App, saved: &mut Vec<(String, String)>) {
 
 /// Drops every event crossterm has, also those behind replies the
 /// terminal sent by itself, each of which a poll sets aside on its own.
-fn discard_pending_input() -> Result<()> {
+fn discard_pending_input(unparsed: &mut Unparsed) -> Result<()> {
     let mut empty = 0;
     while empty < PARSED_POLLS {
-        if poll_now()? {
-            event::read()?;
+        if unparsed.poll()? {
+            unparsed.read()?;
             empty = 0;
         } else {
             empty += 1;
@@ -1087,6 +1167,8 @@ pub async fn run(
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut saver = LanguageSaver::new(app.store.dir());
     let mut chrome_saver = chrome_saver(app.store.dir());
+    // What crossterm read from the terminal that no event accounts for.
+    let mut unparsed = Unparsed::default();
     // The marks as restored: unchanged, they are not written again.
     let mut ending_saved: Vec<(String, String)> = app
         .sessions
@@ -1108,7 +1190,7 @@ pub async fn run(
                 app.message = (app.text.ui.layout_not_saved)(&error.to_string());
             }
             if app.enforce_idle() {
-                discard_pending_input()?;
+                discard_pending_input(&mut unparsed)?;
             }
             if let Some(lock) = &mut app.lock
                 && let Some(local) = lock.poll(app.text)
@@ -1117,7 +1199,7 @@ pub async fn run(
                 app.idle.touch();
                 // Keys pressed while the password was being checked belong to
                 // nobody: they must not act on the dashboard that reappears.
-                discard_pending_input()?;
+                discard_pending_input(&mut unparsed)?;
                 // Every time the password is entered, the backup is brought
                 // up to date.
                 app.back_up(local);
@@ -1146,17 +1228,22 @@ pub async fn run(
                 && (crate::platform::input_waiting(0) || {
                     let mut parsed = false;
                     for _ in 0..PARSED_POLLS {
-                        if poll_now()? {
+                        if unparsed.poll()? {
                             parsed = true;
                             break;
                         }
                     }
                     parsed
                 });
+            // Bytes crossterm read without an event from them may be the first
+            // part of a paste: its rest would reach the tab as typed keys, so
+            // the tab waits a moment for it.
+            let unfinished = unparsed.unfinished();
             let direct_ready = if app.direct_requested
                 && app.lock.is_none()
                 && !app.input_pending()
                 && !queued
+                && !unfinished
             {
                 if let Some(i) = app.active {
                     match app.sessions[i].prepare(&app.config) {
@@ -1352,7 +1439,7 @@ pub async fn run(
                             // the password has been entered.
                             app.engage_lock();
                             app.direct_requested = true;
-                            discard_pending_input()?;
+                            discard_pending_input(&mut unparsed)?;
                         }
                         Ok(crate::terminal::direct::Exit::Quit) => {
                             running.store(false, Ordering::Relaxed)
@@ -1420,11 +1507,11 @@ pub async fn run(
                 continue;
             }
             terminal.draw(|frame| app.draw(frame))?;
-            let event = if poll_now()? {
-                Some(event::read()?)
+            let event = if unparsed.poll()? {
+                Some(unparsed.read()?)
             } else {
                 tokio::select! {
-                    ready = events.as_ref().unwrap().readable() => { ready?; if poll_now()? { Some(event::read()?) } else { None } },
+                    ready = events.as_ref().unwrap().readable() => { ready?; if unparsed.poll()? { Some(unparsed.read()?) } else { None } },
                     _ = crate::terminal::async_io::CHANGED.notified() => None,
                     _ = refresh.tick() => None,
                 }
@@ -1437,7 +1524,7 @@ pub async fn run(
                 // arrives after it is not the owner's: it is dropped, and it
                 // neither postpones the lock nor dismisses a prompt.
                 if app.enforce_idle() {
-                    discard_pending_input()?;
+                    discard_pending_input(&mut unparsed)?;
                 } else if !app.event(event)? {
                     break;
                 }
