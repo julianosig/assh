@@ -634,6 +634,15 @@ impl App {
             None => dashboard::draw(self, frame),
         }
     }
+    /// Whether a key sequence was started and not finished: a prefix, a
+    /// tab number, the Enter still reserved for a number that opened
+    /// nothing, or the mirror port question.
+    fn input_pending(&self) -> bool {
+        self.prefix
+            || self.tab_number.is_some()
+            || self.late_enter.is_some_and(|until| Instant::now() < until)
+            || self.port_prompt.is_some()
+    }
     /// Locks the interface. Whatever was half typed is abandoned: a prefix
     /// key or a port being entered must not be waiting behind the lock.
     fn engage_lock(&mut self) {
@@ -1210,9 +1219,11 @@ pub async fn run(
             session.tick(&app.config).await;
         }
         // A tab left selected after it failed to open opens once a retry
-        // reconnects it, so what is typed goes where the screen says.
+        // reconnects it, so what is typed goes where the screen says; not in
+        // the middle of a key sequence, whose rest is meant for the dashboard.
         if let Some(i) = app.active
             && !app.direct_requested
+            && !app.input_pending()
             && app.sessions[i].process.is_some()
         {
             app.direct_requested = true;
@@ -1354,6 +1365,38 @@ mod tests {
         assert_eq!(*written.lock().unwrap(), [Lang::PtBr, Lang::En]);
     }
 
+    #[test]
+    fn a_half_typed_key_sequence_holds_back_a_tab_that_recovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = locked_app(dir.path());
+        app.lock = None;
+        app.prefix = false;
+        app.port_prompt = None;
+        assert!(!app.input_pending());
+        app.prefix = true;
+        assert!(app.input_pending());
+        app.prefix = false;
+        app.tab_number = Some(TabNumber {
+            digits: "1".into(),
+            tabs: vec![],
+            stale: false,
+            due: Instant::now(),
+        });
+        assert!(app.input_pending());
+        app.tab_number = None;
+        app.late_enter = Some(Instant::now() + LATE_ENTER);
+        assert!(app.input_pending());
+        app.late_enter = Some(Instant::now() - Duration::from_millis(1));
+        assert!(!app.input_pending());
+        app.port_prompt = Some(PortPrompt {
+            host: "dev".into(),
+            input: String::new(),
+            error: String::new(),
+        });
+        assert!(app.input_pending());
+        app.port_prompt = None;
+        assert!(!app.input_pending());
+    }
     fn locked_app(dir: &Path) -> App {
         let mut session = Session::new(SavedSession {
             host: "dev".into(),
