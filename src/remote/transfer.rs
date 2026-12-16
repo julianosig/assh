@@ -157,7 +157,8 @@ pub async fn download(config: &Config, host: &str, path: &str) -> Result<PathBuf
 #[cfg(target_os = "macos")]
 enum ClipboardContent {
     Files(Vec<String>),
-    Image(clipboard_rs::common::RustImageData),
+    /// The image as PNG bytes.
+    Image(Vec<u8>),
     Text(String),
 }
 #[cfg(target_os = "macos")]
@@ -169,8 +170,8 @@ fn clipboard_content(
     {
         return Ok(ClipboardContent::Files(files));
     }
-    if let Ok(image) = clipboard.image() {
-        return Ok(ClipboardContent::Image(image));
+    if let Ok(png) = clipboard.png() {
+        return Ok(ClipboardContent::Image(png));
     }
     Ok(ClipboardContent::Text(clipboard.text()?))
 }
@@ -192,7 +193,6 @@ async fn clipboard_paste_from(
 }
 #[cfg(target_os = "macos")]
 async fn paste_content(config: &Config, host: &str, content: ClipboardContent) -> Result<String> {
-    use clipboard_rs::common::RustImage;
     match content {
         ClipboardContent::Files(files) => {
             let mut paths = Vec::new();
@@ -203,7 +203,7 @@ async fn paste_content(config: &Config, host: &str, content: ClipboardContent) -
             }
             Ok(paths.join(" "))
         }
-        ClipboardContent::Image(image) => {
+        ClipboardContent::Image(png) => {
             let (dir, temp) = tokio::task::spawn_blocking(move || -> Result<_> {
                 let dir = std::env::temp_dir().join(format!(
                     "assh-clipboard-{}-{}",
@@ -214,9 +214,16 @@ async fn paste_content(config: &Config, host: &str, content: ClipboardContent) -
                 use std::os::unix::fs::PermissionsExt;
                 fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
                 let temp = dir.join("clipboard.png");
-                image
-                    .save_to_path(temp.to_str().context(i18n::t().os.path_invalid)?)
-                    .map_err(|e| anyhow::anyhow!((i18n::t().os.image_error)(&e.to_string())))?;
+                let written = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&temp)
+                    .and_then(|mut file| std::io::Write::write_all(&mut file, &png));
+                if let Err(error) = written {
+                    let _ = fs::remove_dir_all(&dir);
+                    return Err(error.into());
+                }
                 Ok((dir, temp))
             })
             .await??;

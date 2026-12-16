@@ -121,7 +121,7 @@ In the direct terminal, press **`Ctrl+B`**, release, and press one of the keys b
 | `h` | Hide or show the tab frame at the top; the choice is kept for the next start |
 | `f` | Hide or show the footer (status, keys and gauges); the choice is kept for the next start. With it hidden, prompts such as renaming use the shell's last line for a moment |
 | `m` | Toggle local selection to copy text; `Esc` returns to live output |
-| `p` | Paste the native Mac clipboard: files, image or text |
+| `p` | Paste the native Mac clipboard: files, image or text. A PNG, such as a screenshot, is sent as the app copied it, metadata included; another image is converted to PNG |
 | `g` | Download a remote path and copy it to the Mac clipboard |
 | `r` | Reconnect the current session |
 | `q` | Quit the client, keeping the remote process |

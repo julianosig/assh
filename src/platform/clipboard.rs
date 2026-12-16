@@ -67,6 +67,26 @@ impl Clipboard {
             Ok(files)
         })
     }
+    /// The image on the clipboard as PNG. A PNG goes on byte for byte, as
+    /// the app that copied it compressed it, once it is known to decode:
+    /// encoding it again costs time and, with the fast encoder, often
+    /// doubles its size, and so the upload. Metadata it carries, such as
+    /// its colour profile, goes along. Any other image is converted.
+    pub fn png(&self) -> Result<Vec<u8>> {
+        const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+        if let Some(bytes) =
+            autoreleasepool(|_| self.board.dataForType(png_type()).map(|data| data.to_vec()))
+            && bytes.starts_with(SIGNATURE)
+        {
+            RustImageData::from_bytes(&bytes).map_err(|e| anyhow::anyhow!("PNG: {e}"))?;
+            return Ok(bytes);
+        }
+        let png = self
+            .image()?
+            .to_png()
+            .map_err(|e| anyhow::anyhow!((i18n::t().os.image_error)(&e.to_string())))?;
+        Ok(png.get_bytes().to_vec())
+    }
     pub fn image(&self) -> Result<RustImageData> {
         autoreleasepool(|_| {
             if let Some(data) = self.board.dataForType(png_type()) {
@@ -124,6 +144,23 @@ impl Clipboard {
         }
         self.write_item(item)
     }
+    /// Puts the image `png` on the clipboard as TIFF only, as some apps
+    /// copy images.
+    #[cfg(test)]
+    pub fn set_tiff_of(&self, png: &[u8]) -> Result<()> {
+        use objc2::AllocAnyThread;
+        let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(png))
+            .context(i18n::t().os.clipboard_no_image)?;
+        let tiff = image
+            .TIFFRepresentation()
+            .context(i18n::t().os.clipboard_no_image_data)?;
+        let item = NSPasteboardItem::new();
+        // SAFETY: as for `png_type`.
+        if !item.setData_forType(&tiff, unsafe { objc2_app_kit::NSPasteboardTypeTIFF }) {
+            bail!(i18n::t().os.clipboard_rejected_png);
+        }
+        self.write_item(item)
+    }
 }
 impl Drop for Clipboard {
     fn drop(&mut self) {
@@ -159,5 +196,26 @@ mod tests {
         board.set_download(&file).unwrap();
         assert_eq!(board.files().unwrap(), [file.to_string_lossy()]);
         assert!(board.image().is_err());
+    }
+    #[test]
+    fn a_png_is_pasted_byte_for_byte_and_other_images_become_one() {
+        let fixture = include_bytes!("../../tests/fixtures/pixel.png");
+        let board = Clipboard::private();
+        board.set_image(fixture).unwrap();
+        assert_eq!(board.png().unwrap(), fixture);
+        let pixels = |png: &[u8]| {
+            RustImageData::from_bytes(png)
+                .unwrap()
+                .to_rgba8()
+                .unwrap()
+                .into_raw()
+        };
+        board.set_tiff_of(fixture).unwrap();
+        let converted = board.png().unwrap();
+        assert!(converted.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(pixels(&converted), pixels(fixture));
+        // Something that only claims to be a PNG is refused.
+        board.set_image(&fixture[..fixture.len() / 2]).unwrap();
+        assert!(board.png().is_err());
     }
 }
