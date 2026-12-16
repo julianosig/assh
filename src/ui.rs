@@ -872,6 +872,10 @@ impl Drop for TerminalGuard {
 
 /// Throws away terminal input that has arrived but was not read yet, at
 /// the moment the interface changes hands between a person and the lock.
+/// How many times crossterm is asked for keys it already parsed before a
+/// tab opens: each poll may skip one reply the terminal sent by itself.
+const PARSED_POLLS: usize = 8;
+
 /// Whether a tab still needs its mark: it waits for its server to confirm
 /// that its shell ended, or the server did and the tab waits to be removed
 /// from the saved list. Unmarked before that removal is saved, a restart
@@ -1075,13 +1079,20 @@ pub async fn run(
         // Bytes still in the terminal are left to the read below, which
         // was there before: asking crossterm here could wait for the end of
         // a paste. With none, crossterm only reports what it already
-        // parsed, asked twice: a poll that skipped a reply the terminal
+        // parsed, asked a few times: a poll that skips a reply the terminal
         // sent by itself, such as a cursor position, may say no while a key
-        // behind it is parsed, and the second poll returns that key.
+        // behind it is parsed, and a later poll returns that key.
         let queued = app.direct_requested
-            && (crate::platform::input_waiting(0)
-                || event::poll(Duration::ZERO)?
-                || event::poll(Duration::ZERO)?);
+            && (crate::platform::input_waiting(0) || {
+                let mut parsed = false;
+                for _ in 0..PARSED_POLLS {
+                    if event::poll(Duration::ZERO)? {
+                        parsed = true;
+                        break;
+                    }
+                }
+                parsed
+            });
         let direct_ready = if app.direct_requested
             && app.lock.is_none()
             && !app.input_pending()
