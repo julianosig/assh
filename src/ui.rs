@@ -81,9 +81,7 @@ struct TabNumber {
     /// When it opens by itself, unless another digit comes first.
     due: Instant,
 }
-/// How long after a number that opened nothing an Enter is still taken as
-/// meant for it, instead of opening a new tab.
-const LATE_ENTER: Duration = Duration::from_secs(1);
+use crate::terminal::direct::LATE_ENTER;
 /// Tab numbers have at most two digits.
 const TAB_NUMBER_DIGITS: usize = 2;
 /// Digits kept while typing: more than a number has, so that a number typed
@@ -342,6 +340,13 @@ impl App {
             due: Instant::now() + crate::terminal::direct::TAB_NUMBER_IDLE,
         });
         self.message = (self.text.ui.tab_number)(&digit.to_string());
+        // With no tab of two digits the number is complete. The Enter that
+        // may follow it is still taken as its own, whether it opened a tab
+        // or not.
+        if self.sessions.len() <= crate::terminal::direct::SINGLE_DIGIT_TABS {
+            self.open_tab_number();
+            self.late_enter = Some(Instant::now() + LATE_ENTER);
+        }
     }
     /// Handles a key while a tab number is being typed. Returns whether the
     /// key was used; any other key cancels the number and acts as usual.
@@ -635,13 +640,10 @@ impl App {
         }
     }
     /// Whether a key sequence was started and not finished: a prefix, a
-    /// tab number, the Enter still reserved for a number that opened
-    /// nothing, or the mirror port question.
+    /// tab number or the mirror port question. A reserved late Enter is not
+    /// one: it goes along to the tab that opens.
     fn input_pending(&self) -> bool {
-        self.prefix
-            || self.tab_number.is_some()
-            || self.late_enter.is_some_and(|until| Instant::now() < until)
-            || self.port_prompt.is_some()
+        self.prefix || self.tab_number.is_some() || self.port_prompt.is_some()
     }
     /// Locks the interface. Whatever was half typed is abandoned: a prefix
     /// key or a port being entered must not be waiting behind the lock.
@@ -993,7 +995,14 @@ pub async fn run(
         app.expire_tab_number(Instant::now());
         app.drop_unused_watchers();
         // A locked interface attaches to nothing; the request waits.
-        let direct_ready = if app.direct_requested && app.lock.is_none() {
+        // Right after a tab number, keys already queued for the dashboard
+        // are read first: the Enter typed after the number is one of them,
+        // and it must be taken as the number's, not reach the shell later.
+        let queued_after_number = app.late_enter.is_some() && event::poll(Duration::ZERO)?;
+        let direct_ready = if app.direct_requested
+            && app.lock.is_none()
+            && !queued_after_number
+        {
             if let Some(i) = app.active {
                 match app.sessions[i].prepare(&app.config) {
                     Ok(ready) => {
@@ -1090,6 +1099,10 @@ pub async fn run(
                             titles,
                             gauges,
                             chrome: chosen.clone(),
+                            late_enter: app
+                                .late_enter
+                                .take()
+                                .filter(|until| Instant::now() < *until),
                         },
                         text,
                         idle,
@@ -1199,6 +1212,9 @@ pub async fn run(
                     {
                         app.active = Some(index);
                         app.direct_requested = true;
+                        // The Enter some still type after a number belongs
+                        // to it, not to the shell of the tab it opened.
+                        app.late_enter = Some(Instant::now() + LATE_ENTER);
                     }
                     Ok(_) => app.active = None,
                     Err(error) => {
@@ -1384,10 +1400,6 @@ mod tests {
         });
         assert!(app.input_pending());
         app.tab_number = None;
-        app.late_enter = Some(Instant::now() + LATE_ENTER);
-        assert!(app.input_pending());
-        app.late_enter = Some(Instant::now() - Duration::from_millis(1));
-        assert!(!app.input_pending());
         app.port_prompt = Some(PortPrompt {
             host: "dev".into(),
             input: String::new(),
@@ -1461,6 +1473,40 @@ mod tests {
             app.event(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)))
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn with_no_tab_of_two_digits_a_digit_opens_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 3);
+        type_keys(&mut app, &[KeyCode::Char('2')]);
+        assert_eq!(app.active, Some(2));
+        assert!(app.direct_requested);
+        assert!(app.tab_number.is_none());
+        // The Enter some type after the number is its own: it neither
+        // reaches the tab nor opens a new one.
+        type_keys(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.sessions.len(), 3);
+        assert_eq!(app.active, Some(2));
+        // A tab that does not exist says so, and takes its Enter too.
+        app.active = None;
+        app.direct_requested = false;
+        type_keys(&mut app, &[KeyCode::Char('7')]);
+        assert_eq!(app.message, (app.text.ui.no_such_tab)("7"));
+        assert_eq!(app.active, None);
+        type_keys(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.sessions.len(), 3);
+        assert_eq!(app.active, None);
+        // Ten tabs still have one digit each; eleven do not.
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 10);
+        type_keys(&mut app, &[KeyCode::Char('9')]);
+        assert_eq!(app.active, Some(9));
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 11);
+        type_keys(&mut app, &[KeyCode::Char('1')]);
+        assert_eq!(app.active, None);
+        assert!(app.tab_number.is_some());
     }
 
     #[test]
@@ -1576,8 +1622,9 @@ mod tests {
 
     #[test]
     fn a_tab_number_is_abandoned_when_the_tabs_change_or_the_lock_engages() {
+        // With eleven tabs a digit may be the first of two, so it waits.
         let dir = tempfile::tempdir().unwrap();
-        let mut app = dashboard_with_tabs(dir.path(), 3);
+        let mut app = dashboard_with_tabs(dir.path(), 11);
         type_keys(&mut app, &[KeyCode::Char('2')]);
         // Tab 0 ends meanwhile: tab 2 would now be what was tab 3.
         app.sessions.remove(0);
@@ -1587,12 +1634,12 @@ mod tests {
         // new one is created either.
         type_keys(&mut app, &[KeyCode::Enter]);
         assert_eq!(app.active, None);
-        assert_eq!(app.sessions.len(), 2);
+        assert_eq!(app.sessions.len(), 10);
         assert!(app.tab_number.is_none());
         // Typed against the old tabs, checked again on Enter.
         drop(app);
         let dir = tempfile::tempdir().unwrap();
-        let mut app = dashboard_with_tabs(dir.path(), 3);
+        let mut app = dashboard_with_tabs(dir.path(), 11);
         type_keys(&mut app, &[KeyCode::Char('1')]);
         app.sessions.swap(0, 1);
         type_keys(&mut app, &[KeyCode::Enter]);

@@ -71,6 +71,9 @@ pub struct Tabs {
     /// Which parts of the frame are shown. A toggle writes the new choice
     /// here at once, so the caller keeps it whatever ends the attachment.
     pub chrome: std::sync::Arc<std::sync::Mutex<crate::terminal::footer::Chrome>>,
+    /// Until when an Enter that comes first is taken as meant for the tab
+    /// number that opened this tab, and dropped.
+    pub late_enter: Option<Instant>,
 }
 
 /// A sample older than this is drawn as no longer current.
@@ -133,6 +136,7 @@ async fn run_inner(
         titles,
         gauges,
         chrome: chosen,
+        late_enter: reserved_enter,
     } = tabs;
     // The frame this attachment is laid out with.
     let chrome = *chosen.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -195,7 +199,7 @@ async fn run_inner(
     let mut number_due: Option<Instant> = None;
     // Until when an Enter is taken as meant for a number that opened
     // nothing by itself, instead of reaching the shell.
-    let mut late_enter: Option<Instant> = None;
+    let mut late_enter: Option<Instant> = reserved_enter;
     // Since when the number has been waiting for a sequence to settle; one
     // whose end never comes stops being waited for.
     let mut number_postponed: Option<Instant> = None;
@@ -427,7 +431,7 @@ async fn run_inner(
                         }
                         NumberKey::Missing(typed) => {
                             status = Notice::error((t.no_such_tab)(&typed));
-                            late_enter = Some(Instant::now() + std::time::Duration::from_secs(1));
+                            late_enter = Some(Instant::now() + LATE_ENTER);
                         }
                         _ => {}
                     }
@@ -585,6 +589,18 @@ async fn run_inner(
                     b'q' => return Ok(Exit::Quit),
                     b']' | b'/' => return Ok(Exit::Next),
                     b'[' => return Ok(Exit::Previous),
+                    // With no tab of two digits the number is complete at
+                    // once. Only when the digit ends what was read: an Enter
+                    // or a paste that came with it is handled as before.
+                    digit @ b'0'..=b'9' if titles_len <= SINGLE_DIGIT_TABS && queue.is_empty() => {
+                        let index = usize::from(digit - b'0');
+                        if index >= titles_len {
+                            status = Notice::error((t.no_such_tab)(&char::from(digit).to_string()));
+                            late_enter = Some(Instant::now() + LATE_ENTER);
+                        } else if index != tab_index {
+                            return Ok(Exit::Select(index));
+                        }
+                    }
                     digit @ b'0'..=b'9' => {
                         tab_number = Some(char::from(digit).to_string());
                         number_due = Some(Instant::now() + TAB_NUMBER_IDLE);
@@ -834,6 +850,12 @@ enum NumberKey {
 /// itself: longer than the pause between two keys typed one after the
 /// other, short enough not to feel like waiting. Enter opens it at once.
 pub const TAB_NUMBER_IDLE: std::time::Duration = std::time::Duration::from_millis(600);
+/// Up to this many tabs every tab number has one digit, so a digit after
+/// the prefix opens its tab at once.
+pub const SINGLE_DIGIT_TABS: usize = 10;
+/// How long after a number that opened nothing, or a tab it opened, an
+/// Enter is still taken as meant for that number.
+pub const LATE_ENTER: std::time::Duration = std::time::Duration::from_secs(1);
 /// Tab numbers have at most two digits.
 const TAB_NUMBER_DIGITS: usize = 2;
 /// Digits kept while typing: more than a number has, so that a number typed

@@ -48,8 +48,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - **Breaking:** tabs are numbered from 0, and numbers go up to 99 instead
-  of 9, in the dashboard and after `Ctrl+B`. A number opens its tab once
-  no other digit follows for 0.6 s, or at once on Enter.
+  of 9, in the dashboard and after `Ctrl+B`. With at most 10 tabs a digit
+  opens its tab at once; with more, a number opens once no other digit
+  follows for 0.6 s, or at once on Enter. An Enter typed right after a
+  number is taken as its own and never reaches a shell.
 - A mirror whose local port is taken keeps trying the ports above it, up to
   100 ports counting the original, instead of stopping after port + 1.
 - **Breaking:** saved tabs and mirrors moved from `sessions.json` and

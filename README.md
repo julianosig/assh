@@ -117,7 +117,7 @@ In the direct terminal, press **`Ctrl+B`**, release, and press one of the keys b
 | `[` | Previous tab |
 | `]` or `/` | Next tab |
 | `,` | Rename the current tab; Enter saves, Esc cancels |
-| `0`–`99` | Open the tab with that number: it opens once no other digit follows for 0.6 s, or at once on Enter; Backspace corrects, Esc cancels. An Enter pressed after the switch goes to the new tab's shell; after a number with no tab, an Enter is dropped if it is the very next key, within a second |
+| `0`–`99` | Open the tab with that number. With at most 10 tabs every number has one digit, and it opens at once. With more, it opens once no other digit follows for 0.6 s, or at once on Enter; Backspace corrects, Esc cancels. An Enter that is the very next key within a second is taken as the number's and dropped, whether a tab opened or none had that number |
 | `h` | Hide or show the tab frame at the top; the choice is kept for the next start |
 | `f` | Hide or show the footer (status, keys and gauges); the choice is kept for the next start. With it hidden, prompts such as renaming use the shell's last line for a moment |
 | `m` | Toggle local selection to copy text; `Esc` returns to live output |
@@ -136,7 +136,7 @@ In the dashboard:
 | --- | --- |
 | `↑` / `↓`, `j` / `k` | Select a server |
 | `Enter`, `n` | New session on the selected server |
-| `Tab`; `0`–`99` | Open an existing session; a number opens after 0.6 s without another digit, or on Enter |
+| `Tab`; `0`–`99` | Open an existing session; with at most 10 tabs a digit opens at once, otherwise a number opens after 0.6 s without another digit, or on Enter |
 | `t` | Mirror a port of the selected host |
 | `←` / `→` | Select the previous / next tunnel |
 | `Space` | Enable or pause the mirror; the state is saved automatically |

@@ -485,11 +485,14 @@ fn a_tab_number_and_its_enter_in_one_read_switch_tabs_and_reach_no_shell() {
     // not end the number.
     workspace.send(b"\x021\x1b[<35;10;5M\r");
     workspace.wait_text("Tab 1 · 2 open");
-    // With no Enter, the number opens by itself once no digit follows.
+    // With no tab of two digits, a digit typed on its own opens at once,
+    // and the Enter typed after it out of habit does not reach the shell.
     workspace.send(b"\x020");
     workspace.wait_text("Tab 0 · 2 open");
+    workspace.send(b"\r");
     workspace.send(b"\x021");
     workspace.wait_text("Tab 1 · 2 open");
+    workspace.send(b"\r");
     // A number with no tab: the Enter typed for it does not reach the shell.
     workspace.send(b"\x029");
     workspace.wait_text("There is no tab 9");
