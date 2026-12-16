@@ -68,6 +68,46 @@ pub fn input_waiting(fd: std::os::fd::RawFd) -> bool {
     ready > 0 && poll.revents & libc::POLLIN != 0
 }
 
+/// Makes reads from `fd` return at once instead of waiting, while it
+/// lives; the previous mode comes back when it is dropped.
+pub struct NonBlocking {
+    fd: std::os::fd::RawFd,
+    /// The flags to put back, or none when reads already did not wait.
+    previous: Option<libc::c_int>,
+}
+
+impl NonBlocking {
+    pub fn set(fd: std::os::fd::RawFd) -> std::io::Result<Self> {
+        // SAFETY: F_GETFL takes no argument and fails with EBADF if `fd` is
+        // not open.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if flags & libc::O_NONBLOCK != 0 {
+            return Ok(Self { fd, previous: None });
+        }
+        // SAFETY: F_SETFL takes the new status flags as an integer.
+        if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Self {
+            fd,
+            previous: Some(flags),
+        })
+    }
+}
+
+impl Drop for NonBlocking {
+    fn drop(&mut self) {
+        if let Some(flags) = self.previous {
+            // SAFETY: F_SETFL takes the status flags as an integer; these
+            // are the ones `fd` had before.
+            unsafe { libc::fcntl(self.fd, libc::F_SETFL, flags) };
+        }
+    }
+}
+
 /// Sends SIGKILL to every process in the group led by `pid`.
 ///
 /// Best effort: a group that has already exited is not an error.
@@ -176,6 +216,28 @@ pub fn make_fifo(path: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reads_do_not_wait_only_while_asked_to() {
+        use std::io::Read;
+        let (mut reader, _writer) = std::io::pipe().unwrap();
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&reader);
+        let flags = || {
+            // SAFETY: F_GETFL takes no argument and `fd` is open.
+            unsafe { libc::fcntl(fd, libc::F_GETFL) }
+        };
+        let before = flags();
+        {
+            let _guard = NonBlocking::set(fd).unwrap();
+            let error = reader.read(&mut [0; 4]).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+            // Asked again while it holds: nothing to put back twice.
+            let inner = NonBlocking::set(fd).unwrap();
+            drop(inner);
+            assert_ne!(flags() & libc::O_NONBLOCK, 0);
+        }
+        assert_eq!(flags(), before);
+    }
+
     #[test]
     fn waiting_input_is_seen_without_reading_or_waiting() {
         use std::io::Write;

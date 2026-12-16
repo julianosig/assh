@@ -78,6 +78,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A paste the terminal leaves unfinished no longer stops the dashboard,
+  so it keeps watching the tabs and still locks on time.
 - A tab whose shell exited cleanly while its server could not be asked
   whether the shell ended keeps waiting for that answer across a restart,
   so a shell removed meanwhile with `agent kill` is not started anew.

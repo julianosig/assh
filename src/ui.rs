@@ -909,6 +909,16 @@ const CARRIED_FOR: Duration = Duration::from_secs(2);
 /// tab opens: each poll may skip one reply the terminal sent by itself.
 const PARSED_POLLS: usize = 8;
 
+/// Whether crossterm has an event, without waiting. crossterm reads the
+/// terminal until it parses one, and on a descriptor that waits, the first
+/// half of a paste would hold the dashboard, its lock included, until the
+/// rest came: reads do not wait meanwhile. Only for the poll, as the
+/// terminal's open file is shared with the shell that started assh.
+fn poll_now() -> Result<bool> {
+    let _reads_return = crate::platform::NonBlocking::set(0).ok();
+    Ok(event::poll(Duration::ZERO)?)
+}
+
 /// Whether a tab still needs its mark: it waits for its server to confirm
 /// that its shell ended, or the server did and the tab waits to be removed
 /// from the saved list. Unmarked before that removal is saved, a restart
@@ -942,7 +952,7 @@ fn sync_ending(app: &App, saved: &mut Vec<(String, String)>) {
 }
 
 fn discard_pending_input() -> Result<()> {
-    while event::poll(Duration::ZERO)? {
+    while poll_now()? {
         event::read()?;
     }
     Ok(())
@@ -1119,7 +1129,7 @@ pub async fn run(
             && (crate::platform::input_waiting(0) || {
                 let mut parsed = false;
                 for _ in 0..PARSED_POLLS {
-                    if event::poll(Duration::ZERO)? {
+                    if poll_now()? {
                         parsed = true;
                         break;
                     }
@@ -1393,11 +1403,11 @@ pub async fn run(
             continue;
         }
         terminal.draw(|frame| app.draw(frame))?;
-        let event = if event::poll(Duration::ZERO)? {
+        let event = if poll_now()? {
             Some(event::read()?)
         } else {
             tokio::select! {
-                ready = events.as_ref().unwrap().readable() => { ready?; if event::poll(Duration::ZERO)? { Some(event::read()?) } else { None } },
+                ready = events.as_ref().unwrap().readable() => { ready?; if poll_now()? { Some(event::read()?) } else { None } },
                 _ = crate::terminal::async_io::CHANGED.notified() => None,
                 _ = refresh.tick() => None,
             }
