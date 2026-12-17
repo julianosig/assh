@@ -1309,7 +1309,7 @@ fn is_input(event: &PasteEvent, activity: &mut Activity) -> bool {
 }
 
 /// What a paste holds at most: a larger one is dropped to its end.
-pub const PASTE_HOLD: usize = if cfg!(test) { 1024 } else { 64 * 1024 * 1024 };
+const PASTE_HOLD: usize = crate::ui::input::PASTE_LIMIT;
 
 /// The bytes of Ctrl+B and Ctrl+Space, either of which starts a shortcut.
 pub const PREFIX_BYTES: [u8; 2] = [2, 0];
@@ -1386,7 +1386,10 @@ impl PasteRouter {
             // Too large to hold: it is dropped to its end, none of it sent,
             // so nothing of it can run. The last bytes stay, as they may
             // begin that end.
-            if paste.len() > PASTE_HOLD {
+            // Bytes that may begin its end are not counted.
+            if paste.len() > PASTE_HOLD
+                && paste.len() - crate::ui::input::end_marker_matched(paste) > PASTE_HOLD
+            {
                 let window = paste[paste.len() - 5..].to_vec();
                 zeroize::Zeroize::zeroize(paste);
                 *paste = window;
@@ -1690,6 +1693,16 @@ mod tests {
             assert!(sent.ends_with(b"\x02"), "{extra}");
             assert!(router.is_idle() && !router.too_large, "{extra}");
         }
+        // One of exactly the limit is a paste.
+        let mut router = PasteRouter::default();
+        let events: Vec<_> = b"\x1b[200~"
+            .iter()
+            .copied()
+            .chain(std::iter::repeat_n(b'a', PASTE_HOLD))
+            .chain(b"\x1b[201~".iter().copied())
+            .filter_map(|byte| router.push(byte))
+            .collect();
+        assert!(matches!(&events[..], [PasteEvent::Paste(text)] if text.len() == PASTE_HOLD));
         // One that stops leaves the next paste whole.
         let mut router = PasteRouter::default();
         for byte in b"\x1b[200~"

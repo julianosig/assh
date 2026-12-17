@@ -1037,9 +1037,19 @@ fn settle_carried(app: &mut App, decoder: &mut input::Decoder, event: &Event) ->
     let Some(carried) = &mut app.carried_input else {
         return false;
     };
+    let leaves = app.lock.is_some()
+        || matches!(event, Event::Key(key) if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')));
+    // A tab that can take nothing yet, still opening, waits for it all.
+    let waiting = app.active.is_some_and(|i| {
+        let session = &app.sessions[i];
+        session.saved.host == carried.host
+            && session.saved.name == carried.name
+            && session.process.is_none()
+            && session.deferred_input.is_none()
+    });
     // After a shortcut kept for the tab, what was decoded with it is that
     // tab's too: it goes along, in order, as the terminal would send it.
-    if carried.shortcut && app.lock.is_none() {
+    if app.lock.is_none() && (carried.shortcut || (waiting && !leaves)) {
         match event {
             Event::Key(key) => {
                 if let Some(bytes) = encode_key(*key, false) {
@@ -1055,8 +1065,6 @@ fn settle_carried(app: &mut App, decoder: &mut input::Decoder, event: &Event) ->
         }
         return true;
     }
-    let leaves = app.lock.is_some()
-        || matches!(event, Event::Key(key) if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')));
     let target = app.active.filter(|&i| {
         let session = &app.sessions[i];
         session.saved.host == carried.host
@@ -1154,9 +1162,15 @@ fn discard_input(
         for _ in 0..DISCARD_READS {
             match terminal.try_read(bytes)? {
                 Some(read) if read > 0 => {
+                    // What begins in it began at the lock: dropped to its end.
+                    let fresh = !decoder.under_way();
                     decoder.feed(&bytes[..read], Instant::now());
                     bytes[..read].zeroize();
-                    decoder.discard();
+                    if fresh {
+                        decoder.discard_at_lock();
+                    } else {
+                        decoder.discard();
+                    }
                 }
                 _ => break,
             }
@@ -1707,19 +1721,28 @@ pub async fn run(
                                     if carried.shortcut {
                                         carried.keys.extend(decoder.take_unfinished());
                                     }
-                                    carried.take_paste_rest(&bytes[..read])
+                                    // One the dashboard holds back is its own
+                                    // to read to its end.
+                                    if decoder.holds_paste() {
+                                        0
+                                    } else {
+                                        carried.take_paste_rest(&bytes[..read])
+                                    }
                                 }
                                 None => 0,
                             };
                             // A paste too large to send is dropped to its end
                             // here, as a tab would.
                             if app.carried_input.as_ref().is_some_and(|carried| {
-                                carried.keys.len() > crate::terminal::direct::PASTE_HOLD
+                                carried.keys.len() > input::PASTE_LIMIT
                             }) {
                                 drop_carried(&mut app, &mut decoder);
                                 app.message = app.text.term.paste_too_large.into();
                             }
                             decoder.feed(&bytes[taken..read], Instant::now());
+                            if decoder.take_too_large() {
+                                app.message = app.text.term.paste_too_large.into();
+                            }
                             own_paste(&app, &mut decoder);
                             let event = decoder.next();
                             bytes[..read].zeroize();
@@ -1862,9 +1885,16 @@ mod tests {
         let mut app = dashboard_with_tabs(dir.path(), 2);
         app.active = Some(1);
         app.event(Event::Paste("ls\nrm".into())).unwrap();
+        // So does what comes next, a second paste included.
+        let mut decoder = input::Decoder::default();
+        let paste = Event::Paste("two".into());
+        assert!(settle_carried(&mut app, &mut decoder, &paste));
         let carried = app.carried_input.as_ref().unwrap();
         assert_eq!(carried.name, "assh-1");
-        assert_eq!(carried.keys, b"\x1b[200~ls\nrm\x1b[201~");
+        assert_eq!(
+            carried.keys,
+            b"\x1b[200~ls\nrm\x1b[201~\x1b[200~two\x1b[201~"
+        );
     }
 
     #[test]

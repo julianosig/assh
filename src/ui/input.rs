@@ -23,7 +23,7 @@ const OPENER_WAIT: Duration = Duration::from_secs(1);
 pub const PASTE_STALL: Duration = Duration::from_secs(2);
 /// A paste kept for the dashboard is cut off past this size: the rest is
 /// dropped, never turned into keys.
-const PASTE_LIMIT: usize = 64 * 1024 * 1024;
+pub const PASTE_LIMIT: usize = if cfg!(test) { 1024 } else { 64 * 1024 * 1024 };
 /// An unfinished sequence longer than this is not one: it is dropped.
 const SEQUENCE_LIMIT: usize = 4096;
 
@@ -69,6 +69,8 @@ pub struct Decoder {
     /// Whether `pending` outgrew `SEQUENCE_LIMIT`: only its start and its
     /// last byte are kept, to find its end, and it makes no key.
     overflow: bool,
+    /// Whether a paste outgrew `PASTE_LIMIT` since this was last asked.
+    too_large: bool,
     /// Whether every paste is dropped and no event kept, for a decoder
     /// that only follows where input ends (see `follow`).
     drop_all: bool,
@@ -116,6 +118,7 @@ impl Decoder {
                 // Dropped, or past the limit, only the end marker is looked
                 // for: what came before it is wiped.
                 if self.dropping || paste.len() >= PASTE_LIMIT + PASTE_END.len() {
+                    self.too_large |= !self.dropping;
                     self.dropping = true;
                     let excess = paste.len().saturating_sub(PASTE_END.len() - 1);
                     paste[..excess].zeroize();
@@ -362,7 +365,10 @@ impl Decoder {
     /// `pending`, as begun while the lock is shown. A lone Escape is left
     /// alone: it is a key at the lock.
     pub fn mark_at_lock(&mut self) {
-        if (self.paste.is_some() && !self.dropping) || self.long_opener_pending() {
+        // One dropped since before is not the lock's.
+        if (self.paste.is_some() && !self.dropping)
+            || (self.long_opener_pending() && !self.drop_opener)
+        {
             self.at_lock = true;
         }
     }
@@ -541,6 +547,18 @@ impl Decoder {
         self.keep_trailing_opener();
         // Only what began at the lock is dropped however late it ends.
         self.drop_paste_for(self.at_lock);
+    }
+
+    /// As `discard`, for what began at the lock.
+    pub fn discard_at_lock(&mut self) {
+        self.clear_events();
+        self.keep_trailing_opener();
+        self.drop_paste_at_lock();
+    }
+
+    /// Whether a paste outgrew the limit, and was dropped, since last asked.
+    pub fn take_too_large(&mut self) -> bool {
+        std::mem::take(&mut self.too_large)
     }
 
     /// Takes up the start of a paste's opening marker that a tab had read
@@ -1477,5 +1495,45 @@ mod tests {
             decoder.next(),
             Some(key(KeyCode::Char('w'), KeyModifiers::NONE))
         );
+    }
+
+    #[test]
+    fn what_was_dropped_before_the_lock_stays_given_up_and_size_is_told() {
+        let now = Instant::now();
+        // An opener dropped before the lock is not the lock's once marked.
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b[20", now);
+        decoder.drop_paste();
+        decoder.mark_at_lock();
+        decoder.feed(b"0~x", now);
+        decoder.expire(now + PASTE_STALL * 2);
+        decoder.expire(now + PASTE_STALL * 4);
+        decoder.feed(b"w", now + PASTE_STALL * 4);
+        assert_eq!(
+            decoder.next(),
+            Some(key(KeyCode::Char('w'), KeyModifiers::NONE))
+        );
+        // Begun in what the drain at the lock reads: dropped to its end.
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b[200~sec", now);
+        decoder.discard_at_lock();
+        decoder.expire(now + PASTE_STALL * 10);
+        decoder.feed(b"ret\x1b[201~w", now + PASTE_STALL * 10);
+        assert_eq!(
+            decoder.next(),
+            Some(key(KeyCode::Char('w'), KeyModifiers::NONE))
+        );
+        // A paste at the limit is one; past it, it is dropped and told.
+        let mut decoder = Decoder::default();
+        let mut paste = PASTE_START.to_vec();
+        paste.extend(vec![b'a'; PASTE_LIMIT]);
+        paste.extend(PASTE_END);
+        decoder.feed(&paste, now);
+        assert!(!decoder.take_too_large());
+        assert!(matches!(decoder.next(), Some(Event::Paste(text)) if text.len() == PASTE_LIMIT));
+        paste.insert(6, b'a');
+        decoder.feed(&paste, now);
+        assert!(decoder.take_too_large());
+        assert_eq!(decoder.next(), None);
     }
 }
