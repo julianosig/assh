@@ -1691,5 +1691,19 @@ fn a_prompt_reads_what_came_with_its_shortcut_and_pastes_as_text() {
         "{:?}",
         typed()
     );
+    // A paste's opener split after `ESC [`, past an Escape's wait, is
+    // still a paste's, and the paste stays one.
+    workspace.send(b"\x02,");
+    workspace.wait_text("Tab name");
+    workspace.send(b"\x1b[");
+    // Past the 30 ms an Escape waits for its rest; nothing shows it.
+    thread::sleep(Duration::from_millis(150));
+    workspace.send(b"200~x\ny\x1b[201~fourth\n");
+    wait_until(|| typed().contains("fourth"));
+    assert!(
+        typed().ends_with("third\n\x1b[200~x\ny\x1b[201~fourth\n"),
+        "{:?}",
+        typed()
+    );
     workspace.quit();
 }

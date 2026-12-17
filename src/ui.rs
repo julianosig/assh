@@ -779,29 +779,13 @@ impl App {
                     // Marked, as a tab sends one: its lines never run as
                     // typed commands.
                     let mut text = format!("\x1b[200~{text}\x1b[201~");
-                    let saved = &self.sessions[i].saved;
-                    // Taken now, or held by the tab until it connects.
+                    // Taken now, or held by the tab until it connects; a tab
+                    // that can take nothing, as with keys, gets none of it.
                     let session = &self.sessions[i];
-                    if session.process.is_some() || session.deferred_input.is_some() {
-                        if let Err(error) = self.sessions[i].write(text.as_bytes()) {
-                            self.message = error.to_string();
-                        }
-                    } else {
-                        // Still opening: it waits for the tab, as what follows
-                        // a switch does.
-                        match &mut self.carried_input {
-                            Some(carried)
-                                if carried.host == saved.host && carried.name == saved.name =>
-                            {
-                                carried.keys.extend(text.as_bytes());
-                            }
-                            None => {
-                                let tabs = tab_ids(&self.sessions);
-                                self.carried_input =
-                                    Some(Carried::new(saved, text.as_bytes().to_vec(), tabs));
-                            }
-                            Some(_) => {}
-                        }
+                    if (session.process.is_some() || session.deferred_input.is_some())
+                        && let Err(error) = self.sessions[i].write(text.as_bytes())
+                    {
+                        self.message = error.to_string();
                     }
                     text.zeroize();
                 }
@@ -1059,17 +1043,9 @@ fn settle_carried(app: &mut App, decoder: &mut input::Decoder, event: &Event) ->
     };
     let leaves = app.lock.is_some()
         || matches!(event, Event::Key(key) if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')));
-    // A tab that can take nothing yet, still opening, waits for it all.
-    let waiting = app.active.is_some_and(|i| {
-        let session = &app.sessions[i];
-        session.saved.host == carried.host
-            && session.saved.name == carried.name
-            && session.process.is_none()
-            && session.deferred_input.is_none()
-    });
     // After a shortcut kept for the tab, what was decoded with it is that
     // tab's too: it goes along, in order, as the terminal would send it.
-    if app.lock.is_none() && (carried.shortcut.is_some() || (waiting && !leaves)) {
+    if app.lock.is_none() && carried.shortcut.is_some() {
         // A tab number, and the Enter it reserves, are the dashboard's.
         if let Event::Key(key) = event
             && app.tab_number_key(key.code)
@@ -1472,10 +1448,19 @@ pub async fn run(
                     // A paste they began and will not deliver is dropped to
                     // its end before any tab opens.
                     let tabs = tab_ids(&app.sessions);
+                    let shortcut = app
+                        .carried_input
+                        .as_ref()
+                        .is_some_and(|carried| carried.shortcut.is_some());
                     let keys = match take_carried(&mut app.carried_input, &saved, &tabs, Instant::now())
                     {
                         Ok(keys) => keys,
                         Err(mut keys) => {
+                            // What came after a shortcut was meant for where
+                            // it led: it goes with it.
+                            if shortcut {
+                                keys.extend(decoder.take_unfinished());
+                            }
                             decoder.drop_unfinished(&keys, Instant::now());
                             keys.zeroize();
                             if decoder.holds_paste() {
@@ -1917,42 +1902,38 @@ mod tests {
     }
 
     #[test]
-    fn a_paste_for_a_tab_still_opening_waits_for_it() {
+    fn a_tab_that_takes_nothing_yet_gets_no_paste() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = dashboard_with_tabs(dir.path(), 2);
         app.active = Some(1);
         app.event(Event::Paste("ls\nrm".into())).unwrap();
-        // So does what comes next, a second paste included.
-        let mut decoder = input::Decoder::default();
-        let paste = Event::Paste("two".into());
-        assert!(settle_carried(&mut app, &mut decoder, &paste));
-        let carried = app.carried_input.as_ref().unwrap();
-        assert_eq!(carried.name, "assh-1");
-        assert_eq!(
-            carried.keys,
-            b"\x1b[200~ls\nrm\x1b[201~\x1b[200~two\x1b[201~"
-        );
+        assert!(app.carried_input.is_none());
+        assert!(app.sessions[1].deferred_input.is_none());
     }
 
     #[test]
-    fn what_a_tab_still_opening_gets_keeps_its_shortcuts_and_bounds() {
+    fn what_a_kept_shortcut_gets_keeps_its_shortcuts_and_bounds() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = dashboard_with_tabs(dir.path(), 2);
         app.active = Some(1);
-        app.event(Event::Paste("one".into())).unwrap();
+        app.direct_requested = true;
+        app.control(KeyCode::Char(',')).unwrap();
         let mut decoder = input::Decoder::default();
-        // Ctrl+Space is the NUL prefix, and makes what follows a shortcut,
-        // read against the tabs as they are now.
+        // Ctrl+Space goes along as the NUL it is.
         let space = Event::Key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::CONTROL));
         assert!(settle_carried(&mut app, &mut decoder, &space));
-        let carried = app.carried_input.as_ref().unwrap();
-        assert!(carried.keys.ends_with(b"\x00"));
-        assert_eq!(carried.shortcut, Some(carried.keys.len() - 1));
+        assert!(app.carried_input.as_ref().unwrap().keys.ends_with(b"\x00"));
+        // A shortcut that comes later is noted, and read against the tabs
+        // as they are now.
         let saved = app.sessions[1].saved.clone();
-        let fewer = tab_ids(&app.sessions[..1]);
-        assert!(take_carried(&mut app.carried_input, &saved, &fewer, Instant::now()).is_err());
+        let tabs = tab_ids(&app.sessions);
+        let mut carried = Carried::new(&saved, b"ls".to_vec(), tabs.clone());
+        assert_eq!(carried.shortcut, None);
+        carried.push(b"\x001");
+        assert_eq!(carried.shortcut, Some(2));
+        let mut kept = Some(carried);
+        assert!(take_carried(&mut kept, &saved, &tabs[..1], Instant::now()).is_err());
         // The Enter a number reserves is the number's, not the tab's.
-        app.event(Event::Paste("two".into())).unwrap();
         app.late_enter = Some(Instant::now() + LATE_ENTER);
         let enter = Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(settle_carried(&mut app, &mut decoder, &enter));

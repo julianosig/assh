@@ -1176,7 +1176,18 @@ async fn finish_sequence(
                 queue.push_front(0x1b);
                 break;
             }
-            PromptRead::Byte(byte) if sequence.next(byte) == Step::More => {}
+            PromptRead::Byte(byte) => match sequence.next(byte) {
+                Step::More => {}
+                // A paste's opener, split where it looked like an Escape:
+                // it goes back whole, so the paste is read as one.
+                Step::Done if sequence == Sequence::Paste => {
+                    for &byte in b"\x1b[200~".iter().rev() {
+                        queue.push_front(byte);
+                    }
+                    break;
+                }
+                _ => break,
+            },
             PromptRead::Locked => return Ok(true),
             _ => break,
         }
