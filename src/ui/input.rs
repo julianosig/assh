@@ -954,7 +954,7 @@ mod tests {
         let mut decoder = Decoder::default();
         let now = Instant::now();
         decoder.feed(b"x\x1b[20", now);
-        decoder.feed(b"0~rm -rf ", now);
+        decoder.feed(b"0~echo hi ", now);
         assert_eq!(decoder.escape_deadline(), Some(now + PASTE_STALL));
         decoder.feed(b"~\r\x1b[20", now);
         decoder.feed(b"1~y", now);
@@ -963,7 +963,7 @@ mod tests {
             events,
             vec![
                 key(KeyCode::Char('x'), KeyModifiers::NONE),
-                Event::Paste("rm -rf ~\r".into()),
+                Event::Paste("echo hi ~\r".into()),
                 key(KeyCode::Char('y'), KeyModifiers::NONE),
             ]
         );

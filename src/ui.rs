@@ -2076,7 +2076,7 @@ mod tests {
         let mut app = dashboard_with_tabs(dir.path(), 2);
         app.active = Some(1);
         let mut decoder = input::Decoder::default();
-        decoder.feed(b"\x1b[200~rm -rf", Instant::now());
+        decoder.feed(b"\x1b[200~echo hi", Instant::now());
         own_paste(&app, &mut decoder);
         // It comes back before the paste ends: the rest is dropped.
         app.sessions[1].deferred_input = Some(vec![]);
@@ -2306,7 +2306,7 @@ mod tests {
         let written = |app: &App| app.sessions[0].deferred_input.clone().unwrap_or_default();
         // After the prefix the paste is dropped.
         app.prefix = true;
-        app.event(Event::Paste("rm -rf ~\n".into())).unwrap();
+        app.event(Event::Paste("echo hi ~\n".into())).unwrap();
         assert!(written(&app).is_empty());
         app.prefix = false;
         // The mirror question takes a port, whole, and nothing else.
@@ -2517,7 +2517,7 @@ mod tests {
             session.deferred_input = Some(vec![]);
         }
         let mut decoder = input::Decoder::default();
-        decoder.feed(b"1\x1b[200~rm -rf ", Instant::now());
+        decoder.feed(b"1\x1b[200~echo hi ", Instant::now());
         let digit = decoder.next().unwrap();
         assert!(app.event(digit).unwrap());
         own_paste(&app, &mut decoder);
@@ -2765,7 +2765,7 @@ mod tests {
         }
         let prefix = KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL);
         assert!(app.event(Event::Key(prefix)).unwrap());
-        assert!(app.event(Event::Paste("rm -rf ~\n".into())).unwrap());
+        assert!(app.event(Event::Paste("echo hi ~\n".into())).unwrap());
         assert!(app.lock.is_some());
         assert_eq!(app.selected_host, 0);
         assert_eq!(app.active, Some(0));

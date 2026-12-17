@@ -366,7 +366,7 @@ mod tests {
     fn invalid_records_in_a_backup_are_refused_and_nothing_is_merged() {
         for (sessions, tunnels) in [
             (r#"[{"host":"-oProxyCommand=x","name":"a"}]"#, "[]"),
-            (r#"[{"host":"prod","name":"x; rm -rf ~"}]"#, "[]"),
+            (r#"[{"host":"prod","name":"x; touch pwned"}]"#, "[]"),
             (
                 r#"[{"host":"ok","name":"fine"}]"#,
                 r#"[{"host":"prod","remote_port":0,"local_port":null,"enabled":true}]"#,
