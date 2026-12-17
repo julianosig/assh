@@ -536,6 +536,21 @@ fn an_opener_set_aside_by_a_number_reaches_the_shell_as_a_paste() {
         "{:?}",
         typed()
     );
+    // Handed over with a switch, `ESC [` alone set aside by a number is
+    // still waited on as an opener once the number's time is up: the
+    // paste's rest, a shortcut in it included, reaches the shell whole.
+    workspace.send(b"\x020");
+    workspace.wait_text("Tab 0 · 11 open");
+    workspace.send(b"\x02]\x021\x1b[");
+    workspace.wait_text("Tab 1 · 11 open");
+    thread::sleep(Duration::from_millis(1300));
+    workspace.send(b"200~x\x02dy\x1b[201~again\n");
+    wait_until(|| typed().contains("again"));
+    assert!(
+        typed().contains("\x1b[200~x\x02dy\x1b[201~again"),
+        "{:?}",
+        typed()
+    );
     workspace.quit();
 }
 

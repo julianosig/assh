@@ -45,6 +45,8 @@ struct App {
     selected_tunnel: usize,
     active: Option<usize>,
     prefix: bool,
+    /// The byte the prefix was typed as: Ctrl+B, or NUL for Ctrl+Space.
+    prefix_byte: u8,
     direct_requested: bool,
     message: String,
     /// The catalog every part of the dashboard is drawn with.
@@ -295,7 +297,8 @@ impl App {
         self.direct_requested = true;
         self.save()
     }
-    fn control(&mut self, key: KeyCode) -> Result<bool> {
+    fn control(&mut self, event: KeyEvent) -> Result<bool> {
+        let key = event.code;
         match key {
             KeyCode::Char('q') => return Ok(false),
             KeyCode::Char('d') | KeyCode::Esc => {
@@ -342,10 +345,13 @@ impl App {
             KeyCode::Char(c) if c.is_ascii_digit() => self.begin_tab_number(c),
             // A shortcut of the tab that is opening is that tab's: it reads
             // it, and what follows, once it opens.
-            KeyCode::Char(c) if self.direct_requested => {
-                if let Some(i) = self.active {
-                    let mut keys = vec![crate::terminal::direct::PREFIX_BYTES[0]];
-                    keys.extend(c.to_string().as_bytes());
+            KeyCode::Char(_) if self.direct_requested => {
+                if let Some(i) = self.active
+                    && let Some(mut bytes) = carried_key(&event)
+                {
+                    let mut keys = vec![self.prefix_byte];
+                    keys.extend(&bytes);
+                    bytes.zeroize();
                     let tabs = tab_ids(&self.sessions);
                     self.carried_input = Some(Carried::new(&self.sessions[i].saved, keys, tabs));
                 }
@@ -548,7 +554,7 @@ impl App {
         }
         if self.prefix {
             self.prefix = false;
-            return self.control(key.code);
+            return self.control(key);
         }
         if key.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(
@@ -557,13 +563,18 @@ impl App {
             )
         {
             self.prefix = true;
+            self.prefix_byte = if key.code == KeyCode::Char('b') {
+                crate::terminal::direct::PREFIX_BYTES[0]
+            } else {
+                0
+            };
             return Ok(true);
         }
         if self.direct_requested && matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
             if key.code == KeyCode::Char('q') {
                 return Ok(false);
             }
-            self.control(KeyCode::Esc)?;
+            self.control(KeyCode::Esc.into())?;
         } else if let Some(i) = self.active
             && !self.direct_requested
             && self.sessions[i].process.is_none()
@@ -573,7 +584,7 @@ impl App {
             // the Ctrl+B keys above retry or remove it.
             match key.code {
                 KeyCode::Char('q') => return Ok(false),
-                KeyCode::Esc => self.control(KeyCode::Esc).map(|_| ())?,
+                KeyCode::Esc => self.control(KeyCode::Esc.into()).map(|_| ())?,
                 _ => {}
             }
         } else if let Some(i) = self.active {
@@ -1112,9 +1123,13 @@ fn failed_to_open(app: &mut App, decoder: &mut input::Decoder, i: usize, status:
     app.active = Some(i);
     app.direct_requested = false;
     drop_carried(app, decoder);
-    // So is a paste the dashboard held back for it.
+    // So is a paste under way, held back for it or not: it was its.
     if decoder.paste_kept() {
         decoder.drop_paste();
+    } else {
+        let mut rest = decoder.take_unfinished();
+        decoder.drop_unfinished(&rest, Instant::now());
+        rest.zeroize();
     }
 }
 
@@ -1311,6 +1326,7 @@ pub async fn run(
         selected_tunnel,
         active,
         prefix: false,
+        prefix_byte: 0,
         direct_requested: active.is_some(),
         port_prompt: None,
         message: text.ui.welcome.into(),
@@ -1899,7 +1915,7 @@ mod tests {
         let mut app = dashboard_with_tabs(dir.path(), 2);
         app.active = Some(1);
         app.direct_requested = true;
-        app.control(KeyCode::Char(',')).unwrap();
+        app.control(KeyCode::Char(',').into()).unwrap();
         let carried = app.carried_input.as_mut().unwrap();
         assert_eq!(carried.keys, b"\x02,");
         // What follows is the tab's too, for its prompt, also when it was
@@ -1926,26 +1942,48 @@ mod tests {
             SessionStatus::CheckFailed("down".into()),
         );
         assert!(app.carried_input.is_none());
-        // As is a paste the dashboard held back for it.
-        decoder.feed(b"\x1b[200~held", Instant::now());
-        decoder.keep_paste();
-        failed_to_open(
-            &mut app,
-            &mut decoder,
-            1,
-            SessionStatus::CheckFailed("down".into()),
-        );
-        assert!(!decoder.paste_kept());
-        assert!(decoder.take_unfinished().is_empty());
         // The rest of the paste it began is dropped too.
+        let w = Some(Event::Key(KeyEvent::new(
+            KeyCode::Char('w'),
+            KeyModifiers::NONE,
+        )));
         decoder.feed(b"rest\x1b[201~w", Instant::now());
-        assert_eq!(
-            decoder.next(),
-            Some(Event::Key(KeyEvent::new(
-                KeyCode::Char('w'),
-                KeyModifiers::NONE
-            )))
-        );
+        assert_eq!(decoder.next(), w);
+        // As is a paste under way, held back for it or not.
+        for held in [true, false] {
+            let mut decoder = input::Decoder::default();
+            decoder.feed(b"\x1b[200~under way", Instant::now());
+            if held {
+                decoder.keep_paste();
+            }
+            failed_to_open(
+                &mut app,
+                &mut decoder,
+                1,
+                SessionStatus::CheckFailed("down".into()),
+            );
+            assert!(decoder.take_unfinished().is_empty());
+            decoder.feed(b"rest\x1b[201~w", Instant::now());
+            assert_eq!(decoder.next(), w);
+        }
+    }
+
+    #[test]
+    fn a_shortcut_kept_for_an_opening_tab_keeps_its_prefix_and_modifiers() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 2);
+        app.active = Some(1);
+        app.direct_requested = true;
+        let space = KeyEvent::new(KeyCode::Char(' '), KeyModifiers::CONTROL);
+        let ctrl_p = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
+        assert!(app.key(space).unwrap());
+        assert!(app.key(ctrl_p).unwrap());
+        assert_eq!(app.carried_input.as_ref().unwrap().keys, b"\x00\x10");
+        let ctrl_b = KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL);
+        let alt_p = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::ALT);
+        assert!(app.key(ctrl_b).unwrap());
+        assert!(app.key(alt_p).unwrap());
+        assert_eq!(app.carried_input.as_ref().unwrap().keys, b"\x02\x1bp");
     }
 
     #[test]
@@ -1964,7 +2002,7 @@ mod tests {
         let mut app = dashboard_with_tabs(dir.path(), 2);
         app.active = Some(1);
         app.direct_requested = true;
-        app.control(KeyCode::Char(',')).unwrap();
+        app.control(KeyCode::Char(',').into()).unwrap();
         let mut decoder = input::Decoder::default();
         // Ctrl+Space goes along as the NUL it is.
         let space = Event::Key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::CONTROL));
@@ -2221,6 +2259,7 @@ mod tests {
             selected_tunnel: 0,
             active: Some(0),
             prefix: true,
+            prefix_byte: 2,
             direct_requested: false,
             message: "a notice".into(),
             text: Lang::En.text(),
@@ -2659,6 +2698,7 @@ mod tests {
             selected_tunnel: 0,
             active: None,
             prefix: false,
+            prefix_byte: 0,
             direct_requested: false,
             message: "a notice in English".into(),
             text: Lang::En.text(),
@@ -2724,6 +2764,7 @@ mod tests {
             selected_tunnel: 0,
             active: None,
             prefix: false,
+            prefix_byte: 0,
             direct_requested: false,
             message: String::new(),
             text: Lang::En.text(),

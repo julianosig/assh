@@ -234,6 +234,9 @@ async fn run_inner(
     // reply or a mouse report: skipped whole, and the number stays.
     // Bounded, so a sequence that never ends cannot swallow the keyboard.
     let mut skipping: Option<(Sequence, usize)> = None;
+    // Whether what is skipped began in what the dashboard handed over: an
+    // opener in it goes back to the paste handling as one waited on long.
+    let mut skipped_handed = false;
     // When an Esc that may be a key of its own arrived; if nothing follows it
     // soon, it was the key, and it cancels the number.
     let mut number_escape: Option<Instant> = None;
@@ -493,6 +496,9 @@ async fn run_inner(
                         for &byte in &b"\x1b[200~"[..usize::from(len)] {
                             paste.push(byte);
                         }
+                        if skipped_handed {
+                            paste.inherit();
+                        }
                         paste_shared = paste.shared_state();
                         paste_state.store(paste_shared, std::sync::atomic::Ordering::Relaxed);
                     }
@@ -602,6 +608,7 @@ async fn run_inner(
                     footer.invalidate();
                 } else {
                     skipping = Some((Sequence::Start, 0));
+                    skipped_handed = handed;
                     number_escape = Some(Instant::now());
                     continue;
                 }
