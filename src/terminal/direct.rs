@@ -32,8 +32,14 @@ pub enum Exit {
     /// Nobody typed for the configured time: the caller locks the
     /// interface and attaches this tab again after the password.
     Locked,
-    Next,
-    Previous,
+    /// Opens the next or the previous tab; `rest` holds the keys that came
+    /// after the shortcut in the same read: they belong to that tab.
+    Next {
+        rest: Vec<u8>,
+    },
+    Previous {
+        rest: Vec<u8>,
+    },
     /// Opens the tab with this number. `typed_enter` says the number was
     /// confirmed with Enter; otherwise the Enter that may follow is still
     /// the number's.
@@ -122,8 +128,8 @@ pub async fn run(
         result,
         Ok(Exit::Dashboard
             | Exit::Tunnel
-            | Exit::Next
-            | Exit::Previous
+            | Exit::Next { .. }
+            | Exit::Previous { .. }
             | Exit::Select { .. }
             | Exit::Relayout
             | Exit::Locked)
@@ -158,8 +164,6 @@ async fn run_inner(
         paste_state,
     } = tabs;
     let mut paste_shared = 0u8;
-    // How much of `carried` has been read.
-    let mut carried_at = 0;
     // The frame this attachment is laid out with.
     let chrome = *chosen.lock().unwrap_or_else(|poison| poison.into_inner());
     footer = footer.with_chrome(chrome);
@@ -427,15 +431,8 @@ async fn run_inner(
             .map(tokio::time::Instant::from_std);
         // Keys typed after a number in the read that switched to this tab
         // come first, as if they had just been read here.
-        let n = if carried_at < carried.len() {
-            let n = (carried.len() - carried_at).min(bytes.len());
-            bytes[..n].copy_from_slice(&carried[carried_at..carried_at + n]);
-            carried_at += n;
-            if carried_at == carried.len() {
-                zeroize::Zeroize::zeroize(&mut carried);
-                carried_at = 0;
-            }
-            n
+        let n = if !carried.is_empty() {
+            carried.len()
         } else {
             tokio::select! {
                 n = input.read(&mut bytes) => n?,
@@ -528,7 +525,13 @@ async fn run_inner(
         }
         // A queue rather than the read itself, so that a paste opener the
         // number skipped can be handed back to the paste handling below.
-        let mut queue: std::collections::VecDeque<u8> = bytes[..n].iter().copied().collect();
+        // What was handed over is read whole, in one go: a tab that stopped
+        // between parts of it would leave the rest unaccounted for.
+        let mut queue: std::collections::VecDeque<u8> = if carried.is_empty() {
+            bytes[..n].iter().copied().collect()
+        } else {
+            std::mem::take(&mut carried).into()
+        };
         if paste.paste.is_some() {
             paste.paste_since = Some(Instant::now());
         }
@@ -664,15 +667,20 @@ async fn run_inner(
                     }
                     b'd' => return Ok(Exit::Dashboard),
                     b'q' => return Ok(Exit::Quit),
-                    b']' | b'/' => return Ok(Exit::Next),
-                    b'[' => return Ok(Exit::Previous),
+                    b']' | b'/' => {
+                        return Ok(Exit::Next {
+                            rest: queue.drain(..).collect(),
+                        });
+                    }
+                    b'[' => {
+                        return Ok(Exit::Previous {
+                            rest: queue.drain(..).collect(),
+                        });
+                    }
                     // With no tab of two digits the number is complete at
                     // once; what came with it in the same read goes to the
-                    // tab it opens. Not a paste, whose end may come in a
-                    // later read: that ends the number, as before.
-                    digit @ b'0'..=b'9'
-                        if titles_len <= SINGLE_DIGIT_TABS && !holds_paste(&queue) =>
-                    {
+                    // tab it opens, a paste included.
+                    digit @ b'0'..=b'9' if titles_len <= SINGLE_DIGIT_TABS => {
                         let index = usize::from(digit - b'0');
                         if index >= titles_len {
                             status = Notice::error((t.no_such_tab)(&char::from(digit).to_string()));
@@ -909,8 +917,17 @@ impl Sequence {
         let (next, step) = match (*self, byte) {
             // A fresh Escape before the final byte starts over: it may open
             // a paste.
-            (Self::CsiStart | Self::Csi | Self::PastePrefix(_) | Self::Ss3, 0x1b) => {
-                (Self::Start, Step::More)
+            (
+                Self::CsiStart | Self::Csi | Self::PastePrefix(_) | Self::Ss3 | Self::Mouse(_),
+                0x1b,
+            ) => (Self::Start, Step::More),
+            // Escape and anything but `\` inside text ends the text there and
+            // starts a sequence of its own.
+            (Self::TextEscape, byte) if byte != b'\\' => {
+                let mut start = Self::Start;
+                let step = start.next(byte);
+                *self = start;
+                return step;
             }
             (Self::Start, b'[') => (Self::CsiStart, Step::More),
             (Self::CsiStart, b'M') => (Self::Mouse(3), Step::More),
@@ -937,7 +954,7 @@ impl Sequence {
             (Self::Text, 27) => (Self::TextEscape, Step::More),
             (Self::Text, _) => (Self::Text, Step::More),
             (Self::TextEscape, b'\\') => (Self::Text, Step::Done),
-            (Self::TextEscape, _) => (Self::Text, Step::More),
+            (Self::TextEscape, _) => (Self::Text, Step::Done),
         };
         *self = next;
         step
@@ -1299,12 +1316,6 @@ fn publish(
     }
 }
 
-/// Whether `queue` holds the start of a bracketed paste.
-fn holds_paste(queue: &std::collections::VecDeque<u8>) -> bool {
-    let bytes: Vec<u8> = queue.iter().copied().collect();
-    bytes.windows(6).any(|window| window == b"\x1b[200~")
-}
-
 /// Removes the Enter from `keys` if it is the first key in them, past any
 /// replies the terminal sent by itself, and says whether it did.
 fn take_first_enter(keys: &mut Vec<u8>) -> bool {
@@ -1441,9 +1452,6 @@ mod tests {
         // Alt+Enter is not the number's Enter.
         assert_eq!(rest(b"\x1b\r"), (false, b"\x1b\r".to_vec()));
         assert_eq!(rest(b""), (false, vec![]));
-        let queue = |bytes: &[u8]| bytes.iter().copied().collect();
-        assert!(holds_paste(&queue(b"ab\x1b[200~x")));
-        assert!(!holds_paste(&queue(b"ab\r")));
     }
 
     #[test]

@@ -918,6 +918,26 @@ fn take_carried(carried: &mut Option<Carried>, saved: &SavedSession, now: Instan
         .unwrap_or_default()
 }
 
+/// Keeps `rest`, what came after a switch in the read that made it, for
+/// the tab switched to. A paste or opener it ends in goes to the decoder,
+/// which keeps reading it as one for that tab ahead of what the terminal
+/// sends since.
+fn carry_rest(app: &mut App, decoder: &mut input::Decoder, mut rest: Vec<u8>) {
+    let Some(index) = app.active else {
+        return;
+    };
+    let unfinished = input::unfinished_start(&rest);
+    decoder.feed_for_tab(&rest[unfinished..], Instant::now());
+    rest.truncate(unfinished);
+    let saved = &app.sessions[index].saved;
+    app.carried_input = (!rest.is_empty()).then(|| Carried {
+        host: saved.host.clone(),
+        name: saved.name.clone(),
+        keys: rest,
+        until: Instant::now() + CARRIED_FOR,
+    });
+}
+
 /// How long keys typed after a tab number wait for the tab to open.
 const CARRIED_FOR: Duration = Duration::from_secs(2);
 
@@ -1415,8 +1435,14 @@ pub async fn run(
                             app.active = Some(i);
                             app.direct_requested = true;
                         }
-                        Ok(crate::terminal::direct::Exit::Next) => app.cycle(1),
-                        Ok(crate::terminal::direct::Exit::Previous) => app.cycle(-1),
+                        Ok(crate::terminal::direct::Exit::Next { rest }) => {
+                            app.cycle(1);
+                            carry_rest(&mut app, &mut decoder, rest);
+                        }
+                        Ok(crate::terminal::direct::Exit::Previous { rest }) => {
+                            app.cycle(-1);
+                            carry_rest(&mut app, &mut decoder, rest);
+                        }
                         Ok(crate::terminal::direct::Exit::Tunnel) => {
                             app.active = None;
                             app.port_prompt = Some(PortPrompt {
@@ -1431,19 +1457,7 @@ pub async fn run(
                             rest,
                         }) if index < app.sessions.len() => {
                             app.select_by_number(index, typed_enter);
-                            // A paste or opener the rest ends in is read as
-                            // one here, ahead of what the terminal has since.
-                            let mut rest = rest;
-                            let unfinished = input::unfinished_start(&rest);
-                            decoder.feed(&rest[unfinished..], Instant::now());
-                            rest.truncate(unfinished);
-                            let saved = &app.sessions[index].saved;
-                            app.carried_input = (!rest.is_empty()).then(|| Carried {
-                                host: saved.host.clone(),
-                                name: saved.name.clone(),
-                                keys: rest,
-                                until: Instant::now() + CARRIED_FOR,
-                            });
+                            carry_rest(&mut app, &mut decoder, rest);
                         }
                         Ok(_) => app.active = None,
                         Err(error) => {

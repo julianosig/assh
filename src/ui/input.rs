@@ -60,6 +60,13 @@ pub struct Decoder {
     /// overwritten at once, as a key may be part of a password.
     events: Vec<Event>,
     head: usize,
+    /// Whether the paste under way, or the one the opener in `pending`
+    /// starts, belongs to the tab that opens next: if it ends first, it is
+    /// kept whole for that tab, markers and all, instead of being decoded.
+    for_tab: bool,
+    /// Whole pastes kept for the tab that opens next, as the terminal sent
+    /// them.
+    handed: Vec<u8>,
     /// Whether the paste under way, or the opener in `pending`, began
     /// while the lock was shown: if it stops, it is dropped to its end
     /// instead of given up.
@@ -125,11 +132,15 @@ impl Decoder {
                     self.at_lock = false;
                     self.dropped = 0;
                     self.dropped_since = None;
-                    if !std::mem::take(&mut self.dropping) {
+                    if std::mem::take(&mut self.for_tab) && !self.dropping {
+                        self.handed.extend(PASTE_START);
+                        self.handed.extend(&text);
+                    } else if !std::mem::take(&mut self.dropping) {
                         self.events.push(Event::Paste(
                             String::from_utf8_lossy(&text[..end]).into_owned(),
                         ));
                     }
+                    self.dropping = false;
                     // A paste may hold a password.
                     text.zeroize();
                 }
@@ -167,6 +178,7 @@ impl Decoder {
                     self.paste = Some(vec![]);
                     self.paste_since = Some(now);
                     self.dropping = std::mem::take(&mut self.drop_opener);
+                    self.for_tab = self.for_tab_opener();
                     if self.dropping {
                         self.dropped_since = Some(now);
                     }
@@ -278,7 +290,8 @@ impl Decoder {
     /// A paste the dashboard keeps or drops is not handed over, and no tab
     /// opens until it ends (see `holds_paste`).
     pub fn take_unfinished(&mut self) -> Vec<u8> {
-        let mut bytes = Vec::new();
+        let mut bytes = std::mem::take(&mut self.handed);
+        self.for_tab = false;
         if !self.holds_paste()
             && let Some(paste) = self.paste.take()
         {
@@ -304,8 +317,24 @@ impl Decoder {
     /// Whether a paste under way is the dashboard's to keep or to drop: its
     /// rest must not reach a tab.
     pub fn holds_paste(&self) -> bool {
+        // A paste kept whole for a tab is handed over, never held back.
         (self.paste.is_some() && (self.dropping || self.kept))
             || ((self.drop_opener || self.keep_opener) && self.opener_pending())
+    }
+
+    /// Decodes `bytes` that a tab handed back on its way to another tab:
+    /// a paste they start belongs to that tab, wherever it ends.
+    pub fn feed_for_tab(&mut self, bytes: &[u8], now: Instant) {
+        self.feed(bytes, now);
+        if self.paste.is_some() || self.opener_pending() {
+            self.for_tab = true;
+        }
+    }
+
+    /// Whether a paste the opener in `pending` starts belongs to the tab
+    /// that opens next.
+    fn for_tab_opener(&self) -> bool {
+        self.for_tab
     }
 
     /// Marks the paste under way, or an opener of three bytes or more in
@@ -415,6 +444,8 @@ impl Decoder {
     /// marker is kept, to drop the paste it opens.
     pub fn discard(&mut self) {
         self.clear_events();
+        self.handed.zeroize();
+        self.for_tab = false;
         if !self.opener_pending() {
             self.pending.zeroize();
             self.pending.clear();
@@ -583,6 +614,14 @@ fn parse_string(bytes: &[u8]) -> Parsed {
                 len: at + 1,
             };
         }
+        // Escape and anything but `\` ends the text there: a sequence of
+        // its own starts, maybe a paste's opener.
+        if bytes[at - 1] == 0x1b && at > 2 {
+            return Parsed::Done {
+                event: None,
+                len: at - 1,
+            };
+        }
     }
     Parsed::Incomplete
 }
@@ -604,6 +643,15 @@ fn parse_csi(bytes: &[u8]) -> Parsed {
     }
     // A legacy mouse report: three raw bytes follow `ESC [ M`.
     if bytes.get(2) == Some(&b'M') {
+        if let Some(at) = bytes[3..bytes.len().min(6)]
+            .iter()
+            .position(|&byte| byte == 0x1b)
+        {
+            return Parsed::Done {
+                event: None,
+                len: 3 + at,
+            };
+        }
         return if bytes.len() < 6 {
             Parsed::Incomplete
         } else {
@@ -1155,5 +1203,36 @@ mod tests {
         decoder.feed(b"\x1bO\x1b[200~ls\x1b[201~", Instant::now());
         let events: Vec<_> = std::iter::from_fn(|| decoder.next()).collect();
         assert_eq!(events.last(), Some(&Event::Paste("ls".into())));
+    }
+
+    #[test]
+    fn a_fresh_escape_ends_unfinished_text_and_mouse_reports() {
+        for start in [&b"\x1b]11;rgb"[..], b"\x1bPq", b"\x1b[M "] {
+            let mut decoder = Decoder::default();
+            decoder.feed(start, Instant::now());
+            decoder.feed(b"\x1b[200~ls\x1b[201~", Instant::now());
+            let events: Vec<_> = std::iter::from_fn(|| decoder.next()).collect();
+            assert_eq!(events, vec![Event::Paste("ls".into())], "{start:?}");
+        }
+        // A string's own terminator still ends it.
+        assert_eq!(
+            decode(b"\x1b]0;title\x1b\\q"),
+            keys(&[(KeyCode::Char('q'), KeyModifiers::NONE)])
+        );
+    }
+
+    #[test]
+    fn a_paste_handed_back_for_a_tab_stays_whole_for_it() {
+        let now = Instant::now();
+        let mut decoder = Decoder::default();
+        decoder.feed_for_tab(b"\x1b[200~par", now);
+        decoder.feed(b"tial\x1b[201~", now);
+        assert!(decoder.next().is_none(), "never decoded here");
+        assert_eq!(decoder.take_unfinished(), b"\x1b[200~partial\x1b[201~");
+        // Begun in the opener only.
+        let mut decoder = Decoder::default();
+        decoder.feed_for_tab(b"\x1b[2", now);
+        decoder.feed(b"00~x\x1b[201~", now);
+        assert_eq!(decoder.take_unfinished(), b"\x1b[200~x\x1b[201~");
     }
 }

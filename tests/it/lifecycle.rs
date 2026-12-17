@@ -527,10 +527,25 @@ fn an_opener_set_aside_by_a_number_that_stays_reaches_the_shell_as_a_paste() {
 
 #[test]
 fn a_paste_begun_in_the_read_that_switches_tabs_reaches_the_new_tab_whole() {
+    // Each shell keeps what it receives in a file named after its tab.
     let dir = fixture(
-        "#!/bin/sh\nprintf 'READY\\r\\n'\nexec cat >> \"$ASSH_TEST_DIR/typed\"\n",
+        "#!/bin/sh\nfor a; do last=$a; done; name=${last##* }\nprintf 'READY\\r\\n'\nexec cat >> \"$ASSH_TEST_DIR/typed-$name\"\n",
         false,
     );
+    let typed_in = |tab: usize| {
+        let mut text = String::new();
+        for entry in fs::read_dir(dir.path()).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().into_string().unwrap();
+            let Some(shell) = name.strip_prefix("typed-") else {
+                continue;
+            };
+            if (shell == "named-session") == (tab == 0) {
+                text += &fs::read_to_string(entry.path()).unwrap_or_default();
+            }
+        }
+        text
+    };
     let mut workspace = Workspace::start_mode(dir.path(), true);
     workspace.wait_text("Tab 0 · 1 open");
     workspace.send(b"\x02d");
@@ -541,13 +556,23 @@ fn a_paste_begun_in_the_read_that_switches_tabs_reaches_the_new_tab_whole() {
     // second may be read by the dashboard before tab 0 opens.
     workspace.send(b"\x020\x1b[200~par");
     workspace.send(b"tial\x1b[201~marker\n");
-    let typed = || fs::read_to_string(dir.path().join("typed")).unwrap_or_default();
-    wait_until(|| typed().contains("marker"));
+    wait_until(|| typed_in(0).contains("marker"));
     assert!(
-        typed().contains("\x1b[200~partial\x1b[201~marker"),
+        typed_in(0).contains("\x1b[200~partial\x1b[201~marker"),
         "{:?}",
-        typed()
+        typed_in(0)
     );
+    assert!(!typed_in(1).contains("partial"), "{:?}", typed_in(1));
+    // The same with the shortcut to the next tab.
+    workspace.send(b"\x02]\x1b[200~sec");
+    workspace.send(b"ond\x1b[201~other\n");
+    wait_until(|| typed_in(1).contains("other"));
+    assert!(
+        typed_in(1).contains("\x1b[200~second\x1b[201~other"),
+        "{:?}",
+        typed_in(1)
+    );
+    assert!(!typed_in(0).contains("second"), "{:?}", typed_in(0));
     workspace.quit();
 }
 
@@ -624,6 +649,9 @@ fn a_tab_number_and_its_enter_in_one_read_switch_tabs_and_reach_no_shell() {
             .unwrap_or_default()
             .contains("marker")
     });
+    // The number opens tab 0, and the paste that came with it goes there.
+    assert!(typed_in(0).contains("pasted"), "{:?}", typed_in(0));
+    assert!(!typed_in(1).contains("pasted"), "{:?}", typed_in(1));
     let typed = fs::read_to_string(dir.path().join("typed")).unwrap();
     let typed = typed.replace("\x1b[200~", "").replace("\x1b[201~", "");
     assert_eq!(
