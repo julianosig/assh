@@ -1142,7 +1142,9 @@ async fn prompt_byte(
     if read == 0 {
         return Ok(PromptRead::Closed);
     }
+    // Past the deadline it is left unread, for the lock to account for.
     if idle.expired() {
+        queue.push_front(byte[0]);
         return Ok(PromptRead::Locked);
     }
     Ok(PromptRead::Byte(byte[0]))
@@ -1168,6 +1170,12 @@ async fn finish_sequence(
     let deadline = Instant::now() + SEQUENCE_REST;
     for _ in 0..4096 {
         match prompt_byte(queue, input, idle, Some(deadline)).await? {
+            // A fresh Escape starts something else, maybe a paste: it is
+            // left for the paste handling.
+            PromptRead::Byte(0x1b) => {
+                queue.push_front(0x1b);
+                break;
+            }
             PromptRead::Byte(byte) if sequence.next(byte) == Step::More => {}
             PromptRead::Locked => return Ok(true),
             _ => break,
@@ -1224,6 +1232,8 @@ async fn prompt_line(
                 zeroize::Zeroize::zeroize(&mut text);
             }
             PasteEvent::TooLarge => {}
+            // A lone Escape cancels at once.
+            PasteEvent::Bytes(keys) if keys == [27] => return Ok(Some(String::new())),
             PasteEvent::Bytes(keys) if keys.first() == Some(&27) => {
                 if finish_sequence(&keys[1..], queue, input, idle).await? {
                     return Ok(None);

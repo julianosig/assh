@@ -69,8 +69,8 @@ pub struct Decoder {
     /// Whether `pending` outgrew `SEQUENCE_LIMIT`: only its start and its
     /// last byte are kept, to find its end, and it makes no key.
     overflow: bool,
-    /// Whether every paste is dropped, for a decoder that only follows
-    /// where input meant for a tab ends (see `follow`).
+    /// Whether every paste is dropped and no event kept, for a decoder
+    /// that only follows where input ends (see `follow`).
     drop_all: bool,
 }
 
@@ -78,7 +78,7 @@ pub struct Decoder {
 /// `crate::terminal::direct::Tabs::paste_state`): the paste or opener they
 /// end in, so that a tab which stops before reading them does not lose it.
 pub fn handoff_state(bytes: &[u8]) -> u8 {
-    let mut decoder = Decoder::default();
+    let mut decoder = Decoder::follower();
     decoder.feed(bytes, Instant::now());
     decoder.unfinished_state()
 }
@@ -131,7 +131,7 @@ impl Decoder {
                     self.dropped = 0;
                     self.dropped_since = None;
                     if !self.dropping {
-                        self.events.push(Event::Paste(
+                        self.emit(Event::Paste(
                             String::from_utf8_lossy(&text[..end]).into_owned(),
                         ));
                     }
@@ -178,8 +178,10 @@ impl Decoder {
                 Parsed::Done { event, len } => {
                     self.pending.drain(..len);
                     self.pending_c1 = false;
-                    if !std::mem::take(&mut self.overflow) {
-                        self.events.extend(event);
+                    if !std::mem::take(&mut self.overflow)
+                        && let Some(event) = event
+                    {
+                        self.emit(event);
                     }
                     self.at_lock = false;
                     self.drop_opener = false;
@@ -293,7 +295,7 @@ impl Decoder {
             return;
         }
         match pending.as_slice() {
-            [0x1b] => self.events.push(key(KeyCode::Esc, KeyModifiers::NONE)),
+            [0x1b] => self.emit(key(KeyCode::Esc, KeyModifiers::NONE)),
             [0x1b, byte] => {
                 if let Parsed::Done {
                     event: Some(Event::Key(mut key)),
@@ -301,7 +303,7 @@ impl Decoder {
                 } = parse_plain(&[*byte])
                 {
                     key.modifiers |= KeyModifiers::ALT;
-                    self.events.push(Event::Key(key));
+                    self.emit(Event::Key(key));
                 }
             }
             _ => {}
@@ -391,6 +393,17 @@ impl Decoder {
 
     /// A decoder that drops every paste, to follow where input meant for
     /// a tab ends (see `follow`).
+    /// Keeps `event` to be taken, unless nothing is kept.
+    fn emit(&mut self, mut event: Event) {
+        if self.drop_all {
+            if let Event::Paste(text) = &mut event {
+                text.zeroize();
+            }
+            return;
+        }
+        self.events.push(event);
+    }
+
     pub fn follower() -> Self {
         let mut decoder = Self::default();
         decoder.drop_all = true;
@@ -1423,5 +1436,14 @@ mod tests {
             decoder.next(),
             Some(key(KeyCode::Char('w'), KeyModifiers::NONE))
         );
+    }
+
+    #[test]
+    fn a_follower_keeps_nothing_it_reads() {
+        let mut reader = Decoder::follower();
+        reader.feed(&vec![b'a'; 100_000], Instant::now());
+        reader.feed(b"\x1b[200~secret\x1b[201~", Instant::now());
+        assert!(reader.events.is_empty());
+        assert_eq!(handoff_state(&vec![b'a'; 100_000]), 0);
     }
 }

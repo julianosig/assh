@@ -776,15 +776,13 @@ impl App {
                         }
                     }
                 } else if let Some(i) = self.active {
-                    let bracketed = self.sessions[i].parser.screen().bracketed_paste();
-                    let text = if bracketed {
-                        format!("\x1b[200~{text}\x1b[201~")
-                    } else {
-                        text
-                    };
+                    // Marked, as a tab sends one: its lines never run as
+                    // typed commands.
+                    let mut text = format!("\x1b[200~{text}\x1b[201~");
                     if let Err(error) = self.sessions[i].write(text.as_bytes()) {
                         self.message = error.to_string();
                     }
+                    text.zeroize();
                 }
             }
             Event::Mouse(_) => self.idle.touch(),
@@ -1012,11 +1010,30 @@ fn hand_over(mut keys: Vec<u8>, decoder: &mut input::Decoder) -> Vec<u8> {
 
 /// Settles what was kept for a tab before `event`, which came after it:
 /// it reaches that tab first, as keys typed while it opens do, unless the
-/// event leaves the tab (Esc, q) or belongs to the lock.
-fn settle_carried(app: &mut App, decoder: &mut input::Decoder, event: &Event) {
-    let Some(carried) = &app.carried_input else {
-        return;
+/// event leaves the tab (Esc, q) or belongs to the lock. Says whether the
+/// event went along with it, and is not the dashboard's.
+fn settle_carried(app: &mut App, decoder: &mut input::Decoder, event: &Event) -> bool {
+    let Some(carried) = &mut app.carried_input else {
+        return false;
     };
+    // After a shortcut kept for the tab, what was decoded with it is that
+    // tab's too: it goes along, in order, as the terminal would send it.
+    if carried.shortcut && app.lock.is_none() {
+        match event {
+            Event::Key(key) => {
+                if let Some(bytes) = encode_key(*key, false) {
+                    carried.keys.extend(bytes);
+                }
+            }
+            Event::Paste(text) => {
+                carried.keys.extend(b"\x1b[200~");
+                carried.keys.extend(text.as_bytes());
+                carried.keys.extend(b"\x1b[201~");
+            }
+            _ => {}
+        }
+        return true;
+    }
     let leaves = app.lock.is_some()
         || matches!(event, Event::Key(key) if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')));
     let target = app.active.filter(|&i| {
@@ -1041,6 +1058,7 @@ fn settle_carried(app: &mut App, decoder: &mut input::Decoder, event: &Event) {
         }
         _ => drop_carried(app, decoder),
     }
+    false
 }
 
 /// Drops what was kept for a tab that will not get it, and the rest of a
@@ -1699,8 +1717,7 @@ pub async fn run(
                     drop_carried(&mut app, &mut decoder);
                     discard_input(events.as_ref(), &mut decoder, &mut bytes)?;
                 } else {
-                    settle_carried(&mut app, &mut decoder, &event);
-                    if !app.event(event)? {
+                    if !settle_carried(&mut app, &mut decoder, &event) && !app.event(event)? {
                         break;
                     }
                 }
@@ -1803,8 +1820,13 @@ mod tests {
         app.control(KeyCode::Char(',')).unwrap();
         let carried = app.carried_input.as_mut().unwrap();
         assert_eq!(carried.keys, b"\x02,");
-        // What follows is the tab's too, for its prompt.
+        // What follows is the tab's too, for its prompt, also when it was
+        // decoded in the same read.
         assert_eq!(carried.take_paste_rest(b"name\r"), 5);
+        let mut decoder = input::Decoder::default();
+        let key = Event::Key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+        assert!(settle_carried(&mut app, &mut decoder, &key));
+        assert_eq!(app.carried_input.as_ref().unwrap().keys, b"\x02,name\rx");
     }
 
     #[test]

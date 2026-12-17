@@ -1672,5 +1672,14 @@ fn a_prompt_reads_what_came_with_its_shortcut_and_pastes_as_text() {
     wait_until(|| typed().contains("marker"));
     assert!(!typed().contains("name"), "{:?}", typed());
     assert_eq!(typed(), "marker\n");
+    // A lone Escape cancels at once, and a paste right after it is one.
+    workspace.send(b"\x02,");
+    workspace.wait_text("Tab name");
+    workspace.send(b"\x1b");
+    // Past the 30 ms an Escape waits for its rest; nothing shows it.
+    thread::sleep(Duration::from_millis(150));
+    workspace.send(b"\x1b[200~p\x1b[201~again\n");
+    wait_until(|| typed().contains("again"));
+    assert_eq!(typed(), "marker\n\x1b[200~p\x1b[201~again\n");
     workspace.quit();
 }
