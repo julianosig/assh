@@ -1078,7 +1078,7 @@ async fn prompt(
     footer: &mut crate::terminal::footer::Footer,
     screen: &vt100::Screen,
     terminal: Terminal<'_>,
-    unread: Unread<'_>,
+    (queue, paste): Unread<'_>,
     idle: &mut Idle,
 ) -> Result<Option<String>> {
     let display = terminal.1;
@@ -1091,7 +1091,11 @@ async fn prompt(
             () = idle.wait() => return Ok(None),
         }
     }
-    let answer = prompt_line(label, footer, screen, terminal, unread, idle).await;
+    // Alt+[ means nothing to a prompt, so `ESC [` may wait for the rest of
+    // a paste's opener as long as its third byte would.
+    paste.opener_from = 2;
+    let answer = prompt_line(label, footer, screen, terminal, (queue, paste), idle).await;
+    paste.opener_from = 0;
     // Locked meanwhile: the lock covers the screen, and a display that
     // stopped reading must not hold it back.
     if matches!(answer, Ok(None)) {
@@ -1176,18 +1180,7 @@ async fn finish_sequence(
                 queue.push_front(0x1b);
                 break;
             }
-            PromptRead::Byte(byte) => match sequence.next(byte) {
-                Step::More => {}
-                // A paste's opener, split where it looked like an Escape:
-                // it goes back whole, so the paste is read as one.
-                Step::Done if sequence == Sequence::Paste => {
-                    for &byte in b"\x1b[200~".iter().rev() {
-                        queue.push_front(byte);
-                    }
-                    break;
-                }
-                _ => break,
-            },
+            PromptRead::Byte(byte) if sequence.next(byte) == Step::More => {}
             PromptRead::Locked => return Ok(true),
             _ => break,
         }
@@ -1353,6 +1346,9 @@ struct PasteRouter {
     /// Whether the paste under way outgrew what is held, and is dropped to
     /// its end: `paste` keeps only what may be the start of that end.
     too_large: bool,
+    /// From how many bytes the start of a paste's opener waits as long as a
+    /// paste for its rest; 0 for the usual three.
+    opener_from: usize,
 }
 impl Drop for PasteRouter {
     /// What it held may be a password pasted into the shell.
@@ -1457,7 +1453,12 @@ impl PasteRouter {
         }
         // Three bytes of a paste's opener are not a key: the rest is waited
         // for as long as a paste's.
-        let wait = if self.candidate.len() >= 3 && b"\x1b[200~".starts_with(&self.candidate) {
+        let from = if self.opener_from == 0 {
+            3
+        } else {
+            self.opener_from
+        };
+        let wait = if self.candidate.len() >= from && b"\x1b[200~".starts_with(&self.candidate) {
             crate::ui::input::PASTE_STALL
         } else {
             std::time::Duration::from_millis(30)

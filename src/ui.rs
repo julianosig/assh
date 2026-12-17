@@ -499,11 +499,6 @@ impl App {
     /// Tab `i` could not be opened. It stays selected on the dashboard, not
     /// opened, so that `Ctrl+B`, `r` retries it at once and `Ctrl+B`, `x`
     /// removes it, however quickly each attempt fails.
-    fn failed_to_open(&mut self, i: usize, status: SessionStatus) {
-        self.sessions[i].fail(&self.config, status);
-        self.active = Some(i);
-        self.direct_requested = false;
-    }
     fn cycle(&mut self, delta: isize) {
         if !self.sessions.is_empty() {
             self.active = Some(
@@ -1110,6 +1105,15 @@ fn carried_key(key: &KeyEvent) -> Option<Vec<u8>> {
 
 /// Drops what was kept for a tab that will not get it, and the rest of a
 /// paste it began.
+/// Shows why tab `i` could not open. Nothing kept for it is kept on:
+/// a retry must not get what was typed while it could take nothing.
+fn failed_to_open(app: &mut App, decoder: &mut input::Decoder, i: usize, status: SessionStatus) {
+    app.sessions[i].fail(&app.config, status);
+    app.active = Some(i);
+    app.direct_requested = false;
+    drop_carried(app, decoder);
+}
+
 fn drop_carried(app: &mut App, decoder: &mut input::Decoder) {
     if let Some(mut carried) = app.carried_input.take() {
         decoder.drop_unfinished(&carried.keys, Instant::now());
@@ -1427,7 +1431,7 @@ pub async fn run(
                             ready
                         }
                         Err(error) => {
-                            app.failed_to_open(i, SessionStatus::CheckFailed(error.to_string()));
+                            failed_to_open(&mut app, &mut decoder, i, SessionStatus::CheckFailed(error.to_string()));
                             app.message = error.to_string();
                             false
                         }
@@ -1641,7 +1645,7 @@ pub async fn run(
                                 &app.config,
                                 &app.sessions[i].saved.host,
                             );
-                            app.failed_to_open(
+                            failed_to_open(&mut app, &mut decoder,
                                 i,
                                 SessionStatus::ResumeFailed {
                                     code: Some(code),
@@ -1692,7 +1696,7 @@ pub async fn run(
                         }
                         Ok(_) => app.active = None,
                         Err(error) => {
-                            app.failed_to_open(
+                            failed_to_open(&mut app, &mut decoder,
                                 i,
                                 SessionStatus::ResumeFailed {
                                     code: None,
@@ -1899,6 +1903,32 @@ mod tests {
         let key = Event::Key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
         assert!(settle_carried(&mut app, &mut decoder, &key));
         assert_eq!(app.carried_input.as_ref().unwrap().keys, b"\x02,name\rx");
+    }
+
+    #[test]
+    fn a_tab_that_fails_to_open_keeps_nothing_for_a_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 2);
+        let saved = app.sessions[1].saved.clone();
+        let tabs = tab_ids(&app.sessions);
+        app.carried_input = Some(Carried::new(&saved, b"\x1b[200~secret".to_vec(), tabs));
+        let mut decoder = input::Decoder::default();
+        failed_to_open(
+            &mut app,
+            &mut decoder,
+            1,
+            SessionStatus::CheckFailed("down".into()),
+        );
+        assert!(app.carried_input.is_none());
+        // The rest of the paste it began is dropped too.
+        decoder.feed(b"rest\x1b[201~w", Instant::now());
+        assert_eq!(
+            decoder.next(),
+            Some(Event::Key(KeyEvent::new(
+                KeyCode::Char('w'),
+                KeyModifiers::NONE
+            )))
+        );
     }
 
     #[test]

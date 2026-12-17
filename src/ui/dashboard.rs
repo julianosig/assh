@@ -1349,7 +1349,12 @@ mod tests {
             app.sessions.push(session);
         }
         app.save().unwrap();
-        app.failed_to_open(1, SessionStatus::CheckFailed("down".into()));
+        super::super::failed_to_open(
+            &mut app,
+            &mut super::super::input::Decoder::default(),
+            1,
+            SessionStatus::CheckFailed("down".into()),
+        );
         assert_eq!(app.active, Some(1));
         assert!(!app.direct_requested);
         // Its footer offers what works on it, and none of the dashboard's
@@ -1384,13 +1389,23 @@ mod tests {
         assert!(!app.sessions[1].stopped && !app.sessions[1].failed);
         // Typing reaches nothing while it is not connected, and Esc
         // returns to the dashboard.
-        app.failed_to_open(1, SessionStatus::CheckFailed("down".into()));
+        super::super::failed_to_open(
+            &mut app,
+            &mut super::super::input::Decoder::default(),
+            1,
+            SessionStatus::CheckFailed("down".into()),
+        );
         press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
         assert_eq!(app.active, Some(1));
         press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         assert_eq!(app.active, None);
         // Ctrl+B, x removes it, and only it.
-        app.failed_to_open(1, SessionStatus::CheckFailed("down".into()));
+        super::super::failed_to_open(
+            &mut app,
+            &mut super::super::input::Decoder::default(),
+            1,
+            SessionStatus::CheckFailed("down".into()),
+        );
         press(&mut app, KeyCode::Char('b'), KeyModifiers::CONTROL);
         press(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
         let saved = app.store.load().unwrap();

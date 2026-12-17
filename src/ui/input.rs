@@ -264,9 +264,9 @@ impl Decoder {
         // as a paste would.
         let wait = if self.drop_opener && self.opener_pending() {
             PASTE_STALL
-        } else if self.pending.len() >= 3 && PASTE_START.starts_with(&self.pending) {
-            // As long as a tab waits: a paste whose marker is lost would
-            // reach a tab as typed keys.
+        } else if self.pending.len() >= 2 && PASTE_START.starts_with(&self.pending) {
+            // As long as a paste waits: one whose marker is lost would reach
+            // a tab as typed keys. Alt+[ means nothing to the dashboard.
             PASTE_STALL
         } else {
             ESCAPE_WAIT
@@ -969,8 +969,14 @@ mod tests {
         assert!(decoder.next().is_none(), "too early");
         decoder.expire(now + ESCAPE_WAIT);
         assert_eq!(decoder.next(), Some(key(KeyCode::Esc, KeyModifiers::NONE)));
+        // `ESC [` may begin a paste's opener: it waits as a paste would.
         decoder.feed(b"\x1b[", now);
         decoder.expire(now + ESCAPE_WAIT);
+        assert!(decoder.next().is_none());
+        decoder.feed(b"200~x\x1b[201~", now + PASTE_STALL / 2);
+        assert_eq!(decoder.next(), Some(Event::Paste("x".into())));
+        decoder.feed(b"\x1b[", now);
+        decoder.expire(now + PASTE_STALL);
         assert_eq!(
             decoder.next(),
             Some(key(KeyCode::Char('['), KeyModifiers::ALT))
