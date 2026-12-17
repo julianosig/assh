@@ -212,6 +212,24 @@ fn check(vault: VaultFile, password: Zeroizing<String>) -> Check {
     }
 }
 
+/// A lock whose password is being checked, for as long as the runtime it
+/// was made on runs.
+#[cfg(test)]
+pub(super) fn checking() -> Lock {
+    let (send, result) = oneshot::channel();
+    let task = tokio::spawn(async move {
+        std::future::pending::<()>().await;
+        drop(send);
+    });
+    Lock {
+        checking: Some(Check {
+            result,
+            _task: Task(task),
+        }),
+        ..Lock::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

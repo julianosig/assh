@@ -835,6 +835,7 @@ async fn run_inner(
                 continue;
             }
             let pasted = paste.push(byte);
+            paste.begin_unsent(session.process.is_some());
             let state = paste.shared_state();
             if state != paste_shared {
                 paste_shared = state;
@@ -849,6 +850,12 @@ async fn run_inner(
                     continue;
                 }
                 if session.process.is_none() {
+                    continue;
+                }
+                if matches!(event, PasteEvent::Paste(_)) && std::mem::take(&mut paste.unsent) {
+                    if let PasteEvent::Paste(mut text) = event {
+                        zeroize::Zeroize::zeroize(&mut text);
+                    }
                     continue;
                 }
                 match event {
@@ -1391,6 +1398,9 @@ struct PasteRouter {
     /// dashboard, which waited on it as long as a paste: so does this tab,
     /// until it settles.
     inherited: bool,
+    /// Whether the paste under way began with no connection to send it to:
+    /// it is dropped at its end, even should one come back before then.
+    unsent: bool,
 }
 impl Drop for PasteRouter {
     /// What it held may be a password pasted into the shell.
@@ -1479,6 +1489,7 @@ impl PasteRouter {
             }
             if self.candidate == b"\x1b[200~" {
                 self.inherited = false;
+                self.unsent = false;
                 self.candidate.clear();
                 self.too_large = false;
                 self.paste = Some(vec![]);
@@ -1549,6 +1560,13 @@ impl PasteRouter {
             return Some(std::mem::take(&mut self.candidate));
         }
         None
+    }
+
+    /// Marks a paste that has just begun while nothing can receive it.
+    fn begin_unsent(&mut self, connected: bool) {
+        if !connected && self.paste.as_ref().is_some_and(Vec::is_empty) {
+            self.unsent = true;
+        }
     }
 
     /// Notes that the start of a paste's opener under way, if any, came
@@ -1721,6 +1739,26 @@ impl Replies {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_paste_begun_with_no_connection_stays_unsent() {
+        let mut router = PasteRouter::default();
+        for &byte in b"\x1b[200~" {
+            router.push(byte);
+            router.begin_unsent(false);
+        }
+        for &byte in b"ls\x1b[201~" {
+            router.push(byte);
+            router.begin_unsent(true);
+        }
+        assert!(router.unsent);
+        // The next one, begun connected, is sent.
+        for &byte in b"\x1b[200~" {
+            router.push(byte);
+            router.begin_unsent(true);
+        }
+        assert!(!router.unsent);
+    }
+
     #[test]
     fn an_opener_the_dashboard_waited_on_is_waited_on_here_too() {
         let mut router = PasteRouter::default();

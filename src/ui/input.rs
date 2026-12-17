@@ -544,6 +544,21 @@ impl Decoder {
 
     /// Wipes the decoded events before they go: a paste among them may
     /// hold a password.
+    /// Drops the pastes decoded and not yet taken, keeping the keys.
+    pub fn drop_queued_pastes(&mut self) {
+        let queued: Vec<Event> = self.events.drain(self.head..).collect();
+        for event in queued {
+            match event {
+                Event::Paste(mut text) => text.zeroize(),
+                event => self.events.push(event),
+            }
+        }
+        if self.head == self.events.len() {
+            self.events.clear();
+            self.head = 0;
+        }
+    }
+
     /// Drops the events decoded and not yet taken.
     pub fn clear_events(&mut self) {
         for event in &mut self.events {

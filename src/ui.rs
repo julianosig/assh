@@ -1275,14 +1275,21 @@ const DISCARD_READS: usize = 4096;
 /// dropped to its end, as is anything else typed then.
 fn own_paste(app: &App, decoder: &mut input::Decoder) {
     if app.lock.as_ref().is_some_and(lock::Lock::is_checking) {
-        decoder.drop_paste_at_lock();
+        // A lone Escape is a key, dropped as keys are then, and never
+        // joins what is typed after the lock.
+        if decoder.paste_begun() {
+            decoder.drop_paste_at_lock();
+        }
     } else if app.lock.is_some() {
         decoder.mark_at_lock();
-    } else if app.shows_failed_tab() && decoder.paste_begun() {
+    } else if app.shows_failed_tab() {
         // A tab that failed takes nothing, nor, should it come back before
-        // its end, the rest of a paste begun meanwhile; not even after keys
-        // decoded before it, as it may come back while they are read.
-        decoder.drop_paste();
+        // its end, a paste begun meanwhile; not even one read after keys,
+        // as it may come back while they are handled.
+        decoder.drop_queued_pastes();
+        if decoder.paste_begun() {
+            decoder.drop_paste();
+        }
     } else if decoder.has_events() {
         // Keys decoded before it come first: they may change whose it is.
     } else if app.input_pending() {
@@ -2070,6 +2077,34 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn an_escape_typed_while_the_password_is_checked_stays_a_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 1);
+        app.lock = Some(lock::checking());
+        let mut decoder = input::Decoder::default();
+        let now = Instant::now();
+        decoder.feed(b"\x1b", now);
+        own_paste(&app, &mut decoder);
+        decoder.expire(now + input::ESCAPE_WAIT);
+        assert_eq!(
+            decoder.next(),
+            Some(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)))
+        );
+        // A paste's opener then is still dropped to its end.
+        decoder.feed(b"\x1b[200~", now);
+        own_paste(&app, &mut decoder);
+        app.lock = None;
+        decoder.feed(b"secret\x1b[201~a", now + input::PASTE_STALL * 4);
+        assert_eq!(
+            decoder.next(),
+            Some(Event::Key(KeyEvent::new(
+                KeyCode::Char('a'),
+                KeyModifiers::NONE
+            )))
+        );
+    }
+
     #[test]
     fn a_paste_begun_on_a_failed_tab_never_reaches_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -2093,6 +2128,16 @@ mod tests {
         assert_eq!(decoder.next(), key(KeyCode::Char('a')));
         assert_eq!(decoder.next(), key(KeyCode::Char('b')));
         assert!(decoder.take_unfinished().is_empty());
+        // A whole paste read after keys is dropped too, before they are
+        // handled.
+        app.sessions[1].deferred_input = None;
+        let mut decoder = input::Decoder::default();
+        decoder.feed(b"ab\x1b[200~echo hi\x1b[201~", Instant::now());
+        own_paste(&app, &mut decoder);
+        app.sessions[1].deferred_input = Some(vec![]);
+        assert_eq!(decoder.next(), key(KeyCode::Char('a')));
+        assert_eq!(decoder.next(), key(KeyCode::Char('b')));
+        assert_eq!(decoder.next(), None);
         // A lone Escape is still the key that goes back.
         app.sessions[1].deferred_input = None;
         let mut decoder = input::Decoder::default();
