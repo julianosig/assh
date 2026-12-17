@@ -779,8 +779,29 @@ impl App {
                     // Marked, as a tab sends one: its lines never run as
                     // typed commands.
                     let mut text = format!("\x1b[200~{text}\x1b[201~");
-                    if let Err(error) = self.sessions[i].write(text.as_bytes()) {
-                        self.message = error.to_string();
+                    let saved = &self.sessions[i].saved;
+                    // Taken now, or held by the tab until it connects.
+                    let session = &self.sessions[i];
+                    if session.process.is_some() || session.deferred_input.is_some() {
+                        if let Err(error) = self.sessions[i].write(text.as_bytes()) {
+                            self.message = error.to_string();
+                        }
+                    } else {
+                        // Still opening: it waits for the tab, as what follows
+                        // a switch does.
+                        match &mut self.carried_input {
+                            Some(carried)
+                                if carried.host == saved.host && carried.name == saved.name =>
+                            {
+                                carried.keys.extend(text.as_bytes());
+                            }
+                            None => {
+                                let tabs = tab_ids(&self.sessions);
+                                self.carried_input =
+                                    Some(Carried::new(saved, text.as_bytes().to_vec(), tabs));
+                            }
+                            Some(_) => {}
+                        }
                     }
                     text.zeroize();
                 }
@@ -1556,17 +1577,16 @@ pub async fn run(
                         app.sessions[i].confirm_end(&app.config);
                     }
                     sync_ending(&app, &mut ending_saved);
-                    // At the lock, what the tab was reading is dropped to its
-                    // end; otherwise it is given up once it stops.
-                    let locked = matches!(result, Ok(crate::terminal::direct::Exit::Locked));
+                    // What the tab was reading began before any lock: it is
+                    // given up once it stops.
                     match paste_state.load(Ordering::Relaxed) {
                         0 => {}
                         state @ 1..10 => {
-                            decoder.drop_paste_under_way(usize::from(state - 1), locked)
+                            decoder.drop_paste_under_way(usize::from(state - 1), false)
                         }
                         state => decoder.drop_opener_under_way(
                             usize::from(state - 10),
-                            locked,
+                            false,
                             Instant::now(),
                         ),
                     }
@@ -1680,10 +1700,17 @@ pub async fn run(
                             }
                             // The rest of a paste on its way to a tab is that
                             // tab's, in the order it came.
-                            let taken = app
-                                .carried_input
-                                .as_mut()
-                                .map_or(0, |carried| carried.take_paste_rest(&bytes[..read]));
+                            let taken = match app.carried_input.as_mut() {
+                                Some(carried) => {
+                                    // Begun with the shortcut, it is the tab's
+                                    // with what follows.
+                                    if carried.shortcut {
+                                        carried.keys.extend(decoder.take_unfinished());
+                                    }
+                                    carried.take_paste_rest(&bytes[..read])
+                                }
+                                None => 0,
+                            };
                             // A paste too large to send is dropped to its end
                             // here, as a tab would.
                             if app.carried_input.as_ref().is_some_and(|carried| {
@@ -1827,6 +1854,17 @@ mod tests {
         let key = Event::Key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
         assert!(settle_carried(&mut app, &mut decoder, &key));
         assert_eq!(app.carried_input.as_ref().unwrap().keys, b"\x02,name\rx");
+    }
+
+    #[test]
+    fn a_paste_for_a_tab_still_opening_waits_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 2);
+        app.active = Some(1);
+        app.event(Event::Paste("ls\nrm".into())).unwrap();
+        let carried = app.carried_input.as_ref().unwrap();
+        assert_eq!(carried.name, "assh-1");
+        assert_eq!(carried.keys, b"\x1b[200~ls\nrm\x1b[201~");
     }
 
     #[test]

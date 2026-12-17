@@ -1681,5 +1681,15 @@ fn a_prompt_reads_what_came_with_its_shortcut_and_pastes_as_text() {
     workspace.send(b"\x1b[200~p\x1b[201~again\n");
     wait_until(|| typed().contains("again"));
     assert_eq!(typed(), "marker\n\x1b[200~p\x1b[201~again\n");
+    // A sequence cut short by a paste cancels, and the paste stays one.
+    workspace.send(b"\x02,");
+    workspace.wait_text("Tab name");
+    workspace.send(b"\x1b[1\x1b[200~a\nb\x1b[201~third\n");
+    wait_until(|| typed().contains("third"));
+    assert!(
+        typed().ends_with("again\n\x1b[200~a\nb\x1b[201~third\n"),
+        "{:?}",
+        typed()
+    );
     workspace.quit();
 }

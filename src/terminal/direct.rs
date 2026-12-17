@@ -1235,7 +1235,11 @@ async fn prompt_line(
             // A lone Escape cancels at once.
             PasteEvent::Bytes(keys) if keys == [27] => return Ok(Some(String::new())),
             PasteEvent::Bytes(keys) if keys.first() == Some(&27) => {
-                if finish_sequence(&keys[1..], queue, input, idle).await? {
+                // Cut short by a fresh Escape the paste handling holds: that
+                // one is not this sequence's, and may open a paste.
+                if paste.candidate.is_empty()
+                    && finish_sequence(&keys[1..], queue, input, idle).await?
+                {
                     return Ok(None);
                 }
                 return Ok(Some(String::new()));

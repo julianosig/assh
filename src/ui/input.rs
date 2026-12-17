@@ -273,6 +273,8 @@ impl Decoder {
         // Begun at the lock, it is dropped to its end, never given up.
         if self.at_lock && (self.paste.is_some() || self.long_opener_pending()) {
             self.at_lock = false;
+            // Also one already dropped for its size.
+            self.lock_drop = true;
             self.drop_paste_at_lock();
             return;
         }
@@ -537,7 +539,8 @@ impl Decoder {
     pub fn discard(&mut self) {
         self.clear_events();
         self.keep_trailing_opener();
-        self.drop_paste_at_lock();
+        // Only what began at the lock is dropped however late it ends.
+        self.drop_paste_for(self.at_lock);
     }
 
     /// Takes up the start of a paste's opening marker that a tab had read
@@ -1119,6 +1122,7 @@ mod tests {
         let mut decoder = Decoder::default();
         let now = Instant::now();
         decoder.feed(b"\x1b[200~secret", now);
+        decoder.mark_at_lock();
         decoder.discard();
         assert!(decoder.escape_deadline().is_none());
         decoder.expire(now + PASTE_STALL * 100);
@@ -1135,6 +1139,7 @@ mod tests {
         // Also from an opener that had begun.
         let mut decoder = Decoder::default();
         decoder.feed(b"\x1b[20", now);
+        decoder.mark_at_lock();
         decoder.discard();
         assert!(decoder.escape_deadline().is_none());
         decoder.expire(now + PASTE_STALL * 100);
@@ -1445,5 +1450,32 @@ mod tests {
         reader.feed(b"\x1b[200~secret\x1b[201~", Instant::now());
         assert!(reader.events.is_empty());
         assert_eq!(handoff_state(&vec![b'a'; 100_000]), 0);
+    }
+
+    #[test]
+    fn only_a_paste_begun_at_the_lock_is_dropped_however_long_it_stops() {
+        let now = Instant::now();
+        // Begun before the lock: given up once it stops.
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b[200~secret", now);
+        decoder.discard();
+        decoder.expire(now + PASTE_STALL * 2);
+        decoder.feed(b"w", now + PASTE_STALL * 2);
+        assert_eq!(
+            decoder.next(),
+            Some(key(KeyCode::Char('w'), KeyModifiers::NONE))
+        );
+        // Begun at the lock and past the size limit: dropped to its end.
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b[200~", now);
+        decoder.mark_at_lock();
+        decoder.feed(&vec![b'a'; PASTE_LIMIT + PASTE_END.len()], now);
+        decoder.expire(now + PASTE_STALL * 2);
+        decoder.expire(now + PASTE_STALL * 4);
+        decoder.feed(b"late\x1b[201~w", now + PASTE_STALL * 4);
+        assert_eq!(
+            decoder.next(),
+            Some(key(KeyCode::Char('w'), KeyModifiers::NONE))
+        );
     }
 }
