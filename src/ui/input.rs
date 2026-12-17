@@ -14,9 +14,6 @@ use zeroize::Zeroize;
 /// A lone Escape is the key once this long passes without the rest of a
 /// sequence, as a terminal sends a sequence in one go.
 pub const ESCAPE_WAIT: Duration = Duration::from_millis(30);
-/// How long the start of a paste's opening marker waits for its rest: a
-/// paste whose marker is lost would reach a tab as typed keys.
-const OPENER_WAIT: Duration = Duration::from_secs(1);
 /// A paste that receives nothing for this long has stopped for good: it
 /// is dropped, and what comes next is keys again. A terminal sends a
 /// paste in one go.
@@ -71,6 +68,8 @@ pub struct Decoder {
     overflow: bool,
     /// Whether a paste outgrew `PASTE_LIMIT` since this was last asked.
     too_large: bool,
+    /// How many bytes the paste under way has received.
+    paste_bytes: usize,
     /// Whether every paste is dropped and no event kept, for a decoder
     /// that only follows where input ends (see `follow`).
     drop_all: bool,
@@ -115,11 +114,17 @@ impl Decoder {
         }
         for &byte in bytes {
             if let Some(paste) = &mut self.paste {
-                // Dropped, or past the limit, only the end marker is looked
-                // for: what came before it is wiped.
-                if self.dropping || paste.len() >= PASTE_LIMIT + PASTE_END.len() {
-                    self.too_large |= !self.dropping;
+                // Past the limit it is dropped, and told, once. More bytes
+                // than the limit and a partial end marker can hold are over
+                // it, whatever is kept of them.
+                if self.paste_bytes == PASTE_LIMIT + PASTE_END.len() {
+                    self.too_large |= !self.dropping || self.drop_all;
                     self.dropping = true;
+                }
+                self.paste_bytes = self.paste_bytes.saturating_add(1);
+                // Dropped, only the end marker is looked for: what came
+                // before it is wiped.
+                if self.dropping {
                     let excess = paste.len().saturating_sub(PASTE_END.len() - 1);
                     paste[..excess].zeroize();
                     paste.drain(..excess);
@@ -205,6 +210,7 @@ impl Decoder {
                     let rest = std::mem::take(&mut self.pending);
                     self.pending_since = None;
                     self.paste = Some(vec![]);
+                    self.paste_bytes = 0;
                     self.paste_since = Some(now);
                     self.dropping = std::mem::take(&mut self.drop_opener) || self.drop_all;
                     if self.dropping {
@@ -259,7 +265,9 @@ impl Decoder {
         let wait = if self.drop_opener && self.opener_pending() {
             PASTE_STALL
         } else if self.pending.len() >= 3 && PASTE_START.starts_with(&self.pending) {
-            OPENER_WAIT
+            // As long as a tab waits: a paste whose marker is lost would
+            // reach a tab as typed keys.
+            PASTE_STALL
         } else {
             ESCAPE_WAIT
         };
@@ -583,6 +591,7 @@ impl Decoder {
         self.drop_opener = false;
         self.keep_opener = false;
         self.paste = Some(PASTE_END[..matched.min(PASTE_END.len() - 1)].to_vec());
+        self.paste_bytes = 0;
         self.paste_since = Some(Instant::now());
         self.dropped_since = Some(Instant::now());
         self.dropping = true;
@@ -1535,5 +1544,28 @@ mod tests {
         decoder.feed(&paste, now);
         assert!(decoder.take_too_large());
         assert_eq!(decoder.next(), None);
+    }
+
+    #[test]
+    fn an_opener_waits_as_long_as_a_tab_waits_and_the_drain_owns_new_pastes() {
+        let now = Instant::now();
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b[2", now);
+        decoder.expire(now + PASTE_STALL * 3 / 4);
+        decoder.feed(b"00~x\x1b[201~", now + PASTE_STALL * 3 / 4);
+        assert_eq!(decoder.next(), Some(Event::Paste("x".into())));
+        // A read at the lock that ends one paste and begins another: the
+        // second is the lock's, dropped to its end however late.
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b[200~first", now);
+        decoder.discard();
+        decoder.feed(b"\x1b[201~\x1b[200~second", now);
+        decoder.discard_at_lock();
+        decoder.expire(now + PASTE_STALL * 10);
+        decoder.feed(b"late\x1b[201~w", now + PASTE_STALL * 10);
+        assert_eq!(
+            decoder.next(),
+            Some(key(KeyCode::Char('w'), KeyModifiers::NONE))
+        );
     }
 }

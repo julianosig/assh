@@ -938,9 +938,10 @@ struct Carried {
     until: Instant,
     /// Follows `keys` to tell where a paste they begin ends.
     reader: input::Decoder,
-    /// Whether `keys` hold a further shortcut: the tab reads it, and what
-    /// comes after it, so all of that is kept for the tab in order.
-    shortcut: bool,
+    /// Where in `keys` a further shortcut begins, outside a paste: the tab
+    /// reads it, and what comes after it, so all of that is kept for the
+    /// tab in order.
+    shortcut: Option<usize>,
     /// The tabs, by host and name, when `keys` were kept: a shortcut in
     /// them means a tab of this list, and nothing else.
     tabs: Vec<(String, String)>,
@@ -955,45 +956,64 @@ fn tab_ids(sessions: &[Session]) -> Vec<(String, String)> {
 }
 
 impl Carried {
-    fn new(saved: &SavedSession, keys: Vec<u8>, tabs: Vec<(String, String)>) -> Self {
-        let mut reader = input::Decoder::follower();
-        reader.feed(&keys, Instant::now());
-        reader.follow(&[], Instant::now());
+    fn new(saved: &SavedSession, mut keys: Vec<u8>, tabs: Vec<(String, String)>) -> Self {
         let mut carried = Self {
             host: saved.host.clone(),
             name: saved.name.clone(),
-            keys,
+            keys: Vec::new(),
             until: Instant::now() + CARRIED_FOR,
-            reader,
-            shortcut: false,
+            reader: input::Decoder::follower(),
+            shortcut: None,
             tabs,
         };
-        carried.shortcut = carried.plain_len() < carried.keys.len();
+        carried.push(&keys);
+        keys.zeroize();
         carried
     }
+
+    /// Keeps `bytes` after what is kept, noting where a shortcut's prefix
+    /// outside a paste or a sequence first comes.
+    fn push(&mut self, bytes: &[u8]) {
+        let now = Instant::now();
+        let mut rest = bytes;
+        while self.shortcut.is_none()
+            && let Some(at) = rest
+                .iter()
+                .position(|byte| crate::terminal::direct::PREFIX_BYTES.contains(byte))
+        {
+            self.reader.feed(&rest[..at], now);
+            if !self.reader.under_way() {
+                self.shortcut = Some(self.keys.len() + (bytes.len() - rest.len()) + at);
+            }
+            self.reader.feed(&rest[at..=at], now);
+            rest = &rest[at + 1..];
+        }
+        self.reader.feed(rest, now);
+        self.keys.extend(bytes);
+    }
+
     /// How much of `keys` comes before a shortcut's prefix outside a paste.
     fn plain_len(&self) -> usize {
-        let mut reader = input::Decoder::follower();
-        for (at, &byte) in self.keys.iter().enumerate() {
-            if crate::terminal::direct::PREFIX_BYTES.contains(&byte) && !reader.under_way() {
-                return at;
-            }
-            reader.feed(&[byte], Instant::now());
-        }
-        self.keys.len()
+        self.shortcut.unwrap_or(self.keys.len())
     }
 
     /// Takes from `bytes` the rest of a paste, or of its opener, that
     /// `keys` end in, up to its end, and says how many bytes it took: what
-    /// follows is the dashboard's again.
+    /// follows is the dashboard's again. After a shortcut, all of it.
     fn take_paste_rest(&mut self, bytes: &[u8]) -> usize {
-        let taken = if self.shortcut {
-            bytes.len()
-        } else {
-            self.reader.follow(bytes, Instant::now())
-        };
+        if self.shortcut.is_some() {
+            self.push(bytes);
+            return bytes.len();
+        }
+        let taken = self.reader.follow(bytes, Instant::now());
         self.keys.extend(&bytes[..taken]);
         taken
+    }
+
+    /// Whether a paste in what is kept outgrew what may be sent, or all of
+    /// it outgrew what is kept.
+    fn too_large(&mut self) -> bool {
+        self.reader.take_too_large() || self.keys.len() > 4 * input::PASTE_LIMIT
     }
 }
 
@@ -1013,7 +1033,7 @@ fn take_carried(
             if carried.host == saved.host
                 && carried.name == saved.name
                 && now < carried.until
-                && (!carried.shortcut || carried.tabs == tabs) =>
+                && (carried.shortcut.is_none() || carried.tabs == tabs) =>
         {
             Ok(carried.keys)
         }
@@ -1034,7 +1054,7 @@ fn hand_over(mut keys: Vec<u8>, decoder: &mut input::Decoder) -> Vec<u8> {
 /// event leaves the tab (Esc, q) or belongs to the lock. Says whether the
 /// event went along with it, and is not the dashboard's.
 fn settle_carried(app: &mut App, decoder: &mut input::Decoder, event: &Event) -> bool {
-    let Some(carried) = &mut app.carried_input else {
+    let Some(carried) = &app.carried_input else {
         return false;
     };
     let leaves = app.lock.is_some()
@@ -1049,17 +1069,27 @@ fn settle_carried(app: &mut App, decoder: &mut input::Decoder, event: &Event) ->
     });
     // After a shortcut kept for the tab, what was decoded with it is that
     // tab's too: it goes along, in order, as the terminal would send it.
-    if app.lock.is_none() && (carried.shortcut || (waiting && !leaves)) {
+    if app.lock.is_none() && (carried.shortcut.is_some() || (waiting && !leaves)) {
+        // A tab number, and the Enter it reserves, are the dashboard's.
+        if let Event::Key(key) = event
+            && app.tab_number_key(key.code)
+        {
+            return true;
+        }
+        let Some(carried) = &mut app.carried_input else {
+            return true;
+        };
         match event {
             Event::Key(key) => {
-                if let Some(bytes) = encode_key(*key, false) {
-                    carried.keys.extend(bytes);
+                if let Some(mut bytes) = carried_key(key) {
+                    carried.push(&bytes);
+                    bytes.zeroize();
                 }
             }
             Event::Paste(text) => {
-                carried.keys.extend(b"\x1b[200~");
-                carried.keys.extend(text.as_bytes());
-                carried.keys.extend(b"\x1b[201~");
+                let mut bytes = format!("\x1b[200~{text}\x1b[201~").into_bytes();
+                carried.push(&bytes);
+                bytes.zeroize();
             }
             _ => {}
         }
@@ -1088,6 +1118,18 @@ fn settle_carried(app: &mut App, decoder: &mut input::Decoder, event: &Event) ->
         _ => drop_carried(app, decoder),
     }
     false
+}
+
+/// The bytes the terminal sends for `key`, as a tab reads them: Ctrl+Space
+/// and Ctrl+@, the other shortcut prefix, are a NUL.
+fn carried_key(key: &KeyEvent) -> Option<Vec<u8>> {
+    let nul = key.code == KeyCode::Null
+        || (key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char(' ') | KeyCode::Char('@')));
+    if nul {
+        return Some(vec![0]);
+    }
+    encode_key(*key, false)
 }
 
 /// Drops what was kept for a tab that will not get it, and the rest of a
@@ -1162,15 +1204,12 @@ fn discard_input(
         for _ in 0..DISCARD_READS {
             match terminal.try_read(bytes)? {
                 Some(read) if read > 0 => {
-                    // What begins in it began at the lock: dropped to its end.
-                    let fresh = !decoder.under_way();
+                    // What begins in it began at the lock: dropped to its
+                    // end. What was under way before was dropped above, and
+                    // keeps that.
                     decoder.feed(&bytes[..read], Instant::now());
                     bytes[..read].zeroize();
-                    if fresh {
-                        decoder.discard_at_lock();
-                    } else {
-                        decoder.discard();
-                    }
+                    decoder.discard_at_lock();
                 }
                 _ => break,
             }
@@ -1718,7 +1757,7 @@ pub async fn run(
                                 Some(carried) => {
                                     // Begun with the shortcut, it is the tab's
                                     // with what follows.
-                                    if carried.shortcut {
+                                    if carried.shortcut.is_some() {
                                         carried.keys.extend(decoder.take_unfinished());
                                     }
                                     // One the dashboard holds back is its own
@@ -1733,9 +1772,7 @@ pub async fn run(
                             };
                             // A paste too large to send is dropped to its end
                             // here, as a tab would.
-                            if app.carried_input.as_ref().is_some_and(|carried| {
-                                carried.keys.len() > input::PASTE_LIMIT
-                            }) {
+                            if app.carried_input.as_mut().is_some_and(Carried::too_large) {
                                 drop_carried(&mut app, &mut decoder);
                                 app.message = app.text.term.paste_too_large.into();
                             }
@@ -1898,6 +1935,41 @@ mod tests {
     }
 
     #[test]
+    fn what_a_tab_still_opening_gets_keeps_its_shortcuts_and_bounds() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 2);
+        app.active = Some(1);
+        app.event(Event::Paste("one".into())).unwrap();
+        let mut decoder = input::Decoder::default();
+        // Ctrl+Space is the NUL prefix, and makes what follows a shortcut,
+        // read against the tabs as they are now.
+        let space = Event::Key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::CONTROL));
+        assert!(settle_carried(&mut app, &mut decoder, &space));
+        let carried = app.carried_input.as_ref().unwrap();
+        assert!(carried.keys.ends_with(b"\x00"));
+        assert_eq!(carried.shortcut, Some(carried.keys.len() - 1));
+        let saved = app.sessions[1].saved.clone();
+        let fewer = tab_ids(&app.sessions[..1]);
+        assert!(take_carried(&mut app.carried_input, &saved, &fewer, Instant::now()).is_err());
+        // The Enter a number reserves is the number's, not the tab's.
+        app.event(Event::Paste("two".into())).unwrap();
+        app.late_enter = Some(Instant::now() + LATE_ENTER);
+        let enter = Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(settle_carried(&mut app, &mut decoder, &enter));
+        assert!(!app.carried_input.as_ref().unwrap().keys.contains(&b'\r'));
+        // A paste kept counts by itself against the limit.
+        let mut whole = b"\x1b[200~".to_vec();
+        whole.extend(vec![b'a'; input::PASTE_LIMIT]);
+        whole.extend(b"\x1b[201~");
+        let mut carried = Carried::new(&saved, whole.clone(), vec![]);
+        carried.push(&whole);
+        assert!(!carried.too_large());
+        whole.insert(6, b'a');
+        carried.push(&whole);
+        assert!(carried.too_large());
+    }
+
+    #[test]
     fn keys_after_a_number_reach_only_their_tab_and_only_soon() {
         let tab = |host: &str, name: &str| SavedSession {
             host: host.into(),
@@ -1912,7 +1984,7 @@ mod tests {
                 keys: b"ls\r".to_vec(),
                 until: now + CARRIED_FOR,
                 reader: input::Decoder::follower(),
-                shortcut: false,
+                shortcut: None,
                 tabs: vec![],
             })
         };
