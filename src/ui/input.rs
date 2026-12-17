@@ -161,6 +161,7 @@ impl Decoder {
                 self.pending.clear();
                 self.drop_opener = false;
                 self.lock_drop = false;
+                self.at_lock = false;
             }
             match (self.pending.as_slice(), byte) {
                 // An eight-bit control, as a raw byte or encoded in UTF-8,
@@ -387,9 +388,10 @@ impl Decoder {
     /// `pending`, as begun while the lock is shown. A lone Escape is left
     /// alone: it is a key at the lock.
     pub fn mark_at_lock(&mut self) {
-        // One dropped since before is not the lock's.
-        if (self.paste.is_some() && !self.dropping)
-            || (self.long_opener_pending() && !self.drop_opener)
+        // One dropped since before is not the lock's. A lone Escape is
+        // still the lock's Esc should nothing follow it, but an opener it
+        // turns out to begin is the lock's.
+        if (self.paste.is_some() && !self.dropping) || (self.opener_pending() && !self.drop_opener)
         {
             self.at_lock = true;
         }

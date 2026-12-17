@@ -1275,11 +1275,9 @@ const DISCARD_READS: usize = 4096;
 /// dropped to its end, as is anything else typed then.
 fn own_paste(app: &App, decoder: &mut input::Decoder) {
     if app.lock.as_ref().is_some_and(lock::Lock::is_checking) {
-        // A lone Escape is a key, dropped as keys are then, and never
-        // joins what is typed after the lock.
-        if decoder.paste_begun() {
-            decoder.drop_paste_at_lock();
-        }
+        // A lone Escape too, as the opener it may begin: should it not be
+        // one, what follows is still read by itself.
+        decoder.drop_paste_at_lock();
     } else if app.lock.is_some() {
         decoder.mark_at_lock();
     } else if app.shows_failed_tab() && decoder.paste_begun() {
@@ -2086,31 +2084,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_escape_typed_while_the_password_is_checked_stays_a_key() {
+    async fn an_escape_typed_at_the_lock_is_its_whenever_the_lock_ends() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = dashboard_with_tabs(dir.path(), 1);
+        let now = Instant::now();
+        let a = Some(Event::Key(KeyEvent::new(
+            KeyCode::Char('a'),
+            KeyModifiers::NONE,
+        )));
+        // While the password is checked: a key after it is read by itself.
         app.lock = Some(lock::checking());
         let mut decoder = input::Decoder::default();
-        let now = Instant::now();
         decoder.feed(b"\x1b", now);
         own_paste(&app, &mut decoder);
-        decoder.expire(now + input::ESCAPE_WAIT);
-        assert_eq!(
-            decoder.next(),
-            Some(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)))
-        );
-        // A paste's opener then is still dropped to its end.
-        decoder.feed(b"\x1b[200~", now);
-        own_paste(&app, &mut decoder);
-        app.lock = None;
-        decoder.feed(b"secret\x1b[201~a", now + input::PASTE_STALL * 4);
-        assert_eq!(
-            decoder.next(),
-            Some(Event::Key(KeyEvent::new(
-                KeyCode::Char('a'),
-                KeyModifiers::NONE
-            )))
-        );
+        assert_eq!(decoder.escape_deadline(), Some(now + input::PASTE_STALL));
+        decoder.feed(b"a", now);
+        assert_eq!(decoder.next(), a);
+        // The opener it begins is the lock's, its paste dropped to its end
+        // however late, whether the lock ends while it is checked or the
+        // drain at unlock finds it still waiting.
+        for checking in [true, false] {
+            app.lock = Some(if checking {
+                lock::checking()
+            } else {
+                lock::Lock::default()
+            });
+            let mut decoder = input::Decoder::default();
+            decoder.feed(b"\x1b", now);
+            own_paste(&app, &mut decoder);
+            app.lock = None;
+            if !checking {
+                decoder.discard();
+            }
+            decoder.feed(b"[200~", now + input::PASTE_STALL / 2);
+            decoder.expire(now + input::PASTE_STALL * 4);
+            decoder.feed(b"secret\x1b[201~a", now + input::PASTE_STALL * 4);
+            assert_eq!(decoder.next(), a, "checking: {checking}");
+        }
     }
 
     #[test]

@@ -237,6 +237,9 @@ async fn run_inner(
     // Whether what is skipped began in what the dashboard handed over: an
     // opener in it goes back to the paste handling as one waited on long.
     let mut skipped_handed = false;
+    // Whether it began with no connection: an opener in it goes back as
+    // one that cannot be sent, should the connection come back meanwhile.
+    let mut skipped_unsent = false;
     // When an Esc that may be a key of its own arrived; if nothing follows it
     // soon, it was the key, and it cancels the number.
     let mut number_escape: Option<Instant> = None;
@@ -493,8 +496,10 @@ async fn run_inner(
                     // Staying here, the opener goes back to this tab's paste
                     // handling, so the paste's rest is read as a paste.
                     if let Some(len) = opener {
+                        paste.began_unsent = skipped_unsent;
                         for &byte in &b"\x1b[200~"[..usize::from(len)] {
                             paste.push(byte);
+                            paste.begin_unsent(session.process.is_some());
                         }
                         if skipped_handed {
                             paste.inherit();
@@ -592,6 +597,7 @@ async fn run_inner(
                     number_escape = None;
                     tab_number = None;
                     footer.invalidate();
+                    paste.began_unsent = skipped_unsent;
                     for &byte in b"\x1b[200~".iter().rev() {
                         queue.push_front(byte);
                     }
@@ -622,6 +628,7 @@ async fn run_inner(
                 } else {
                     skipping = Some((Sequence::Start, 0));
                     skipped_handed = handed;
+                    skipped_unsent = session.process.is_none();
                     number_escape = Some(Instant::now());
                     continue;
                 }
@@ -1401,6 +1408,9 @@ struct PasteRouter {
     /// Whether the paste under way began with no connection to send it to:
     /// it is dropped at its end, even should one come back before then.
     unsent: bool,
+    /// Whether the opener about to be given back, set aside by a number,
+    /// began with no connection.
+    began_unsent: bool,
 }
 impl Drop for PasteRouter {
     /// What it held may be a password pasted into the shell.
@@ -1570,8 +1580,11 @@ impl PasteRouter {
     /// coming back before its end does not make it sent.
     fn begin_unsent(&mut self, connected: bool) {
         let opener = !self.candidate.is_empty() && b"\x1b[200~".starts_with(&self.candidate);
-        if !connected && (opener || self.paste.as_ref().is_some_and(Vec::is_empty)) {
-            self.unsent = true;
+        if opener || self.paste.as_ref().is_some_and(Vec::is_empty) {
+            if !connected || self.began_unsent {
+                self.unsent = true;
+            }
+            self.began_unsent = false;
         }
     }
 
@@ -1766,6 +1779,14 @@ mod tests {
             }
             assert!(router.unsent, "split at {split}");
         }
+        // So is one set aside unconnected and given back once connected.
+        let mut router = PasteRouter::default();
+        router.began_unsent = true;
+        for &byte in b"\x1b[2" {
+            router.push(byte);
+            router.begin_unsent(true);
+        }
+        assert!(router.unsent && !router.began_unsent);
         // The next one, begun connected, is sent.
         for &byte in b"\x1b[200~" {
             router.push(byte);
