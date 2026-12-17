@@ -1646,3 +1646,26 @@ fn an_escape_after_the_prefix_still_opens_a_paste() {
     );
     workspace.quit();
 }
+
+#[test]
+fn a_prompt_reads_what_came_with_its_shortcut_and_pastes_as_text() {
+    let dir = fixture(
+        "#!/bin/sh\nprintf 'READY\\r\\n'\nexec cat >> \"$ASSH_TEST_DIR/typed\"\n",
+        false,
+    );
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text("Tab 0 · 1 open");
+    let typed = || fs::read_to_string(dir.path().join("typed")).unwrap_or_default();
+    // The shortcut and the name in one read: the name is the prompt's.
+    workspace.send(b"\x02,first-name\r");
+    wait_until(|| history(dir.path()).contains("first-name"));
+    // A paste into the prompt is text, its lines joined, and runs nothing.
+    workspace.send(b"\x02,");
+    workspace.wait_text("Tab name");
+    workspace.send(b"\x1b[200~pasted\nname\x1b[201~\r");
+    wait_until(|| history(dir.path()).contains("pastedname"));
+    workspace.send(b"marker\n");
+    wait_until(|| typed().contains("marker"));
+    assert!(!typed().contains("name"), "{:?}", typed());
+    workspace.quit();
+}

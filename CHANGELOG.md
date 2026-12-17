@@ -86,6 +86,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   moving bar and the amount dropped shows meanwhile. Any other paste that
   stops for two seconds without its end is dropped, in the dashboard and
   in a tab, so the keys typed next work.
+- A paste into a tab larger than 64 MiB is dropped up to its end, with a
+  notice, instead of reaching the shell as typed keys. A paste sent with
+  `Ctrl+B` and a tab switch, or into the rename and download prompts,
+  stays a paste: an Escape right after `Ctrl+B` no longer swallows the
+  start of one, and a prompt takes a paste as text, its lines joined.
 - Keys that arrive behind replies the terminal sends by itself, such as
   cursor positions, no longer wait in the dashboard to act later: an
   Enter there could open a tab when the dashboard came back, and a `q`

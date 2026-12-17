@@ -160,6 +160,7 @@ pub static TEXT: Text = Text {
         name_saved: "name saved",
         rename_error: |error: &str| format!("could not rename: {error}"),
         unknown_shortcut: "Unknown shortcut. See the keys below.",
+        paste_too_large: "Paste too large to send: it was dropped.",
         tab_name_prompt: |current: &str| format!("Tab name (current: {current}): "),
         tab_number: |digits: &str| {
             format!("Tab {digits}▏ · opens in a moment, or Enter · Esc cancels")

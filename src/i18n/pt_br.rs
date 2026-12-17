@@ -164,6 +164,7 @@ pub static TEXT: Text = Text {
         name_saved: "nome salvo",
         rename_error: |error: &str| format!("erro ao renomear: {error}"),
         unknown_shortcut: "Atalho desconhecido. Veja as teclas abaixo.",
+        paste_too_large: "Colagem grande demais para enviar: foi descartada.",
         tab_name_prompt: |current: &str| format!("Nome da aba (atual: {current}): "),
         tab_number: |digits: &str| {
             format!("Aba {digits}▏ · abre em instantes, ou Enter · Esc cancela")

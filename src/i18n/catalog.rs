@@ -167,6 +167,7 @@ pub struct Term {
     pub name_saved: &'static str,
     pub rename_error: fn(&str) -> String,
     pub unknown_shortcut: &'static str,
+    pub paste_too_large: &'static str,
     pub tab_name_prompt: fn(&str) -> String,
     pub tab_number: fn(&str) -> String,
     pub no_such_tab: fn(&str) -> String,

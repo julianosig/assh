@@ -912,10 +912,21 @@ struct Carried {
     /// Whether `keys` hold a further shortcut: the tab reads it, and what
     /// comes after it, so all of that is kept for the tab in order.
     shortcut: bool,
+    /// The tabs, by host and name, when `keys` were kept: a shortcut in
+    /// them means a tab of this list, and nothing else.
+    tabs: Vec<(String, String)>,
+}
+
+/// The tabs, by host and name, in their order.
+fn tab_ids(sessions: &[Session]) -> Vec<(String, String)> {
+    sessions
+        .iter()
+        .map(|session| (session.saved.host.clone(), session.saved.name.clone()))
+        .collect()
 }
 
 impl Carried {
-    fn new(saved: &SavedSession, keys: Vec<u8>) -> Self {
+    fn new(saved: &SavedSession, keys: Vec<u8>, tabs: Vec<(String, String)>) -> Self {
         let mut reader = input::Decoder::follower();
         reader.feed(&keys, Instant::now());
         reader.follow(&[], Instant::now());
@@ -926,6 +937,7 @@ impl Carried {
             until: Instant::now() + CARRIED_FOR,
             reader,
             shortcut: false,
+            tabs,
         };
         carried.shortcut = carried.plain_len() < carried.keys.len();
         carried
@@ -962,11 +974,17 @@ impl Carried {
 fn take_carried(
     carried: &mut Option<Carried>,
     saved: &SavedSession,
+    tabs: &[(String, String)],
     now: Instant,
 ) -> Result<Vec<u8>, Vec<u8>> {
     match carried.take() {
+        // A shortcut kept is read against the tabs as they were: once they
+        // change, a number may mean another server, so it is dropped.
         Some(carried)
-            if carried.host == saved.host && carried.name == saved.name && now < carried.until =>
+            if carried.host == saved.host
+                && carried.name == saved.name
+                && now < carried.until
+                && (!carried.shortcut || carried.tabs == tabs) =>
         {
             Ok(carried.keys)
         }
@@ -1033,7 +1051,8 @@ fn carry_rest(app: &mut App, decoder: &mut input::Decoder, rest: Vec<u8>) {
         decoder.drop_unfinished(&rest, Instant::now());
         return;
     };
-    app.carried_input = Some(Carried::new(&app.sessions[index].saved, rest));
+    let tabs = tab_ids(&app.sessions);
+    app.carried_input = Some(Carried::new(&app.sessions[index].saved, rest, tabs));
 }
 
 /// How long keys typed after a tab number wait for the tab to open.
@@ -1350,7 +1369,9 @@ pub async fn run(
                     // it: keys kept longer would no longer be meant for it.
                     // A paste they began and will not deliver is dropped to
                     // its end before any tab opens.
-                    let keys = match take_carried(&mut app.carried_input, &saved, Instant::now()) {
+                    let tabs = tab_ids(&app.sessions);
+                    let keys = match take_carried(&mut app.carried_input, &saved, &tabs, Instant::now())
+                    {
                         Ok(keys) => keys,
                         Err(mut keys) => {
                             decoder.drop_unfinished(&keys, Instant::now());
@@ -1719,7 +1740,7 @@ mod tests {
             title: None,
         };
         // A whole paste came with the switch; the next read starts another.
-        let carried = Carried::new(&saved, b"\x1b[200~one\x1b[201~".to_vec());
+        let carried = Carried::new(&saved, b"\x1b[200~one\x1b[201~".to_vec(), vec![]);
         let mut decoder = input::Decoder::default();
         decoder.feed(b"\x1b[200~tw", Instant::now());
         assert_eq!(
@@ -1727,15 +1748,28 @@ mod tests {
             b"\x1b[200~one\x1b[201~\x1b[200~tw"
         );
         // Only the rest of a paste is the tab's; what follows its end is not.
-        let mut carried = Carried::new(&saved, b"ls\x1b[200~par".to_vec());
+        let mut carried = Carried::new(&saved, b"ls\x1b[200~par".to_vec(), vec![]);
         assert_eq!(carried.take_paste_rest(b"tial\x1b[201~q"), 10);
         assert_eq!(carried.keys, b"ls\x1b[200~partial\x1b[201~");
         assert_eq!(carried.take_paste_rest(b"q"), 0);
         // Up to a shortcut outside a paste: a Ctrl+B pasted is text.
-        let mut carried = Carried::new(&saved, b"ls\x1b[200~\x02\x1b[201~\r\x021secret".to_vec());
+        let mut carried = Carried::new(
+            &saved,
+            b"ls\x1b[200~\x02\x1b[201~\r\x021secret".to_vec(),
+            vec![],
+        );
         assert_eq!(carried.plain_len(), 16);
         // Everything after that shortcut is the tab's to read, in order.
         assert_eq!(carried.take_paste_rest(b"more"), 4);
+        // Read against the tabs as they were, or not at all.
+        let tabs = vec![
+            ("dev".to_string(), "assh-1".to_string()),
+            ("dev".into(), "assh-2".into()),
+        ];
+        let keep = || Some(Carried::new(&saved, b"\x021secret".to_vec(), tabs.clone()));
+        let now = Instant::now();
+        assert!(take_carried(&mut keep(), &saved, &tabs, now).is_ok());
+        assert!(take_carried(&mut keep(), &saved, &tabs[..1], now).is_err());
     }
 
     #[test]
@@ -1754,11 +1788,12 @@ mod tests {
                 until: now + CARRIED_FOR,
                 reader: input::Decoder::follower(),
                 shortcut: false,
+                tabs: vec![],
             })
         };
         let mut carried = kept();
         assert_eq!(
-            take_carried(&mut carried, &tab("dev", "assh-1"), now),
+            take_carried(&mut carried, &tab("dev", "assh-1"), &[], now),
             Ok(b"ls\r".to_vec())
         );
         assert!(carried.is_none());
@@ -1767,7 +1802,7 @@ mod tests {
         for other in [tab("dev", "assh-2"), tab("prod", "assh-1")] {
             let mut carried = kept();
             assert_eq!(
-                take_carried(&mut carried, &other, now),
+                take_carried(&mut carried, &other, &[], now),
                 Err(b"ls\r".to_vec())
             );
             assert!(carried.is_none());
@@ -1776,7 +1811,7 @@ mod tests {
         let mut carried = kept();
         let late = now + CARRIED_FOR + Duration::from_millis(1);
         assert_eq!(
-            take_carried(&mut carried, &tab("dev", "assh-1"), late),
+            take_carried(&mut carried, &tab("dev", "assh-1"), &[], late),
             Err(b"ls\r".to_vec())
         );
     }

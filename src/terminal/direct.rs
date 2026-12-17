@@ -529,6 +529,9 @@ async fn run_inner(
         let mut queue: std::collections::VecDeque<u8> = if carried.is_empty() {
             bytes[..n].iter().copied().collect()
         } else {
+            // What the dashboard shared for it holds until it is read, from
+            // here: this tab's own state replaces it before every byte.
+            paste_shared = paste_state.load(std::sync::atomic::Ordering::Relaxed);
             std::mem::take(&mut carried).into()
         };
         // Input that arrives past the deadline is dropped unread: it may be
@@ -732,12 +735,14 @@ async fn run_inner(
                             &(t.tab_name_prompt)(&current_title),
                             &mut footer,
                             session.parser.screen(),
-                            &input,
-                            &display,
+                            (&input, &display),
+                            (&mut queue, &mut paste),
                             idle,
                         )
                         .await?
                         else {
+                            leave_unread(&mut queue, &mut paste);
+                            publish(&paste_state, &mut paste_shared, &paste, skipping.as_ref());
                             return Ok(Exit::Locked);
                         };
                         if !title.trim().is_empty() {
@@ -780,12 +785,14 @@ async fn run_inner(
                             t.download_prompt,
                             &mut footer,
                             session.parser.screen(),
-                            &input,
-                            &display,
+                            (&input, &display),
+                            (&mut queue, &mut paste),
                             idle,
                         )
                         .await?
                         else {
+                            leave_unread(&mut queue, &mut paste);
+                            publish(&paste_state, &mut paste_shared, &paste, skipping.as_ref());
                             return Ok(Exit::Locked);
                         };
                         if !path.is_empty() && pending.is_none() {
@@ -806,11 +813,7 @@ async fn run_inner(
                 }
                 continue;
             }
-            let pasted = if paste.streaming {
-                Some(paste.stream(byte, &mut queue))
-            } else {
-                paste.push(byte)
-            };
+            let pasted = paste.push(byte);
             let state = paste.shared_state();
             if state != paste_shared {
                 paste_shared = state;
@@ -820,18 +823,15 @@ async fn run_inner(
                 if is_input(&event, &mut activity) {
                     idle.touch();
                 }
+                if matches!(event, PasteEvent::TooLarge) {
+                    status = Notice::error(t.paste_too_large);
+                    continue;
+                }
                 if session.process.is_none() {
                     continue;
                 }
                 match event {
-                    // A paste too large to hold goes to the shell as it came.
-                    PasteEvent::Stream(mut bytes) => {
-                        if viewport.active() {
-                            live_requested = true;
-                        }
-                        write_input(session, &bytes)?;
-                        zeroize::Zeroize::zeroize(&mut bytes);
-                    }
+                    PasteEvent::TooLarge => {}
                     PasteEvent::Bytes(bytes) => {
                         if footer.boundary() {
                             match viewport.mouse(&bytes, session.parser.screen(), &footer) {
@@ -1064,15 +1064,25 @@ fn number_key(digits: &mut String, byte: u8, tabs: usize) -> NumberKey {
 
 /// Asks for a line in the footer's first row. With the footer hidden it is
 /// asked over the shell's last row, which is painted back afterwards.
+/// The terminal a prompt reads from and draws on.
+type Terminal<'a> = (
+    &'a crate::terminal::async_io::TerminalFd,
+    &'a crate::terminal::async_io::TerminalFd,
+);
+/// What was read with the shortcut and not used yet, and the paste
+/// handling it goes through: a prompt reads it before the terminal.
+type Unread<'a> = (&'a mut std::collections::VecDeque<u8>, &'a mut PasteRouter);
+
 async fn prompt(
     label: &str,
     footer: &mut crate::terminal::footer::Footer,
     screen: &vt100::Screen,
-    input: &crate::terminal::async_io::TerminalFd,
-    display: &crate::terminal::async_io::TerminalFd,
+    terminal: Terminal<'_>,
+    unread: Unread<'_>,
     idle: &mut Idle,
 ) -> Result<Option<String>> {
-    let answer = prompt_line(label, footer, screen, input, display, idle).await;
+    let display = terminal.1;
+    let answer = prompt_line(label, footer, screen, terminal, unread, idle).await;
     // Locked meanwhile: the lock covers the screen, and a display that
     // stopped reading must not hold it back.
     if matches!(answer, Ok(None)) {
@@ -1086,51 +1096,86 @@ async fn prompt(
     }
     answer
 }
+/// Reads a line for `label`. A paste goes into it as text, its lines
+/// joined, and any other sequence cancels it, whole: none of either is
+/// left for the shell.
 async fn prompt_line(
     label: &str,
     footer: &mut crate::terminal::footer::Footer,
     screen: &vt100::Screen,
-    input: &crate::terminal::async_io::TerminalFd,
-    display: &crate::terminal::async_io::TerminalFd,
+    (input, display): Terminal<'_>,
+    (queue, paste): Unread<'_>,
     idle: &mut Idle,
 ) -> Result<Option<String>> {
     let mut output = Vec::new();
     footer.prompt_line(screen, label, "", &mut output)?;
-    let mut bytes = vec![];
+    let mut line = vec![];
     loop {
-        let mut byte = [0];
-        let read = tokio::select! {
-            read = async {
-                display.write_all(&output).await?;
-                input.read(&mut byte).await
-            } => read?,
-            () = idle.wait() => return Ok(None),
+        if !output.is_empty() {
+            tokio::select! {
+                written = display.write_all(&output) => written?,
+                () = idle.wait() => return Ok(None),
+            }
+            output.clear();
+        }
+        let event = if let Some(byte) = queue.pop_front() {
+            paste.push(byte)
+        } else {
+            let deadline = paste.deadline();
+            let mut byte = [0];
+            let read = tokio::select! {
+                read = input.read(&mut byte) => Some(read?),
+                () = async {
+                    match deadline {
+                        Some(at) => tokio::time::sleep_until(at.into()).await,
+                        None => std::future::pending().await,
+                    }
+                } => None,
+                () = idle.wait() => return Ok(None),
+            };
+            match read {
+                Some(0) => return Ok(Some(String::new())),
+                Some(_) if idle.expired() => return Ok(None),
+                Some(_) => paste.push(byte[0]),
+                None => paste.flush_escape().map(PasteEvent::Bytes),
+            }
         };
-        output.clear();
-        if read == 0 {
-            return Ok(Some(String::new()));
-        }
-        if idle.expired() {
-            return Ok(None);
-        }
+        let Some(event) = event else {
+            continue;
+        };
         idle.touch();
-        match byte[0] {
-            b'\r' | b'\n' => break,
-            3 | 27 => return Ok(Some(String::new())),
-            127 | 8 => {
-                bytes.pop();
-                while !bytes.is_empty() && std::str::from_utf8(&bytes).is_err() {
-                    bytes.pop();
+        match event {
+            PasteEvent::Paste(mut text) => {
+                for &byte in text.iter().filter(|&&byte| byte >= 32) {
+                    if line.len() < 4096 {
+                        line.push(byte);
+                    }
+                }
+                zeroize::Zeroize::zeroize(&mut text);
+            }
+            PasteEvent::TooLarge => {}
+            PasteEvent::Bytes(keys) if keys.first() == Some(&27) => return Ok(Some(String::new())),
+            PasteEvent::Bytes(keys) => {
+                for key in keys {
+                    match key {
+                        b'\r' | b'\n' => {
+                            return Ok(Some(String::from_utf8_lossy(&line).into_owned()));
+                        }
+                        3 => return Ok(Some(String::new())),
+                        127 | 8 => {
+                            line.pop();
+                            while !line.is_empty() && std::str::from_utf8(&line).is_err() {
+                                line.pop();
+                            }
+                        }
+                        key if key >= 32 && line.len() < 4096 => line.push(key),
+                        _ => {}
+                    }
                 }
             }
-            byte if byte >= 32 && bytes.len() < 4096 => {
-                bytes.push(byte);
-            }
-            _ => {}
         }
-        footer.prompt_line(screen, label, &String::from_utf8_lossy(&bytes), &mut output)?;
+        footer.prompt_line(screen, label, &String::from_utf8_lossy(&line), &mut output)?;
     }
-    Ok(Some(String::from_utf8(bytes)?))
 }
 fn write_input(session: &mut Session, bytes: &[u8]) -> Result<()> {
     if session.write(bytes).is_err() {
@@ -1170,11 +1215,11 @@ fn local_files(text: &str) -> Option<Vec<String>> {
 fn is_input(event: &PasteEvent, activity: &mut Activity) -> bool {
     match event {
         PasteEvent::Bytes(bytes) => activity.is_user(bytes),
-        PasteEvent::Paste(_) | PasteEvent::Stream(_) => true,
+        PasteEvent::Paste(_) | PasteEvent::TooLarge => true,
     }
 }
 
-/// What a paste holds at most before the rest is sent on as it comes.
+/// What a paste holds at most: a larger one is dropped to its end.
 const PASTE_HOLD: usize = if cfg!(test) { 1024 } else { 64 * 1024 * 1024 };
 
 /// The bytes of Ctrl+B and Ctrl+Space, either of which starts a shortcut.
@@ -1185,11 +1230,7 @@ pub const PREFIX_BYTES: [u8; 2] = [2, 0];
 /// it as keys.
 fn leave_unread(queue: &mut std::collections::VecDeque<u8>, paste: &mut PasteRouter) {
     for byte in queue.drain(..) {
-        if let Some(
-            PasteEvent::Bytes(mut bytes)
-            | PasteEvent::Paste(mut bytes)
-            | PasteEvent::Stream(mut bytes),
-        ) = paste.push(byte)
+        if let Some(PasteEvent::Bytes(mut bytes) | PasteEvent::Paste(mut bytes)) = paste.push(byte)
         {
             zeroize::Zeroize::zeroize(&mut bytes);
         }
@@ -1199,8 +1240,8 @@ fn leave_unread(queue: &mut std::collections::VecDeque<u8>, paste: &mut PasteRou
 enum PasteEvent {
     Bytes(Vec<u8>),
     Paste(Vec<u8>),
-    /// Part of a paste too large to hold, sent on as it is.
-    Stream(Vec<u8>),
+    /// A paste too large to hold began: it is dropped to its end.
+    TooLarge,
 }
 #[derive(Default)]
 struct PasteRouter {
@@ -1209,9 +1250,9 @@ struct PasteRouter {
     escape_since: Option<Instant>,
     /// When the paste under way last received bytes.
     paste_since: Option<Instant>,
-    /// Whether the paste under way outgrew what is held, and is sent on as
-    /// it comes: `paste` keeps only what may be the start of its end.
-    streaming: bool,
+    /// Whether the paste under way outgrew what is held, and is dropped to
+    /// its end: `paste` keeps only what may be the start of that end.
+    too_large: bool,
 }
 impl Drop for PasteRouter {
     /// What it held may be a password pasted into the shell.
@@ -1226,39 +1267,26 @@ impl PasteRouter {
     fn is_idle(&self) -> bool {
         self.candidate.is_empty() && self.paste.is_none()
     }
-    /// Follows a streamed paste by one byte already sent: `paste` keeps
-    /// only what may begin its end, and is gone once it ends.
+    /// Follows a paste too large to hold by one byte: `paste` keeps only
+    /// what may begin its end, and is gone once it ends.
     fn track_end(&mut self, byte: u8) {
         let Some(window) = &mut self.paste else {
-            self.streaming = false;
+            self.too_large = false;
             return;
         };
         window.push(byte);
         if window.ends_with(b"\x1b[201~") {
             zeroize::Zeroize::zeroize(window);
             self.paste = None;
-            self.streaming = false;
+            self.too_large = false;
         } else if window.len() > 5 {
             window.remove(0);
         }
     }
-    /// Takes `byte` and what follows it in `queue`, up to the end of the
-    /// paste being streamed, to be sent in one piece.
-    fn stream(&mut self, byte: u8, queue: &mut std::collections::VecDeque<u8>) -> PasteEvent {
-        let mut chunk = vec![byte];
-        self.track_end(byte);
-        while self.streaming
-            && let Some(byte) = queue.pop_front()
-        {
-            chunk.push(byte);
-            self.track_end(byte);
-        }
-        PasteEvent::Stream(chunk)
-    }
     fn push(&mut self, byte: u8) -> Option<PasteEvent> {
-        if self.streaming {
+        if self.too_large {
             self.track_end(byte);
-            return Some(PasteEvent::Stream(vec![byte]));
+            return None;
         }
         if let Some(paste) = &mut self.paste {
             paste.push(byte);
@@ -1266,16 +1294,15 @@ impl PasteRouter {
                 paste.truncate(paste.len() - 6);
                 return self.paste.take().map(PasteEvent::Paste);
             }
-            // Too large to hold: what came so far is sent as it is, and the
-            // rest as it comes, still a paste until its end. The last bytes
-            // stay, as they may begin that end.
+            // Too large to hold: it is dropped to its end, none of it sent,
+            // so nothing of it can run. The last bytes stay, as they may
+            // begin that end.
             if paste.len() > PASTE_HOLD {
                 let window = paste[paste.len() - 5..].to_vec();
-                let mut bytes = b"\x1b[200~".to_vec();
-                bytes.append(paste);
+                zeroize::Zeroize::zeroize(paste);
                 *paste = window;
-                self.streaming = true;
-                return Some(PasteEvent::Stream(bytes));
+                self.too_large = true;
+                return Some(PasteEvent::TooLarge);
             }
             return None;
         }
@@ -1308,7 +1335,7 @@ impl PasteRouter {
             }
             if self.candidate == b"\x1b[200~" {
                 self.candidate.clear();
-                self.streaming = false;
+                self.too_large = false;
                 self.paste = Some(vec![]);
                 self.paste_since = Some(Instant::now());
                 return None;
@@ -1361,7 +1388,7 @@ impl PasteRouter {
                 zeroize::Zeroize::zeroize(&mut text);
             }
             self.paste_since = None;
-            self.streaming = false;
+            self.too_large = false;
             return None;
         }
         if !self.candidate.is_empty()
@@ -1545,61 +1572,36 @@ mod tests {
         leave_unread(&mut queue, &mut router);
         assert!(queue.is_empty());
         assert_eq!(router.shared_state(), 1);
-        // Past what is held, the paste is sent on as it comes, and still
-        // shared as one until its end.
-        let mut router = PasteRouter::default();
-        let mut sent = 0;
-        let huge = PASTE_HOLD * 3;
-        for byte in b"\x1b[200~"
-            .iter()
-            .copied()
-            .chain(std::iter::repeat_n(b'a', huge))
-        {
-            if let Some(PasteEvent::Stream(bytes)) = router.push(byte) {
-                sent += bytes.len();
-            }
-        }
-        assert_eq!(sent, 6 + huge);
-        assert_eq!(router.shared_state(), 1);
-        for &byte in b"\x1b[201~" {
-            assert!(router.push(byte).is_some());
-        }
-        assert!(router.is_idle());
-        assert_eq!(router.shared_state(), 0);
-        // Its end found at every split around where it outgrows the hold,
-        // also when streamed a read at a time.
+        // Past what is held, the paste is dropped, none of it sent, and
+        // still shared as one until its end, found at every split around
+        // where it outgrows the hold.
         for extra in 0..8 {
-            for whole in [false, true] {
-                let mut router = PasteRouter::default();
-                let mut input: std::collections::VecDeque<u8> = b"\x1b[200~"
-                    .iter()
-                    .copied()
-                    .chain(std::iter::repeat_n(b'a', PASTE_HOLD - 6 + extra))
-                    .chain(b"\x1b[201~\x02".iter().copied())
-                    .collect();
-                let mut sent = Vec::new();
-                while let Some(byte) = input.pop_front() {
-                    let event = if router.streaming && whole {
-                        Some(router.stream(byte, &mut input))
-                    } else {
-                        router.push(byte)
-                    };
-                    match event {
-                        Some(PasteEvent::Stream(bytes) | PasteEvent::Bytes(bytes)) => {
-                            sent.extend(bytes)
-                        }
-                        Some(PasteEvent::Paste(_)) => sent.extend(b"PASTE"),
-                        None => {}
-                    }
+            let mut router = PasteRouter::default();
+            let mut sent = Vec::new();
+            let mut too_large = 0;
+            for byte in b"\x1b[200~"
+                .iter()
+                .copied()
+                .chain(std::iter::repeat_n(b'a', PASTE_HOLD - 6 + extra))
+                .chain(b"\x1b[201~\x02".iter().copied())
+            {
+                match router.push(byte) {
+                    Some(PasteEvent::Bytes(bytes)) => sent.extend(bytes),
+                    Some(PasteEvent::Paste(_)) => sent.extend(b"PASTE"),
+                    Some(PasteEvent::TooLarge) => too_large += 1,
+                    None => {}
                 }
-                assert!(
-                    sent.ends_with(b"\x1b[201~\x02") || sent.ends_with(b"PASTE\x02"),
-                    "{extra}"
-                );
-                assert!(router.is_idle() && !router.streaming, "{extra}");
+                if router.too_large {
+                    assert_ne!(router.shared_state(), 0, "{extra}");
+                }
             }
+            if extra > 6 {
+                assert_eq!((sent.as_slice(), too_large), (&b"\x02"[..], 1), "{extra}");
+            }
+            assert!(sent.ends_with(b"\x02"), "{extra}");
+            assert!(router.is_idle() && !router.too_large, "{extra}");
         }
-        // A streamed paste that stops leaves the next paste whole.
+        // One that stops leaves the next paste whole.
         let mut router = PasteRouter::default();
         for byte in b"\x1b[200~"
             .iter()
@@ -1608,7 +1610,7 @@ mod tests {
         {
             router.push(byte);
         }
-        assert!(router.streaming);
+        assert!(router.too_large);
         router.paste_since = Some(Instant::now() - std::time::Duration::from_secs(10));
         assert!(router.flush_escape().is_none());
         let events: Vec<_> = b"\x1b[200~ab\x1b[201~"
@@ -1898,8 +1900,9 @@ mod tests {
         let mut pasted = vec![];
         for event in events {
             match event {
-                PasteEvent::Bytes(bytes) | PasteEvent::Stream(bytes) => raw.extend(bytes),
+                PasteEvent::Bytes(bytes) => raw.extend(bytes),
                 PasteEvent::Paste(bytes) => pasted = bytes,
+                PasteEvent::TooLarge => {}
             }
         }
         assert_eq!(raw, b"\x1b_Gi=1;OK\x1b\\");
