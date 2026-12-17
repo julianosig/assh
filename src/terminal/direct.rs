@@ -1155,6 +1155,16 @@ async fn prompt_byte(
     idle: &mut Idle,
     deadline: Option<Instant>,
 ) -> Result<PromptRead> {
+    // What was read before is held to the lock's deadline as the outer
+    // loop holds it, and a long run of it lets the runtime go on.
+    if !queue.is_empty() {
+        if queue.len().is_multiple_of(HANDED_CHUNK) {
+            tokio::task::yield_now().await;
+        }
+        if idle.expired() {
+            return Ok(PromptRead::Locked);
+        }
+    }
     if let Some(byte) = queue.pop_front() {
         return Ok(PromptRead::Byte(byte));
     }

@@ -1278,14 +1278,13 @@ fn own_paste(app: &App, decoder: &mut input::Decoder) {
         decoder.drop_paste_at_lock();
     } else if app.lock.is_some() {
         decoder.mark_at_lock();
+    } else if app.shows_failed_tab() && decoder.paste_begun() {
+        // A tab that failed takes nothing, nor, should it come back before
+        // its end, the rest of a paste begun meanwhile; not even after keys
+        // decoded before it, as it may come back while they are read.
+        decoder.drop_paste();
     } else if decoder.has_events() {
         // Keys decoded before it come first: they may change whose it is.
-    } else if app.shows_failed_tab() {
-        // A tab that failed takes nothing, nor, should it come back before
-        // its end, the rest of a paste begun meanwhile.
-        if decoder.under_way() {
-            decoder.drop_paste();
-        }
     } else if app.input_pending() {
         decoder.keep_paste();
     } else if decoder.paste_kept() {
@@ -1539,16 +1538,15 @@ pub async fn run(
                             Vec::new()
                         }
                     };
+                    // What has begun in the dashboard goes on in the tab,
+                    // then what came after a switch to it, and is shared as
+                    // begun until the tab has read it. Worked out while the
+                    // terminal still marks pastes, however long that takes.
+                    let carried = hand_over(keys, &mut decoder);
+                    paste_state.store(input::handoff_state(&carried), Ordering::Relaxed);
                     execute!(io::stdout(), event::DisableBracketedPaste)?;
                     events.take();
                     ratatui::restore();
-                    // Only the tab they were typed for, and only on the way to
-                    // it: keys kept longer would no longer be meant for it.
-                    // What has begun in the dashboard goes on in the tab,
-                    // then what came after a switch to it, and is shared as
-                    // begun until the tab has read it.
-                    let carried = hand_over(keys, &mut decoder);
-                    paste_state.store(input::handoff_state(&carried), Ordering::Relaxed);
                     if let Some(index) = app.hosts.iter().position(|host| host == &saved.host) {
                         app.selected_host = index;
                     }
@@ -2084,14 +2082,25 @@ mod tests {
         app.sessions[1].deferred_input = Some(vec![]);
         own_paste(&app, &mut decoder);
         assert!(decoder.take_unfinished().is_empty());
+        let key = |c| Some(Event::Key(KeyEvent::new(c, KeyModifiers::NONE)));
         decoder.feed(b" /\x1b[201~w", Instant::now());
-        assert_eq!(
-            decoder.next(),
-            Some(Event::Key(KeyEvent::new(
-                KeyCode::Char('w'),
-                KeyModifiers::NONE
-            )))
-        );
+        assert_eq!(decoder.next(), key(KeyCode::Char('w')));
+        // So is one read after keys that are not taken yet.
+        app.sessions[1].deferred_input = None;
+        decoder.feed(b"ab\x1b[200~rm", Instant::now());
+        own_paste(&app, &mut decoder);
+        app.sessions[1].deferred_input = Some(vec![]);
+        assert_eq!(decoder.next(), key(KeyCode::Char('a')));
+        assert_eq!(decoder.next(), key(KeyCode::Char('b')));
+        assert!(decoder.take_unfinished().is_empty());
+        // A lone Escape is still the key that goes back.
+        app.sessions[1].deferred_input = None;
+        let mut decoder = input::Decoder::default();
+        let now = Instant::now();
+        decoder.feed(b"\x1b", now);
+        own_paste(&app, &mut decoder);
+        decoder.expire(now + input::ESCAPE_WAIT);
+        assert_eq!(decoder.next(), key(KeyCode::Esc));
     }
 
     #[test]

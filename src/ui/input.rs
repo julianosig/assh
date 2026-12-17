@@ -120,6 +120,7 @@ impl Decoder {
                 if self.paste_bytes == PASTE_LIMIT + PASTE_END.len() {
                     self.too_large |= !self.dropping || self.drop_all;
                     self.dropping = true;
+                    self.dropped_since.get_or_insert(now);
                 }
                 self.paste_bytes = self.paste_bytes.saturating_add(1);
                 // Dropped, only the end marker is looked for: what came
@@ -432,6 +433,11 @@ impl Decoder {
     /// Whether a paste or a sequence is under way.
     pub fn under_way(&self) -> bool {
         self.paste.is_some() || !self.pending.is_empty()
+    }
+
+    /// Whether a paste, or its opener past a lone Escape, is under way.
+    pub fn paste_begun(&self) -> bool {
+        self.paste.is_some() || (self.pending.len() >= 2 && self.opener_pending())
     }
 
     /// Reads `bytes` up to where the paste or the sequence under way ends,
@@ -1594,5 +1600,17 @@ mod tests {
             decoder.next(),
             Some(key(KeyCode::Char('w'), KeyModifiers::NONE))
         );
+    }
+
+    #[test]
+    fn a_paste_too_large_at_the_lock_still_tells_how_much_it_dropped() {
+        let now = Instant::now();
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b[200~", now);
+        decoder.mark_at_lock();
+        decoder.feed(&vec![b'a'; PASTE_LIMIT + 16], now);
+        assert!(decoder.take_too_large());
+        decoder.expire(now + PASTE_STALL * 2);
+        assert!(decoder.discarding().is_some());
     }
 }
