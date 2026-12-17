@@ -640,6 +640,12 @@ async fn run_inner(
                 footer.invalidate();
                 continue;
             }
+            // An Escape after the prefix ends the shortcut unused: it may
+            // open a paste, which is read below as one.
+            if prefix && byte == 0x1b {
+                prefix = false;
+                footer.invalidate();
+            }
             if prefix {
                 idle.touch();
                 prefix = false;
@@ -800,7 +806,11 @@ async fn run_inner(
                 }
                 continue;
             }
-            let pasted = paste.push(byte);
+            let pasted = if paste.streaming {
+                Some(paste.stream(byte, &mut queue))
+            } else {
+                paste.push(byte)
+            };
             let state = paste.shared_state();
             if state != paste_shared {
                 paste_shared = state;
@@ -814,6 +824,14 @@ async fn run_inner(
                     continue;
                 }
                 match event {
+                    // A paste too large to hold goes to the shell as it came.
+                    PasteEvent::Stream(mut bytes) => {
+                        if viewport.active() {
+                            live_requested = true;
+                        }
+                        write_input(session, &bytes)?;
+                        zeroize::Zeroize::zeroize(&mut bytes);
+                    }
                     PasteEvent::Bytes(bytes) => {
                         if footer.boundary() {
                             match viewport.mouse(&bytes, session.parser.screen(), &footer) {
@@ -1152,9 +1170,12 @@ fn local_files(text: &str) -> Option<Vec<String>> {
 fn is_input(event: &PasteEvent, activity: &mut Activity) -> bool {
     match event {
         PasteEvent::Bytes(bytes) => activity.is_user(bytes),
-        PasteEvent::Paste(_) => true,
+        PasteEvent::Paste(_) | PasteEvent::Stream(_) => true,
     }
 }
+
+/// What a paste holds at most before the rest is sent on as it comes.
+const PASTE_HOLD: usize = if cfg!(test) { 1024 } else { 64 * 1024 * 1024 };
 
 /// The bytes of Ctrl+B and Ctrl+Space, either of which starts a shortcut.
 pub const PREFIX_BYTES: [u8; 2] = [2, 0];
@@ -1164,7 +1185,11 @@ pub const PREFIX_BYTES: [u8; 2] = [2, 0];
 /// it as keys.
 fn leave_unread(queue: &mut std::collections::VecDeque<u8>, paste: &mut PasteRouter) {
     for byte in queue.drain(..) {
-        if let Some(PasteEvent::Bytes(mut bytes) | PasteEvent::Paste(mut bytes)) = paste.push(byte)
+        if let Some(
+            PasteEvent::Bytes(mut bytes)
+            | PasteEvent::Paste(mut bytes)
+            | PasteEvent::Stream(mut bytes),
+        ) = paste.push(byte)
         {
             zeroize::Zeroize::zeroize(&mut bytes);
         }
@@ -1174,6 +1199,8 @@ fn leave_unread(queue: &mut std::collections::VecDeque<u8>, paste: &mut PasteRou
 enum PasteEvent {
     Bytes(Vec<u8>),
     Paste(Vec<u8>),
+    /// Part of a paste too large to hold, sent on as it is.
+    Stream(Vec<u8>),
 }
 #[derive(Default)]
 struct PasteRouter {
@@ -1199,31 +1226,56 @@ impl PasteRouter {
     fn is_idle(&self) -> bool {
         self.candidate.is_empty() && self.paste.is_none()
     }
+    /// Follows a streamed paste by one byte already sent: `paste` keeps
+    /// only what may begin its end, and is gone once it ends.
+    fn track_end(&mut self, byte: u8) {
+        let Some(window) = &mut self.paste else {
+            self.streaming = false;
+            return;
+        };
+        window.push(byte);
+        if window.ends_with(b"\x1b[201~") {
+            zeroize::Zeroize::zeroize(window);
+            self.paste = None;
+            self.streaming = false;
+        } else if window.len() > 5 {
+            window.remove(0);
+        }
+    }
+    /// Takes `byte` and what follows it in `queue`, up to the end of the
+    /// paste being streamed, to be sent in one piece.
+    fn stream(&mut self, byte: u8, queue: &mut std::collections::VecDeque<u8>) -> PasteEvent {
+        let mut chunk = vec![byte];
+        self.track_end(byte);
+        while self.streaming
+            && let Some(byte) = queue.pop_front()
+        {
+            chunk.push(byte);
+            self.track_end(byte);
+        }
+        PasteEvent::Stream(chunk)
+    }
     fn push(&mut self, byte: u8) -> Option<PasteEvent> {
+        if self.streaming {
+            self.track_end(byte);
+            return Some(PasteEvent::Stream(vec![byte]));
+        }
         if let Some(paste) = &mut self.paste {
             paste.push(byte);
-            if self.streaming {
-                // Sent as it comes: only the end marker is looked for.
-                if paste.ends_with(b"\x1b[201~") {
-                    zeroize::Zeroize::zeroize(paste);
-                    self.paste = None;
-                    self.streaming = false;
-                } else if paste.len() > 5 {
-                    paste.remove(0);
-                }
-                return Some(PasteEvent::Bytes(vec![byte]));
-            }
             if paste.ends_with(b"\x1b[201~") {
                 paste.truncate(paste.len() - 6);
                 return self.paste.take().map(PasteEvent::Paste);
             }
             // Too large to hold: what came so far is sent as it is, and the
-            // rest as it comes, still a paste until its end.
-            if paste.len() > 64 * 1024 * 1024 {
+            // rest as it comes, still a paste until its end. The last bytes
+            // stay, as they may begin that end.
+            if paste.len() > PASTE_HOLD {
+                let window = paste[paste.len() - 5..].to_vec();
                 let mut bytes = b"\x1b[200~".to_vec();
                 bytes.append(paste);
+                *paste = window;
                 self.streaming = true;
-                return Some(PasteEvent::Bytes(bytes));
+                return Some(PasteEvent::Stream(bytes));
             }
             return None;
         }
@@ -1256,6 +1308,7 @@ impl PasteRouter {
             }
             if self.candidate == b"\x1b[200~" {
                 self.candidate.clear();
+                self.streaming = false;
                 self.paste = Some(vec![]);
                 self.paste_since = Some(Instant::now());
                 return None;
@@ -1308,6 +1361,7 @@ impl PasteRouter {
                 zeroize::Zeroize::zeroize(&mut text);
             }
             self.paste_since = None;
+            self.streaming = false;
             return None;
         }
         if !self.candidate.is_empty()
@@ -1495,13 +1549,13 @@ mod tests {
         // shared as one until its end.
         let mut router = PasteRouter::default();
         let mut sent = 0;
-        let huge = 64 * 1024 * 1024 + 1;
+        let huge = PASTE_HOLD * 3;
         for byte in b"\x1b[200~"
             .iter()
             .copied()
             .chain(std::iter::repeat_n(b'a', huge))
         {
-            if let Some(PasteEvent::Bytes(bytes)) = router.push(byte) {
+            if let Some(PasteEvent::Stream(bytes)) = router.push(byte) {
                 sent += bytes.len();
             }
         }
@@ -1512,6 +1566,56 @@ mod tests {
         }
         assert!(router.is_idle());
         assert_eq!(router.shared_state(), 0);
+        // Its end found at every split around where it outgrows the hold,
+        // also when streamed a read at a time.
+        for extra in 0..8 {
+            for whole in [false, true] {
+                let mut router = PasteRouter::default();
+                let mut input: std::collections::VecDeque<u8> = b"\x1b[200~"
+                    .iter()
+                    .copied()
+                    .chain(std::iter::repeat_n(b'a', PASTE_HOLD - 6 + extra))
+                    .chain(b"\x1b[201~\x02".iter().copied())
+                    .collect();
+                let mut sent = Vec::new();
+                while let Some(byte) = input.pop_front() {
+                    let event = if router.streaming && whole {
+                        Some(router.stream(byte, &mut input))
+                    } else {
+                        router.push(byte)
+                    };
+                    match event {
+                        Some(PasteEvent::Stream(bytes) | PasteEvent::Bytes(bytes)) => {
+                            sent.extend(bytes)
+                        }
+                        Some(PasteEvent::Paste(_)) => sent.extend(b"PASTE"),
+                        None => {}
+                    }
+                }
+                assert!(
+                    sent.ends_with(b"\x1b[201~\x02") || sent.ends_with(b"PASTE\x02"),
+                    "{extra}"
+                );
+                assert!(router.is_idle() && !router.streaming, "{extra}");
+            }
+        }
+        // A streamed paste that stops leaves the next paste whole.
+        let mut router = PasteRouter::default();
+        for byte in b"\x1b[200~"
+            .iter()
+            .copied()
+            .chain(std::iter::repeat_n(b'a', PASTE_HOLD + 1))
+        {
+            router.push(byte);
+        }
+        assert!(router.streaming);
+        router.paste_since = Some(Instant::now() - std::time::Duration::from_secs(10));
+        assert!(router.flush_escape().is_none());
+        let events: Vec<_> = b"\x1b[200~ab\x1b[201~"
+            .iter()
+            .filter_map(|&b| router.push(b))
+            .collect();
+        assert!(matches!(&events[..], [PasteEvent::Paste(text)] if text == b"ab"));
     }
 
     #[test]
@@ -1794,7 +1898,7 @@ mod tests {
         let mut pasted = vec![];
         for event in events {
             match event {
-                PasteEvent::Bytes(bytes) => raw.extend(bytes),
+                PasteEvent::Bytes(bytes) | PasteEvent::Stream(bytes) => raw.extend(bytes),
                 PasteEvent::Paste(bytes) => pasted = bytes,
             }
         }

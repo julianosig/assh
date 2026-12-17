@@ -1580,3 +1580,69 @@ fn a_terminal_that_stopped_reading_still_locks_and_forwards_nothing_typed_meanwh
     workspace.send(b"\x03");
     wait_until(|| workspace.child.try_wait().unwrap().is_some());
 }
+
+#[test]
+fn a_second_switch_typed_while_the_first_opens_takes_what_follows() {
+    // Each shell keeps what it receives in a file named after its tab.
+    let dir = fixture(
+        "#!/bin/sh\nfor a; do last=$a; done; name=${last##* }\nprintf 'READY\\r\\n'\nexec cat >> \"$ASSH_TEST_DIR/typed-$name\"\n",
+        false,
+    );
+    let file_with = |text: &str| {
+        wait_until(|| {
+            fs::read_dir(dir.path()).unwrap().any(|entry| {
+                fs::read_to_string(entry.unwrap().path())
+                    .unwrap_or_default()
+                    .contains(text)
+            })
+        });
+        fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| fs::read_to_string(path).unwrap_or_default().contains(text))
+            .unwrap()
+    };
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text("Tab 0 · 1 open");
+    for (tab, mark) in [(1, "first\n"), (2, "second\n")] {
+        workspace.send(b"\x02d");
+        workspace.wait_text("SESSIONS");
+        workspace.send(b"n");
+        workspace.wait_text(&format!("Tab {tab} · {} open", tab + 1));
+        workspace.send(mark.as_bytes());
+    }
+    let tab1 = file_with("first");
+    let tab2 = file_with("second");
+    workspace.send(b"\x020");
+    workspace.wait_text("Tab 0 · 3 open");
+    // To the next tab and on to tab 2 at once, then what is typed there.
+    workspace.send(b"\x02]\x022");
+    workspace.send(b"secret\n");
+    workspace.wait_text("Tab 2 · 3 open");
+    wait_until(|| fs::read_to_string(&tab2).unwrap().contains("secret"));
+    assert!(!fs::read_to_string(&tab1).unwrap().contains("secret"));
+    workspace.quit();
+}
+
+#[test]
+fn an_escape_after_the_prefix_still_opens_a_paste() {
+    let dir = fixture(
+        "#!/bin/sh\nprintf 'READY\\r\\n'\nexec cat >> \"$ASSH_TEST_DIR/typed\"\n",
+        false,
+    );
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text("Tab 0 · 1 open");
+    let typed = || fs::read_to_string(dir.path().join("typed")).unwrap_or_default();
+    workspace.send(b"\x02\x1b[200~whole\x1b[201~one\n");
+    wait_until(|| typed().contains("one"));
+    // The opener split from the prefix as well.
+    workspace.send(b"\x02\x1b[2");
+    workspace.send(b"00~split\x1b[201~two\n");
+    wait_until(|| typed().contains("two"));
+    assert!(
+        typed().contains("\x1b[200~whole\x1b[201~one\n\x1b[200~split\x1b[201~two"),
+        "{:?}",
+        typed()
+    );
+    workspace.quit();
+}

@@ -909,6 +909,9 @@ struct Carried {
     until: Instant,
     /// Follows `keys` to tell where a paste they begin ends.
     reader: input::Decoder,
+    /// Whether `keys` hold a further shortcut: the tab reads it, and what
+    /// comes after it, so all of that is kept for the tab in order.
+    shortcut: bool,
 }
 
 impl Carried {
@@ -916,13 +919,16 @@ impl Carried {
         let mut reader = input::Decoder::follower();
         reader.feed(&keys, Instant::now());
         reader.follow(&[], Instant::now());
-        Self {
+        let mut carried = Self {
             host: saved.host.clone(),
             name: saved.name.clone(),
             keys,
             until: Instant::now() + CARRIED_FOR,
             reader,
-        }
+            shortcut: false,
+        };
+        carried.shortcut = carried.plain_len() < carried.keys.len();
+        carried
     }
     /// How much of `keys` comes before a shortcut's prefix outside a paste.
     fn plain_len(&self) -> usize {
@@ -940,7 +946,11 @@ impl Carried {
     /// `keys` end in, up to its end, and says how many bytes it took: what
     /// follows is the dashboard's again.
     fn take_paste_rest(&mut self, bytes: &[u8]) -> usize {
-        let taken = self.reader.follow(bytes, Instant::now());
+        let taken = if self.shortcut {
+            bytes.len()
+        } else {
+            self.reader.follow(bytes, Instant::now())
+        };
         self.keys.extend(&bytes[..taken]);
         taken
     }
@@ -1722,8 +1732,10 @@ mod tests {
         assert_eq!(carried.keys, b"ls\x1b[200~partial\x1b[201~");
         assert_eq!(carried.take_paste_rest(b"q"), 0);
         // Up to a shortcut outside a paste: a Ctrl+B pasted is text.
-        let carried = Carried::new(&saved, b"ls\x1b[200~\x02\x1b[201~\r\x021secret".to_vec());
+        let mut carried = Carried::new(&saved, b"ls\x1b[200~\x02\x1b[201~\r\x021secret".to_vec());
         assert_eq!(carried.plain_len(), 16);
+        // Everything after that shortcut is the tab's to read, in order.
+        assert_eq!(carried.take_paste_rest(b"more"), 4);
     }
 
     #[test]
@@ -1741,6 +1753,7 @@ mod tests {
                 keys: b"ls\r".to_vec(),
                 until: now + CARRIED_FOR,
                 reader: input::Decoder::follower(),
+                shortcut: false,
             })
         };
         let mut carried = kept();

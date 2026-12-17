@@ -143,6 +143,7 @@ impl Decoder {
             }
             if self.pending.is_empty() {
                 self.overflow = false;
+                self.pending_c1 = false;
             }
             match (self.pending.as_slice(), byte) {
                 // An eight-bit control, as a raw byte or encoded in UTF-8,
@@ -1407,6 +1408,20 @@ mod tests {
         assert_eq!(
             decode(&reply),
             keys(&[(KeyCode::Char('w'), KeyModifiers::NONE)])
+        );
+    }
+
+    #[test]
+    fn an_eight_bit_reply_dropped_does_not_mark_the_next_paste() {
+        let now = Instant::now();
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x9d11;rgb", now);
+        decoder.discard();
+        decoder.feed(b"\x1b[200~secret\x1b[201~w", now);
+        assert_eq!(decoder.next(), Some(Event::Paste("secret".into())));
+        assert_eq!(
+            decoder.next(),
+            Some(key(KeyCode::Char('w'), KeyModifiers::NONE))
         );
     }
 }
