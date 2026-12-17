@@ -462,13 +462,15 @@ async fn run_inner(
                     if let Some(mut digits) = tab_number.take() {
                         match number_key(&mut digits, b'\r', titles_len) {
                             NumberKey::Open(index) if index != tab_index => {
-                                if let Some(len) = opener {
-                                    paste_state.store(10 + len, std::sync::atomic::Ordering::Relaxed);
-                                }
+                                // The opener goes with the switch, as a paste
+                                // in its read does: its rest follows it there.
+                                let rest = opener.map_or_else(Vec::new, |len| {
+                                    b"\x1b[200~"[..usize::from(len)].to_vec()
+                                });
                                 return Ok(Exit::Select {
                                     tab: index,
                                     typed_enter: false,
-                                    rest: vec![],
+                                    rest,
                                 });
                             }
                             // This very tab: nothing to switch, but the Enter

@@ -132,7 +132,15 @@ impl Decoder {
                 }
                 continue;
             }
-            self.pending.push(byte);
+            match (self.pending.as_slice(), byte) {
+                // An eight-bit control, as a raw byte or encoded in UTF-8,
+                // is read as its seven-bit form: `CSI` as `ESC [`.
+                ([] | [0xc2], 0x80..=0x9f) => {
+                    self.pending.clear();
+                    self.pending.extend([0x1b, byte - 0x40]);
+                }
+                _ => self.pending.push(byte),
+            }
             // An opener that advances waits anew for its rest.
             if self.pending.len() == 1 || PASTE_START.starts_with(&self.pending) {
                 self.pending_since = Some(now);
@@ -332,7 +340,7 @@ impl Decoder {
 
     /// The paste or opener under way, as a tab shares it (see
     /// `handoff_state`).
-    fn unfinished_state(&self) -> u8 {
+    pub fn unfinished_state(&self) -> u8 {
         if self.holds_paste() {
             return 0;
         }
@@ -341,6 +349,30 @@ impl Decoder {
             Some(paste) => 1 + end_marker_matched(paste) as u8,
             None if self.opener_pending() => 10 + self.pending.len() as u8,
             None => 0,
+        }
+    }
+
+    /// Keeps of `pending` only the start of a paste's opener it ends in,
+    /// such as an Escape after unfinished text, and wipes the rest: what is
+    /// dropped must not swallow the paste that Escape opens.
+    fn keep_trailing_opener(&mut self) {
+        let opener = self
+            .pending
+            .iter()
+            .rposition(|&byte| byte == 0x1b)
+            .filter(|&at| PASTE_START.starts_with(&self.pending[at..]));
+        match opener {
+            Some(0) => {}
+            Some(at) => {
+                self.pending[..at].zeroize();
+                self.pending.drain(..at);
+                self.pending_since = Some(Instant::now());
+            }
+            None => {
+                self.pending.zeroize();
+                self.pending.clear();
+                self.pending_since = None;
+            }
         }
     }
 
@@ -378,6 +410,9 @@ impl Decoder {
     }
 
     fn drop_paste_for(&mut self, lock: bool) {
+        if self.paste.is_none() && !self.opener_pending() {
+            self.keep_trailing_opener();
+        }
         // What was dropped before, for another reason, keeps that reason:
         // it gives up once it stops, lock or not.
         let new = match &self.paste {
@@ -422,27 +457,7 @@ impl Decoder {
     /// marker is kept, to drop the paste it opens.
     pub fn discard(&mut self) {
         self.clear_events();
-        // Only the start of an opener that ends `pending` is kept, such as
-        // an Escape after unfinished text: the paste it opens is dropped.
-        let opener = self
-            .pending
-            .iter()
-            .rposition(|&byte| byte == 0x1b)
-            .filter(|&at| PASTE_START.starts_with(&self.pending[at..]));
-        match opener {
-            Some(at) => {
-                self.pending[..at].zeroize();
-                self.pending.drain(..at);
-                if at > 0 {
-                    self.pending_since = Some(Instant::now());
-                }
-            }
-            None => {
-                self.pending.zeroize();
-                self.pending.clear();
-                self.pending_since = None;
-            }
-        }
+        self.keep_trailing_opener();
         self.drop_paste_at_lock();
     }
 
@@ -600,7 +615,11 @@ fn parse_string(bytes: &[u8]) -> Parsed {
                 len: at + 1,
             };
         }
-        if bytes[at] == b'\\' && bytes[at - 1] == 0x1b {
+        // `ESC \`, or the eight-bit string terminator, raw after a byte that
+        // cannot have begun a character, or encoded in UTF-8.
+        if (bytes[at] == b'\\' && bytes[at - 1] == 0x1b)
+            || (bytes[at] == 0x9c && (bytes[at - 1] < 0x80 || bytes[at - 1] == 0xc2))
+        {
             return Parsed::Done {
                 event: None,
                 len: at + 1,
@@ -1219,6 +1238,36 @@ mod tests {
         let mut decoder = Decoder::default();
         decoder.feed(b"\x1b]11;rgb\x1b", now);
         decoder.discard();
+        decoder.feed(b"[200~secret\x1b[201~w", now);
+        assert_eq!(
+            decoder.next(),
+            Some(key(KeyCode::Char('w'), KeyModifiers::NONE))
+        );
+    }
+
+    #[test]
+    fn eight_bit_replies_are_no_keys() {
+        for reply in [&b"\x9b24;80R"[..], b"\xc2\x9b0n", b"\x9d11;rgb:0/0/0\x9c"] {
+            assert_eq!(
+                decode(&[reply, b"q"].concat()),
+                keys(&[(KeyCode::Char('q'), KeyModifiers::NONE)]),
+                "{reply:?}"
+            );
+        }
+        // An accented letter whose UTF-8 carries such a byte stays a letter.
+        assert_eq!(
+            decode("ě".as_bytes()),
+            keys(&[(KeyCode::Char('ě'), KeyModifiers::NONE)])
+        );
+    }
+
+    #[test]
+    fn an_escape_after_unfinished_text_is_kept_while_the_password_is_checked() {
+        let now = Instant::now();
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b]11;rgb\x1b", now);
+        decoder.drop_paste_at_lock();
+        decoder.expire(now + PASTE_STALL * 10);
         decoder.feed(b"[200~secret\x1b[201~w", now);
         assert_eq!(
             decoder.next(),
