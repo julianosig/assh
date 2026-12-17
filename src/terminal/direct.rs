@@ -518,11 +518,6 @@ async fn run_inner(
         if n == 0 {
             return Ok(Exit::Dashboard);
         }
-        // Input that arrives past the deadline is dropped unread: it may be
-        // the first keys of whoever found the terminal unattended.
-        if idle.expired() {
-            return Ok(Exit::Locked);
-        }
         // A queue rather than the read itself, so that a paste opener the
         // number skipped can be handed back to the paste handling below.
         // What was handed over is read whole, in one go: a tab that stopped
@@ -532,6 +527,17 @@ async fn run_inner(
         } else {
             std::mem::take(&mut carried).into()
         };
+        // Input that arrives past the deadline is dropped unread: it may be
+        // the first keys of whoever found the terminal unattended. Where a
+        // paste in it begins or ends is still kept, for the lock to drop
+        // the rest of one, and only up to its end.
+        if idle.expired() {
+            for byte in queue.drain(..) {
+                let _ = paste.push(byte);
+            }
+            publish(&paste_state, &mut paste_shared, &paste, skipping.as_ref());
+            return Ok(Exit::Locked);
+        }
         if paste.paste.is_some() {
             paste.paste_since = Some(Instant::now());
         }

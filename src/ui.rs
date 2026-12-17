@@ -681,7 +681,8 @@ impl App {
     /// key or a port being entered must not be waiting behind the lock.
     fn engage_lock(&mut self) {
         self.lock = Some(lock::Lock::default());
-        self.carried_input = None;
+        // What was on its way to a tab is dropped by the loop, with the rest
+        // of a paste it began.
         self.prefix = false;
         self.port_prompt = None;
         self.tab_number = None;
@@ -898,7 +899,9 @@ impl Drop for TerminalGuard {
 
 /// Throws away terminal input that has arrived but was not read yet, at
 /// the moment the interface changes hands between a person and the lock.
-/// Keys that came after a tab number, kept for the tab it opens.
+/// What the terminal sent after a switch, from the rest of the read that
+/// made it until the tab switched to opens: kept as it came, in order, for
+/// that tab alone.
 struct Carried {
     host: String,
     name: String,
@@ -906,31 +909,45 @@ struct Carried {
     until: Instant,
 }
 
-/// The keys kept for `saved`, if they are its own and still fresh. They are
-/// taken either way: keys kept longer would no longer be meant for it.
-fn take_carried(carried: &mut Option<Carried>, saved: &SavedSession, now: Instant) -> Vec<u8> {
-    carried
-        .take()
-        .filter(|carried| {
-            carried.host == saved.host && carried.name == saved.name && now < carried.until
-        })
-        .map(|carried| carried.keys)
-        .unwrap_or_default()
+/// The keys kept for `saved`, if they are its own and still fresh, or else
+/// the keys that will reach no tab. They are taken either way: keys kept
+/// longer would no longer be meant for it.
+fn take_carried(
+    carried: &mut Option<Carried>,
+    saved: &SavedSession,
+    now: Instant,
+) -> Result<Vec<u8>, Vec<u8>> {
+    match carried.take() {
+        Some(carried)
+            if carried.host == saved.host && carried.name == saved.name && now < carried.until =>
+        {
+            Ok(carried.keys)
+        }
+        Some(carried) => Err(carried.keys),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Drops what was kept for a tab that will not get it, and the rest of a
+/// paste it began.
+fn drop_carried(app: &mut App, decoder: &mut input::Decoder) {
+    if let Some(mut carried) = app.carried_input.take() {
+        decoder.drop_unfinished(&carried.keys, Instant::now());
+        carried.keys.zeroize();
+    }
 }
 
 /// Keeps `rest`, what came after a switch in the read that made it, for
-/// the tab switched to. A paste or opener it ends in goes to the decoder,
-/// which keeps reading it as one for that tab ahead of what the terminal
-/// sends since.
-fn carry_rest(app: &mut App, decoder: &mut input::Decoder, mut rest: Vec<u8>) {
+/// the tab switched to, and with it whatever the terminal sends until that
+/// tab opens.
+fn carry_rest(app: &mut App, decoder: &mut input::Decoder, rest: Vec<u8>) {
+    drop_carried(app, decoder);
     let Some(index) = app.active else {
+        decoder.drop_unfinished(&rest, Instant::now());
         return;
     };
-    let unfinished = input::unfinished_start(&rest);
-    decoder.feed_for_tab(&rest[unfinished..], Instant::now());
-    rest.truncate(unfinished);
     let saved = &app.sessions[index].saved;
-    app.carried_input = (!rest.is_empty()).then(|| Carried {
+    app.carried_input = Some(Carried {
         host: saved.host.clone(),
         name: saved.name.clone(),
         keys: rest,
@@ -1187,6 +1204,17 @@ pub async fn run(
             {
                 app.message = notice;
             }
+            if let Some(carried) = &app.carried_input {
+                let target = app.active.map(|i| &app.sessions[i].saved);
+                if app.lock.is_some()
+                    || Instant::now() >= carried.until
+                    || !target.is_some_and(|saved| {
+                        saved.host == carried.host && saved.name == carried.name
+                    })
+                {
+                    drop_carried(&mut app, &mut decoder);
+                }
+            }
             app.drop_stale_tab_number();
             // What was read since is the dashboard's if a sequence waits,
             // before the number's deadline ends that sequence.
@@ -1242,12 +1270,18 @@ pub async fn run(
                     let saved = app.sessions[i].saved.clone();
                     // Only the tab they were typed for, and only on the way to
                     // it: keys kept longer would no longer be meant for it.
-                    let mut carried =
-                        take_carried(&mut app.carried_input, &saved, Instant::now());
                     // What has begun in the dashboard goes on in the tab,
-                    // and is shared as begun until the tab has read it.
-                    paste_state.store(decoder.handoff_state(), Ordering::Relaxed);
-                    carried.extend(decoder.take_unfinished());
+                    // then what came after a switch to it, and is shared as
+                    // begun until the tab has read it.
+                    let mut carried = decoder.take_unfinished();
+                    match take_carried(&mut app.carried_input, &saved, Instant::now()) {
+                        Ok(keys) => carried.extend(keys),
+                        Err(mut keys) => {
+                            decoder.drop_unfinished(&keys, Instant::now());
+                            keys.zeroize();
+                        }
+                    }
+                    paste_state.store(input::handoff_state(&carried), Ordering::Relaxed);
                     if let Some(index) = app.hosts.iter().position(|host| host == &saved.host) {
                         app.selected_host = index;
                     }
@@ -1505,10 +1539,21 @@ pub async fn run(
                                 // The terminal is gone.
                                 break;
                             }
-                            decoder.feed(&bytes[..read], Instant::now());
+                            let event = match &mut app.carried_input {
+                                // On the way to a tab, what comes is its own,
+                                // in the order it came.
+                                Some(carried) => {
+                                    carried.keys.extend(&bytes[..read]);
+                                    None
+                                }
+                                None => {
+                                    decoder.feed(&bytes[..read], Instant::now());
+                                    own_paste(&app, &mut decoder);
+                                    decoder.next()
+                                }
+                            };
                             bytes[..read].zeroize();
-                            own_paste(&app, &mut decoder);
-                            decoder.next()
+                            event
                         },
                         _ = async { if let Some(at) = escape { tokio::time::sleep_until(at.into()).await } else { std::future::pending::<()>().await } } => {
                             decoder.expire(Instant::now());
@@ -1521,9 +1566,9 @@ pub async fn run(
                 }
             };
             if let Some(event) = event {
-                // Keys read here came after the carried ones: these would reach
-                // the tab out of order, so they are dropped instead.
-                app.carried_input = None;
+                // Keys decoded here came before the switch the carried ones
+                // follow; acting on them may change where those would go.
+                drop_carried(&mut app, &mut decoder);
                 // The wait above may have outlasted the deadline. Input that
                 // arrives after it is not the owner's: it is dropped, and it
                 // neither postpones the lock nor dismisses a prompt.
@@ -1601,20 +1646,26 @@ mod tests {
         let mut carried = kept();
         assert_eq!(
             take_carried(&mut carried, &tab("dev", "assh-1"), now),
-            b"ls\r"
+            Ok(b"ls\r".to_vec())
         );
         assert!(carried.is_none());
         // Another tab, on another host or of the same name elsewhere, gets
         // nothing, and the keys are gone for their own tab as well.
         for other in [tab("dev", "assh-2"), tab("prod", "assh-1")] {
             let mut carried = kept();
-            assert!(take_carried(&mut carried, &other, now).is_empty());
+            assert_eq!(
+                take_carried(&mut carried, &other, now),
+                Err(b"ls\r".to_vec())
+            );
             assert!(carried.is_none());
         }
         // Too late for the tab they were typed for.
         let mut carried = kept();
         let late = now + CARRIED_FOR + Duration::from_millis(1);
-        assert!(take_carried(&mut carried, &tab("dev", "assh-1"), late).is_empty());
+        assert_eq!(
+            take_carried(&mut carried, &tab("dev", "assh-1"), late),
+            Err(b"ls\r".to_vec())
+        );
     }
 
     #[test]

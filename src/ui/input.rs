@@ -60,30 +60,19 @@ pub struct Decoder {
     /// overwritten at once, as a key may be part of a password.
     events: Vec<Event>,
     head: usize,
-    /// Whether the paste under way, or the one the opener in `pending`
-    /// starts, belongs to the tab that opens next: if it ends first, it is
-    /// kept whole for that tab, markers and all, instead of being decoded.
-    for_tab: bool,
-    /// Whole pastes kept for the tab that opens next, as the terminal sent
-    /// them.
-    handed: Vec<u8>,
     /// Whether the paste under way, or the opener in `pending`, began
     /// while the lock was shown: if it stops, it is dropped to its end
     /// instead of given up.
     at_lock: bool,
 }
 
-/// Where in `bytes` what has begun and not ended starts, such as a paste
-/// or its opener: `bytes.len()` when everything in them has ended.
-pub fn unfinished_start(bytes: &[u8]) -> usize {
+/// What a tab handed `bytes` shares until it has read them (see
+/// `crate::terminal::direct::Tabs::paste_state`): the paste or opener they
+/// end in, so that a tab which stops before reading them does not lose it.
+pub fn handoff_state(bytes: &[u8]) -> u8 {
     let mut decoder = Decoder::default();
     decoder.feed(bytes, Instant::now());
-    let unfinished = decoder.pending.len()
-        + decoder
-            .paste
-            .as_ref()
-            .map_or(0, |paste| PASTE_START.len() + paste.len());
-    bytes.len().saturating_sub(unfinished)
+    decoder.unfinished_state()
 }
 
 /// How many bytes of the paste's closing marker `paste` ends with.
@@ -132,10 +121,7 @@ impl Decoder {
                     self.at_lock = false;
                     self.dropped = 0;
                     self.dropped_since = None;
-                    if std::mem::take(&mut self.for_tab) && !self.dropping {
-                        self.handed.extend(PASTE_START);
-                        self.handed.extend(&text);
-                    } else if !std::mem::take(&mut self.dropping) {
+                    if !self.dropping {
                         self.events.push(Event::Paste(
                             String::from_utf8_lossy(&text[..end]).into_owned(),
                         ));
@@ -178,7 +164,6 @@ impl Decoder {
                     self.paste = Some(vec![]);
                     self.paste_since = Some(now);
                     self.dropping = std::mem::take(&mut self.drop_opener);
-                    self.for_tab = self.for_tab_opener();
                     if self.dropping {
                         self.dropped_since = Some(now);
                     }
@@ -290,8 +275,7 @@ impl Decoder {
     /// A paste the dashboard keeps or drops is not handed over, and no tab
     /// opens until it ends (see `holds_paste`).
     pub fn take_unfinished(&mut self) -> Vec<u8> {
-        let mut bytes = std::mem::take(&mut self.handed);
-        self.for_tab = false;
+        let mut bytes = Vec::new();
         if !self.holds_paste()
             && let Some(paste) = self.paste.take()
         {
@@ -317,24 +301,19 @@ impl Decoder {
     /// Whether a paste under way is the dashboard's to keep or to drop: its
     /// rest must not reach a tab.
     pub fn holds_paste(&self) -> bool {
-        // A paste kept whole for a tab is handed over, never held back.
         (self.paste.is_some() && (self.dropping || self.kept))
             || ((self.drop_opener || self.keep_opener) && self.opener_pending())
     }
 
-    /// Decodes `bytes` that a tab handed back on its way to another tab:
-    /// a paste they start belongs to that tab, wherever it ends.
-    pub fn feed_for_tab(&mut self, bytes: &[u8], now: Instant) {
-        self.feed(bytes, now);
-        if self.paste.is_some() || self.opener_pending() {
-            self.for_tab = true;
+    /// Drops what `bytes`, input that was meant for a tab and will not
+    /// reach it, leave unfinished: the rest of a paste they begin is
+    /// dropped too, never decoded as keys.
+    pub fn drop_unfinished(&mut self, bytes: &[u8], now: Instant) {
+        match handoff_state(bytes) {
+            0 => {}
+            state @ 1..10 => self.drop_paste_under_way(usize::from(state - 1), false),
+            state => self.drop_opener_under_way(usize::from(state - 10), false, now),
         }
-    }
-
-    /// Whether a paste the opener in `pending` starts belongs to the tab
-    /// that opens next.
-    fn for_tab_opener(&self) -> bool {
-        self.for_tab
     }
 
     /// Marks the paste under way, or an opener of three bytes or more in
@@ -351,10 +330,9 @@ impl Decoder {
         self.pending.len() >= 3 && self.opener_pending()
     }
 
-    /// What a tab that is handed `take_unfinished` now shares until it has
-    /// read it (see `crate::terminal::direct::Tabs::paste_state`), so that
-    /// a tab which stops before then does not lose the paste's start.
-    pub fn handoff_state(&self) -> u8 {
+    /// The paste or opener under way, as a tab shares it (see
+    /// `handoff_state`).
+    fn unfinished_state(&self) -> u8 {
         if self.holds_paste() {
             return 0;
         }
@@ -444,12 +422,26 @@ impl Decoder {
     /// marker is kept, to drop the paste it opens.
     pub fn discard(&mut self) {
         self.clear_events();
-        self.handed.zeroize();
-        self.for_tab = false;
-        if !self.opener_pending() {
-            self.pending.zeroize();
-            self.pending.clear();
-            self.pending_since = None;
+        // Only the start of an opener that ends `pending` is kept, such as
+        // an Escape after unfinished text: the paste it opens is dropped.
+        let opener = self
+            .pending
+            .iter()
+            .rposition(|&byte| byte == 0x1b)
+            .filter(|&at| PASTE_START.starts_with(&self.pending[at..]));
+        match opener {
+            Some(at) => {
+                self.pending[..at].zeroize();
+                self.pending.drain(..at);
+                if at > 0 {
+                    self.pending_since = Some(Instant::now());
+                }
+            }
+            None => {
+                self.pending.zeroize();
+                self.pending.clear();
+                self.pending_since = None;
+            }
         }
         self.drop_paste_at_lock();
     }
@@ -1179,19 +1171,19 @@ mod tests {
 
     #[test]
     fn what_is_handed_to_a_tab_is_shared_until_it_reads_it() {
+        assert_eq!(handoff_state(b"\x1b[200~ab\x1b[20"), 1 + 4);
+        assert_eq!(handoff_state(b"ls\x1b[2"), 13);
+        assert_eq!(handoff_state(b"\x1b[1;"), 0);
+        assert_eq!(handoff_state(b"\x1b[200~ab\x1b[201~cd"), 0);
+        // What will not reach its tab leaves its paste dropped here.
         let now = Instant::now();
         let mut decoder = Decoder::default();
-        decoder.feed(b"\x1b[200~ab\x1b[20", now);
-        assert_eq!(decoder.handoff_state(), 1 + 4);
-        let mut decoder = Decoder::default();
-        decoder.feed(b"\x1b[2", now);
-        assert_eq!(decoder.handoff_state(), 13);
-        let mut decoder = Decoder::default();
-        decoder.feed(b"\x1b[1;", now);
-        assert_eq!(decoder.handoff_state(), 0);
-        assert_eq!(unfinished_start(b"ab\x1b[200~cd"), 2);
-        assert_eq!(unfinished_start(b"ab\x1b[20"), 2);
-        assert_eq!(unfinished_start(b"ab\r"), 3);
+        decoder.drop_unfinished(b"x\x1b[200~secret", now);
+        decoder.feed(b" rest\x1b[201~w", now);
+        assert_eq!(
+            decoder.next(),
+            Some(key(KeyCode::Char('w'), KeyModifiers::NONE))
+        );
     }
 
     #[test]
@@ -1222,17 +1214,15 @@ mod tests {
     }
 
     #[test]
-    fn a_paste_handed_back_for_a_tab_stays_whole_for_it() {
+    fn an_escape_left_after_unfinished_text_opens_a_paste_that_is_dropped() {
         let now = Instant::now();
         let mut decoder = Decoder::default();
-        decoder.feed_for_tab(b"\x1b[200~par", now);
-        decoder.feed(b"tial\x1b[201~", now);
-        assert!(decoder.next().is_none(), "never decoded here");
-        assert_eq!(decoder.take_unfinished(), b"\x1b[200~partial\x1b[201~");
-        // Begun in the opener only.
-        let mut decoder = Decoder::default();
-        decoder.feed_for_tab(b"\x1b[2", now);
-        decoder.feed(b"00~x\x1b[201~", now);
-        assert_eq!(decoder.take_unfinished(), b"\x1b[200~x\x1b[201~");
+        decoder.feed(b"\x1b]11;rgb\x1b", now);
+        decoder.discard();
+        decoder.feed(b"[200~secret\x1b[201~w", now);
+        assert_eq!(
+            decoder.next(),
+            Some(key(KeyCode::Char('w'), KeyModifiers::NONE))
+        );
     }
 }
