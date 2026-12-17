@@ -491,7 +491,7 @@ fn closing_the_terminal_still_saves_the_last_tab() {
 }
 
 #[test]
-fn an_opener_set_aside_by_a_number_that_stays_reaches_the_shell_as_a_paste() {
+fn an_opener_set_aside_by_a_number_reaches_the_shell_as_a_paste() {
     let dir = fixture(
         "#!/bin/sh\nprintf 'READY\\r\\n'\nexec cat >> \"$ASSH_TEST_DIR/typed\"\n",
         false,
@@ -519,6 +519,20 @@ fn an_opener_set_aside_by_a_number_that_stays_reaches_the_shell_as_a_paste() {
     wait_until(|| typed().contains("marker"));
     assert!(
         typed().contains("\x1b[200~pasted\x1b[201~marker"),
+        "{:?}",
+        typed()
+    );
+    // A number that switches when its time is up takes the opener along,
+    // and the paste's rest follows it to the tab it opens.
+    workspace.send(b"\x020");
+    workspace.wait_text("Tab 0 · 11 open");
+    workspace.send(b"\x021\x1b[2");
+    thread::sleep(Duration::from_millis(1300));
+    workspace.send(b"00~second\x1b[201~other\n");
+    workspace.wait_text("Tab 1 · 11 open");
+    wait_until(|| typed().contains("other"));
+    assert!(
+        typed().contains("\x1b[200~second\x1b[201~other"),
         "{:?}",
         typed()
     );

@@ -467,6 +467,8 @@ async fn run_inner(
                                 let rest = opener.map_or_else(Vec::new, |len| {
                                     b"\x1b[200~"[..usize::from(len)].to_vec()
                                 });
+                                // It is no longer this tab's to share.
+                                publish(&paste_state, &mut paste_shared, &paste, None);
                                 return Ok(Exit::Select {
                                     tab: index,
                                     typed_enter: false,
@@ -917,6 +919,8 @@ impl Sequence {
             Self::Start => Some(1),
             Self::CsiStart => Some(2),
             Self::PastePrefix(digits) => Some(2 + digits),
+            // The Escape may end the text and open a paste.
+            Self::TextEscape => Some(1),
             _ => None,
         }
     }

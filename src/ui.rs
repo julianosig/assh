@@ -907,14 +907,15 @@ struct Carried {
     name: String,
     keys: Vec<u8>,
     until: Instant,
-    /// Follows `keys` to tell whether they end inside a paste.
+    /// Follows `keys` to tell where a paste they begin ends.
     reader: input::Decoder,
 }
 
 impl Carried {
     fn new(saved: &SavedSession, keys: Vec<u8>) -> Self {
-        let mut reader = input::Decoder::default();
+        let mut reader = input::Decoder::follower();
         reader.feed(&keys, Instant::now());
+        reader.follow(&[], Instant::now());
         Self {
             host: saved.host.clone(),
             name: saved.name.clone(),
@@ -923,14 +924,13 @@ impl Carried {
             reader,
         }
     }
-    /// Whether a paste, or its opener, in `keys` has yet to end: what the
-    /// terminal sends meanwhile is its rest, for the same tab.
-    fn in_paste(&self) -> bool {
-        self.reader.unfinished_state() != 0
-    }
-    fn extend(&mut self, bytes: &[u8]) {
-        self.keys.extend(bytes);
-        self.reader.feed(bytes, Instant::now());
+    /// Takes from `bytes` the rest of a paste, or of its opener, that
+    /// `keys` end in, up to its end, and says how many bytes it took: what
+    /// follows is the dashboard's again.
+    fn take_paste_rest(&mut self, bytes: &[u8]) -> usize {
+        let taken = self.reader.follow(bytes, Instant::now());
+        self.keys.extend(&bytes[..taken]);
+        taken
     }
 }
 
@@ -950,6 +950,41 @@ fn take_carried(
         }
         Some(carried) => Err(carried.keys),
         None => Ok(Vec::new()),
+    }
+}
+
+/// What a tab that opens reads first: the keys kept for it since a switch,
+/// then what the dashboard read after them and has not finished.
+fn hand_over(mut keys: Vec<u8>, decoder: &mut input::Decoder) -> Vec<u8> {
+    keys.extend(decoder.take_unfinished());
+    keys
+}
+
+/// Settles what was kept for a tab before `event`, which came after it:
+/// it reaches that tab first, as keys typed while it opens do, unless the
+/// event leaves the tab (Esc, q) or belongs to the lock.
+fn settle_carried(app: &mut App, decoder: &mut input::Decoder, event: &Event) {
+    let Some(carried) = &app.carried_input else {
+        return;
+    };
+    let leaves = app.lock.is_some()
+        || matches!(event, Event::Key(key) if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')));
+    let target = app.active.filter(|&i| {
+        let session = &app.sessions[i];
+        session.saved.host == carried.host
+            && session.saved.name == carried.name
+            && session.process.is_some()
+    });
+    match target {
+        Some(i) if !leaves && carried.reader.unfinished_state() == 0 => {
+            if let Some(mut carried) = app.carried_input.take() {
+                if let Err(error) = app.sessions[i].write(&carried.keys) {
+                    app.message = (app.text.ui.ssh_input)(&error.to_string());
+                }
+                carried.keys.zeroize();
+            }
+        }
+        _ => drop_carried(app, decoder),
     }
 }
 
@@ -1308,8 +1343,7 @@ pub async fn run(
                     // What has begun in the dashboard goes on in the tab,
                     // then what came after a switch to it, and is shared as
                     // begun until the tab has read it.
-                    let mut carried = decoder.take_unfinished();
-                    carried.extend(keys);
+                    let carried = hand_over(keys, &mut decoder);
                     paste_state.store(input::handoff_state(&carried), Ordering::Relaxed);
                     if let Some(index) = app.hosts.iter().position(|host| host == &saved.host) {
                         app.selected_host = index;
@@ -1568,19 +1602,15 @@ pub async fn run(
                                 // The terminal is gone.
                                 break;
                             }
-                            let event = match &mut app.carried_input {
-                                // The rest of a paste on its way to a tab is
-                                // that tab's, in the order it came.
-                                Some(carried) if carried.in_paste() => {
-                                    carried.extend(&bytes[..read]);
-                                    None
-                                }
-                                _ => {
-                                    decoder.feed(&bytes[..read], Instant::now());
-                                    own_paste(&app, &mut decoder);
-                                    decoder.next()
-                                }
-                            };
+                            // The rest of a paste on its way to a tab is that
+                            // tab's, in the order it came.
+                            let taken = app
+                                .carried_input
+                                .as_mut()
+                                .map_or(0, |carried| carried.take_paste_rest(&bytes[..read]));
+                            decoder.feed(&bytes[taken..read], Instant::now());
+                            own_paste(&app, &mut decoder);
+                            let event = decoder.next();
                             bytes[..read].zeroize();
                             event
                         },
@@ -1595,9 +1625,7 @@ pub async fn run(
                 }
             };
             if let Some(event) = event {
-                // Keys decoded here came before the switch the carried ones
-                // follow; acting on them may change where those would go.
-                drop_carried(&mut app, &mut decoder);
+                settle_carried(&mut app, &mut decoder, &event);
                 // The wait above may have outlasted the deadline. Input that
                 // arrives after it is not the owner's: it is dropped, and it
                 // neither postpones the lock nor dismisses a prompt.
@@ -1657,6 +1685,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn what_follows_a_switch_reaches_its_tab_in_order() {
+        let saved = SavedSession {
+            host: "dev".into(),
+            name: "assh-1".into(),
+            title: None,
+        };
+        // A whole paste came with the switch; the next read starts another.
+        let carried = Carried::new(&saved, b"\x1b[200~one\x1b[201~".to_vec());
+        let mut decoder = input::Decoder::default();
+        decoder.feed(b"\x1b[200~tw", Instant::now());
+        assert_eq!(
+            hand_over(carried.keys.clone(), &mut decoder),
+            b"\x1b[200~one\x1b[201~\x1b[200~tw"
+        );
+        // Only the rest of a paste is the tab's; what follows its end is not.
+        let mut carried = Carried::new(&saved, b"ls\x1b[200~par".to_vec());
+        assert_eq!(carried.take_paste_rest(b"tial\x1b[201~q"), 10);
+        assert_eq!(carried.keys, b"ls\x1b[200~partial\x1b[201~");
+        assert_eq!(carried.take_paste_rest(b"q"), 0);
+    }
+
+    #[test]
     fn keys_after_a_number_reach_only_their_tab_and_only_soon() {
         let tab = |host: &str, name: &str| SavedSession {
             host: host.into(),
@@ -1670,7 +1720,7 @@ mod tests {
                 name: "assh-1".into(),
                 keys: b"ls\r".to_vec(),
                 until: now + CARRIED_FOR,
-                reader: input::Decoder::default(),
+                reader: input::Decoder::follower(),
             })
         };
         let mut carried = kept();
