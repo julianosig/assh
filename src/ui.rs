@@ -299,6 +299,15 @@ impl App {
     }
     fn control(&mut self, event: KeyEvent) -> Result<bool> {
         let key = event.code;
+        // With Ctrl or Alt it is none of the dashboard's: for a tab that is
+        // opening it is that tab's, as the tab reads it.
+        let modified = event
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        if modified && self.direct_requested {
+            self.carry_shortcut(&event);
+            return Ok(true);
+        }
         match key {
             KeyCode::Char('q') => return Ok(false),
             KeyCode::Char('d') | KeyCode::Esc => {
@@ -345,20 +354,23 @@ impl App {
             KeyCode::Char(c) if c.is_ascii_digit() => self.begin_tab_number(c),
             // A shortcut of the tab that is opening is that tab's: it reads
             // it, and what follows, once it opens.
-            KeyCode::Char(_) if self.direct_requested => {
-                if let Some(i) = self.active
-                    && let Some(mut bytes) = carried_key(&event)
-                {
-                    let mut keys = vec![self.prefix_byte];
-                    keys.extend(&bytes);
-                    bytes.zeroize();
-                    let tabs = tab_ids(&self.sessions);
-                    self.carried_input = Some(Carried::new(&self.sessions[i].saved, keys, tabs));
-                }
-            }
+            KeyCode::Char(_) if self.direct_requested => self.carry_shortcut(&event),
             _ => {}
         }
         Ok(true)
+    }
+    /// Keeps the prefix and `event` for the tab that is opening, which
+    /// reads them, and what follows, once it opens.
+    fn carry_shortcut(&mut self, event: &KeyEvent) {
+        if let Some(i) = self.active
+            && let Some(mut bytes) = carried_key(event)
+        {
+            let mut keys = vec![self.prefix_byte];
+            keys.extend(&bytes);
+            bytes.zeroize();
+            let tabs = tab_ids(&self.sessions);
+            self.carried_input = Some(Carried::new(&self.sessions[i].saved, keys, tabs));
+        }
     }
     fn tab_ids(&self) -> Vec<(String, String)> {
         self.sessions
@@ -690,6 +702,14 @@ impl App {
     /// Whether a key sequence was started and not finished: a prefix, a
     /// tab number or the mirror port question. A reserved late Enter is not
     /// one: it goes along to the tab that opens.
+    /// Whether a tab that could not open is shown, with its reason.
+    fn shows_failed_tab(&self) -> bool {
+        !self.direct_requested
+            && self.active.is_some_and(|i| {
+                let session = &self.sessions[i];
+                session.process.is_none() && session.deferred_input.is_none()
+            })
+    }
     fn input_pending(&self) -> bool {
         self.prefix || self.tab_number.is_some() || self.port_prompt.is_some()
     }
@@ -1123,7 +1143,34 @@ fn failed_to_open(app: &mut App, decoder: &mut input::Decoder, i: usize, status:
     app.active = Some(i);
     app.direct_requested = false;
     drop_carried(app, decoder);
-    // So is a paste under way, held back for it or not: it was its.
+    // So is a paste under way: it was its.
+    drop_under_way(decoder);
+}
+
+/// Drops what was kept for a tab that it will no longer get: once the
+/// interface locks, the tab is left, or it waited too long.
+fn expire_carried(app: &mut App, decoder: &mut input::Decoder, now: Instant) {
+    let Some(carried) = &app.carried_input else {
+        return;
+    };
+    let target = app.active.map(|i| &app.sessions[i].saved);
+    if app.lock.is_some()
+        || now >= carried.until
+        || !target.is_some_and(|saved| saved.host == carried.host && saved.name == carried.name)
+    {
+        // After a shortcut, what was read with it, decoded or not, was the
+        // tab's too: it goes with it.
+        if carried.shortcut.is_some() {
+            decoder.clear_events();
+            drop_under_way(decoder);
+        }
+        drop_carried(app, decoder);
+    }
+}
+
+/// Drops the paste or sequence under way, held back or not, the rest of a
+/// paste to its end.
+fn drop_under_way(decoder: &mut input::Decoder) {
     if decoder.paste_kept() {
         decoder.drop_paste();
     } else {
@@ -1233,6 +1280,12 @@ fn own_paste(app: &App, decoder: &mut input::Decoder) {
         decoder.mark_at_lock();
     } else if decoder.has_events() {
         // Keys decoded before it come first: they may change whose it is.
+    } else if app.shows_failed_tab() {
+        // A tab that failed takes nothing, nor, should it come back before
+        // its end, the rest of a paste begun meanwhile.
+        if decoder.under_way() {
+            decoder.drop_paste();
+        }
     } else if app.input_pending() {
         decoder.keep_paste();
     } else if decoder.paste_kept() {
@@ -1408,17 +1461,7 @@ pub async fn run(
             {
                 app.message = notice;
             }
-            if let Some(carried) = &app.carried_input {
-                let target = app.active.map(|i| &app.sessions[i].saved);
-                if app.lock.is_some()
-                    || Instant::now() >= carried.until
-                    || !target.is_some_and(|saved| {
-                        saved.host == carried.host && saved.name == carried.name
-                    })
-                {
-                    drop_carried(&mut app, &mut decoder);
-                }
-            }
+            expire_carried(&mut app, &mut decoder, Instant::now());
             app.drop_stale_tab_number();
             // What was read since is the dashboard's if a sequence waits,
             // before the number's deadline ends that sequence.
@@ -1984,6 +2027,71 @@ mod tests {
         assert!(app.key(ctrl_b).unwrap());
         assert!(app.key(alt_p).unwrap());
         assert_eq!(app.carried_input.as_ref().unwrap().keys, b"\x02\x1bp");
+    }
+
+    #[test]
+    fn a_modified_shortcut_for_an_opening_tab_runs_nothing_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 2);
+        app.active = Some(1);
+        app.direct_requested = true;
+        let ctrl_b = KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL);
+        for (code, sent) in [('x', 0x18), ('q', 0x11)] {
+            assert!(app.key(ctrl_b).unwrap());
+            let key = KeyEvent::new(KeyCode::Char(code), KeyModifiers::CONTROL);
+            assert!(app.key(key).unwrap(), "it does not quit");
+            assert_eq!(app.sessions.len(), 2, "it removes no tab");
+            assert_eq!(app.carried_input.as_ref().unwrap().keys, [0x02, sent]);
+        }
+    }
+
+    #[test]
+    fn a_shortcut_that_waited_too_long_takes_what_came_with_it_along() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 2);
+        app.active = Some(1);
+        app.direct_requested = true;
+        let mut decoder = input::Decoder::default();
+        decoder.feed(b"\x02,name\r\x1b[200~half", Instant::now());
+        for _ in 0..2 {
+            let event = decoder.next().unwrap();
+            assert!(!settle_carried(&mut app, &mut decoder, &event));
+            app.event(event).unwrap();
+        }
+        assert!(app.carried_input.as_ref().unwrap().shortcut.is_some());
+        expire_carried(&mut app, &mut decoder, Instant::now() + CARRIED_FOR);
+        assert!(app.carried_input.is_none());
+        assert_eq!(decoder.next(), None, "the name and Enter went with it");
+        decoder.feed(b"f\r\x1b[201~w", Instant::now());
+        assert_eq!(
+            decoder.next(),
+            Some(Event::Key(KeyEvent::new(
+                KeyCode::Char('w'),
+                KeyModifiers::NONE
+            )))
+        );
+    }
+
+    #[test]
+    fn a_paste_begun_on_a_failed_tab_never_reaches_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 2);
+        app.active = Some(1);
+        let mut decoder = input::Decoder::default();
+        decoder.feed(b"\x1b[200~rm -rf", Instant::now());
+        own_paste(&app, &mut decoder);
+        // It comes back before the paste ends: the rest is dropped.
+        app.sessions[1].deferred_input = Some(vec![]);
+        own_paste(&app, &mut decoder);
+        assert!(decoder.take_unfinished().is_empty());
+        decoder.feed(b" /\x1b[201~w", Instant::now());
+        assert_eq!(
+            decoder.next(),
+            Some(Event::Key(KeyEvent::new(
+                KeyCode::Char('w'),
+                KeyModifiers::NONE
+            )))
+        );
     }
 
     #[test]

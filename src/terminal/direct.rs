@@ -553,7 +553,20 @@ async fn run_inner(
         if paste.paste.is_some() {
             paste.paste_since = Some(Instant::now());
         }
+        let mut handled = 0usize;
         while let Some(byte) = queue.pop_front() {
+            // A long run of input, such as a large paste handed over, lets
+            // the runtime go on now and then, and stops at the lock.
+            handled += 1;
+            if handled.is_multiple_of(HANDED_CHUNK) {
+                tokio::task::yield_now().await;
+                if idle.expired() {
+                    queue.push_front(byte);
+                    leave_unread(&mut queue, &mut paste);
+                    publish(&paste_state, &mut paste_shared, &paste, skipping.as_ref());
+                    return Ok(Exit::Locked);
+                }
+            }
             // As of the bytes before this one, which may end here.
             publish(&paste_state, &mut paste_shared, &paste, skipping.as_ref());
             // Only the very next key may be the late Enter. Replies the
@@ -1325,6 +1338,8 @@ fn is_input(event: &PasteEvent, activity: &mut Activity) -> bool {
     }
 }
 
+/// How much input is read between looks at the rest of the runtime.
+const HANDED_CHUNK: usize = 64 * 1024;
 /// What a paste holds at most: a larger one is dropped to its end.
 const PASTE_HOLD: usize = crate::ui::input::PASTE_LIMIT;
 

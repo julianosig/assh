@@ -538,7 +538,8 @@ impl Decoder {
 
     /// Wipes the decoded events before they go: a paste among them may
     /// hold a password.
-    fn clear_events(&mut self) {
+    /// Drops the events decoded and not yet taken.
+    pub fn clear_events(&mut self) {
         for event in &mut self.events {
             if let Event::Paste(text) = event {
                 text.zeroize();
