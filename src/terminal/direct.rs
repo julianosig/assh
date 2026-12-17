@@ -536,9 +536,7 @@ async fn run_inner(
         // paste in it begins or ends is still kept, for the lock to drop
         // the rest of one, and only up to its end.
         if idle.expired() {
-            for byte in queue.drain(..) {
-                let _ = paste.push(byte);
-            }
+            leave_unread(&mut queue, &mut paste);
             publish(&paste_state, &mut paste_shared, &paste, skipping.as_ref());
             return Ok(Exit::Locked);
         }
@@ -635,7 +633,7 @@ async fn run_inner(
                     NumberKey::Other => tab_number = None,
                 }
             }
-            if paste.is_idle() && matches!(byte, 0 | 2) && !prefix {
+            if paste.is_idle() && PREFIX_BYTES.contains(&byte) && !prefix {
                 idle.touch();
                 prefix = true;
                 prefix_byte = byte;
@@ -662,7 +660,11 @@ async fn run_inner(
                     live_requested = true;
                 }
                 match byte {
-                    b't' => return Ok(Exit::Tunnel),
+                    b't' => {
+                        leave_unread(&mut queue, &mut paste);
+                        publish(&paste_state, &mut paste_shared, &paste, skipping.as_ref());
+                        return Ok(Exit::Tunnel);
+                    }
                     // Applied once the stream is at a safe point and no
                     // transfer is under way, below.
                     b'h' | b'f' => {
@@ -675,7 +677,11 @@ async fn run_inner(
                         // Toggled back before it applied: nothing to redo.
                         relayout = *wanted != chrome;
                     }
-                    b'd' => return Ok(Exit::Dashboard),
+                    b'd' => {
+                        leave_unread(&mut queue, &mut paste);
+                        publish(&paste_state, &mut paste_shared, &paste, skipping.as_ref());
+                        return Ok(Exit::Dashboard);
+                    }
                     b'q' => return Ok(Exit::Quit),
                     b']' | b'/' => {
                         return Ok(Exit::Next {
@@ -1150,6 +1156,21 @@ fn is_input(event: &PasteEvent, activity: &mut Activity) -> bool {
     }
 }
 
+/// The bytes of Ctrl+B and Ctrl+Space, either of which starts a shortcut.
+pub const PREFIX_BYTES: [u8; 2] = [2, 0];
+
+/// Leaves what is left of `queue` unread, but not where a paste in it
+/// begins or ends: whoever reads next drops the rest of one, never reads
+/// it as keys.
+fn leave_unread(queue: &mut std::collections::VecDeque<u8>, paste: &mut PasteRouter) {
+    for byte in queue.drain(..) {
+        if let Some(PasteEvent::Bytes(mut bytes) | PasteEvent::Paste(mut bytes)) = paste.push(byte)
+        {
+            zeroize::Zeroize::zeroize(&mut bytes);
+        }
+    }
+}
+
 enum PasteEvent {
     Bytes(Vec<u8>),
     Paste(Vec<u8>),
@@ -1161,6 +1182,9 @@ struct PasteRouter {
     escape_since: Option<Instant>,
     /// When the paste under way last received bytes.
     paste_since: Option<Instant>,
+    /// Whether the paste under way outgrew what is held, and is sent on as
+    /// it comes: `paste` keeps only what may be the start of its end.
+    streaming: bool,
 }
 impl Drop for PasteRouter {
     /// What it held may be a password pasted into the shell.
@@ -1178,13 +1202,27 @@ impl PasteRouter {
     fn push(&mut self, byte: u8) -> Option<PasteEvent> {
         if let Some(paste) = &mut self.paste {
             paste.push(byte);
+            if self.streaming {
+                // Sent as it comes: only the end marker is looked for.
+                if paste.ends_with(b"\x1b[201~") {
+                    zeroize::Zeroize::zeroize(paste);
+                    self.paste = None;
+                    self.streaming = false;
+                } else if paste.len() > 5 {
+                    paste.remove(0);
+                }
+                return Some(PasteEvent::Bytes(vec![byte]));
+            }
             if paste.ends_with(b"\x1b[201~") {
                 paste.truncate(paste.len() - 6);
-                return Some(PasteEvent::Paste(self.paste.take().unwrap()));
+                return self.paste.take().map(PasteEvent::Paste);
             }
+            // Too large to hold: what came so far is sent as it is, and the
+            // rest as it comes, still a paste until its end.
             if paste.len() > 64 * 1024 * 1024 {
                 let mut bytes = b"\x1b[200~".to_vec();
-                bytes.extend(self.paste.take().unwrap());
+                bytes.append(paste);
+                self.streaming = true;
                 return Some(PasteEvent::Bytes(bytes));
             }
             return None;
@@ -1446,6 +1484,36 @@ impl Replies {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_paste_left_unread_is_still_shared_and_a_huge_one_until_its_end() {
+        let mut router = PasteRouter::default();
+        let mut queue: std::collections::VecDeque<u8> = b"\x1b[200~secr".iter().copied().collect();
+        leave_unread(&mut queue, &mut router);
+        assert!(queue.is_empty());
+        assert_eq!(router.shared_state(), 1);
+        // Past what is held, the paste is sent on as it comes, and still
+        // shared as one until its end.
+        let mut router = PasteRouter::default();
+        let mut sent = 0;
+        let huge = 64 * 1024 * 1024 + 1;
+        for byte in b"\x1b[200~"
+            .iter()
+            .copied()
+            .chain(std::iter::repeat_n(b'a', huge))
+        {
+            if let Some(PasteEvent::Bytes(bytes)) = router.push(byte) {
+                sent += bytes.len();
+            }
+        }
+        assert_eq!(sent, 6 + huge);
+        assert_eq!(router.shared_state(), 1);
+        for &byte in b"\x1b[201~" {
+            assert!(router.push(byte).is_some());
+        }
+        assert!(router.is_idle());
+        assert_eq!(router.shared_state(), 0);
+    }
+
     #[test]
     fn the_enter_of_a_number_is_used_up_before_the_rest_reaches_a_tab() {
         let rest = |bytes: &[u8]| {

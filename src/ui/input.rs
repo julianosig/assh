@@ -29,9 +29,6 @@ const SEQUENCE_LIMIT: usize = 4096;
 
 const PASTE_START: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
-/// The closing marker of a paste opened with the eight-bit `CSI`, raw or
-/// in UTF-8, whose last five bytes these are.
-const PASTE_END_C1: &[u8] = b"\x9b201~";
 
 #[derive(Default)]
 pub struct Decoder {
@@ -69,10 +66,6 @@ pub struct Decoder {
     at_lock: bool,
     /// Whether `pending` began with an eight-bit control.
     pending_c1: bool,
-    /// Whether the paste under way was opened with the eight-bit `CSI`: it
-    /// ends with the eight-bit marker as well, and stays the dashboard's,
-    /// as a tab only reads the seven-bit one.
-    eight_bit: bool,
     /// Whether `pending` outgrew `SEQUENCE_LIMIT`: only its start and its
     /// last byte are kept, to find its end, and it makes no key.
     overflow: bool,
@@ -92,13 +85,9 @@ pub fn handoff_state(bytes: &[u8]) -> u8 {
 
 /// How many bytes of the paste's closing marker `paste` ends with.
 pub fn end_marker_matched(paste: &[u8]) -> usize {
-    marker_matched(paste, PASTE_END)
-}
-
-fn marker_matched(paste: &[u8], marker: &[u8]) -> usize {
-    (1..marker.len())
+    (1..PASTE_END.len())
         .rev()
-        .find(|&len| paste.ends_with(&marker[..len]))
+        .find(|&len| paste.ends_with(&PASTE_END[..len]))
         .unwrap_or(0)
 }
 
@@ -133,19 +122,9 @@ impl Decoder {
                     paste.drain(..excess);
                 }
                 paste.push(byte);
-                let marker = if paste.ends_with(PASTE_END) {
-                    Some(PASTE_END.len())
-                } else if self.eight_bit && paste.ends_with(PASTE_END_C1) {
-                    // With the byte UTF-8 puts before the control, if any.
-                    let before = paste.len() - PASTE_END_C1.len();
-                    Some(PASTE_END_C1.len() + usize::from(paste[..before].ends_with(&[0xc2])))
-                } else {
-                    None
-                };
-                if let Some(marker) = marker {
+                if paste.ends_with(PASTE_END) {
                     let mut text = self.paste.take().unwrap_or_default();
-                    let end = text.len() - marker;
-                    self.eight_bit = false;
+                    let end = text.len() - PASTE_END.len();
                     self.kept = false;
                     self.lock_drop = false;
                     self.at_lock = false;
@@ -175,10 +154,9 @@ impl Decoder {
                 }
                 _ => self.pending.push(byte),
             }
-            // An opener that advances waits anew for its rest.
-            if self.pending.len() == 1 || PASTE_START.starts_with(&self.pending) {
-                self.pending_since = Some(now);
-            }
+            // A sequence that advances, such as a long reply arriving in
+            // parts, waits anew for its rest.
+            self.pending_since = Some(now);
             self.decode(now);
         }
     }
@@ -209,6 +187,12 @@ impl Decoder {
                     // What is left, such as a fresh Escape, waits from now.
                     self.pending_since = Some(now);
                 }
+                // Assh never asks for eight-bit controls, and a tab reads only
+                // the seven-bit markers: an eight-bit one opens nothing.
+                Parsed::PasteStart { len } if std::mem::take(&mut self.pending_c1) => {
+                    self.pending.drain(..len);
+                    self.pending_since = Some(now);
+                }
                 Parsed::PasteStart { len } => {
                     self.pending.drain(..len);
                     // What followed the marker is the paste's text.
@@ -217,7 +201,6 @@ impl Decoder {
                     self.paste = Some(vec![]);
                     self.paste_since = Some(now);
                     self.dropping = std::mem::take(&mut self.drop_opener) || self.drop_all;
-                    self.eight_bit = std::mem::take(&mut self.pending_c1);
                     if self.dropping {
                         self.dropped_since = Some(now);
                     }
@@ -355,7 +338,7 @@ impl Decoder {
     /// Whether a paste under way is the dashboard's to keep or to drop: its
     /// rest must not reach a tab.
     pub fn holds_paste(&self) -> bool {
-        (self.paste.is_some() && (self.dropping || self.kept || self.eight_bit))
+        (self.paste.is_some() && (self.dropping || self.kept))
             || ((self.drop_opener || self.keep_opener) && self.opener_pending())
     }
 
@@ -389,21 +372,11 @@ impl Decoder {
     pub fn unfinished_state(&self) -> u8 {
         match &self.paste {
             // At most five bytes of a six-byte marker.
-            Some(paste) => 1 + self.end_matched(paste) as u8,
+            Some(paste) => 1 + end_marker_matched(paste) as u8,
             None => self
                 .trailing_opener()
                 .map_or(0, |at| 10 + (self.pending.len() - at) as u8),
         }
-    }
-
-    /// How many bytes of its closing marker the paste under way ends with.
-    fn end_matched(&self, paste: &[u8]) -> usize {
-        let eight_bit = if self.eight_bit {
-            marker_matched(paste, PASTE_END_C1)
-        } else {
-            0
-        };
-        end_marker_matched(paste).max(eight_bit)
     }
 
     /// Where the start of a paste's opener that `pending` ends in begins,
@@ -423,7 +396,12 @@ impl Decoder {
         decoder
     }
 
-    /// Reads `bytes` up to where the paste, or the opener, under way ends,
+    /// Whether a paste or a sequence is under way.
+    pub fn under_way(&self) -> bool {
+        self.paste.is_some() || !self.pending.is_empty()
+    }
+
+    /// Reads `bytes` up to where the paste or the sequence under way ends,
     /// and says how many it took: all of them if it goes on past them.
     /// What it decodes is wiped.
     pub fn follow(&mut self, bytes: &[u8], now: Instant) -> usize {
@@ -432,7 +410,7 @@ impl Decoder {
             self.expire(now);
         }
         let mut taken = 0;
-        while taken < bytes.len() && self.unfinished_state() != 0 {
+        while taken < bytes.len() && self.under_way() {
             self.feed(&bytes[taken..=taken], now);
             taken += 1;
         }
@@ -508,7 +486,7 @@ impl Decoder {
             self.lock_drop = true;
         }
         if let Some(paste) = &self.paste {
-            let matched = self.end_matched(paste);
+            let matched = end_marker_matched(paste);
             // A small buffer from here on: the large one is wiped once.
             let tail = paste[paste.len() - matched..].to_vec();
             if let Some(mut old) = self.paste.replace(tail) {
@@ -1370,6 +1348,10 @@ mod tests {
         assert_eq!(reader.follow(b"tial\x1b[201~qx", now), 10);
         // Nothing under way: nothing taken.
         assert_eq!(reader.follow(b"q", now), 0);
+        // A sequence under way that is no opener is read to its end too.
+        let mut reader = Decoder::follower();
+        reader.feed(b"\x1b[", now);
+        assert_eq!(reader.follow(b"12;40Rq", now), 6);
         // An Escape after unfinished text may open a paste.
         let mut reader = Decoder::follower();
         assert_eq!(reader.follow(b"\x1b]11;rgb\x1b", now), 0);
@@ -1386,31 +1368,35 @@ mod tests {
     }
 
     #[test]
-    fn an_eight_bit_paste_ends_with_its_own_marker() {
+    fn an_eight_bit_paste_marker_opens_nothing() {
         assert_eq!(
-            decode(b"\xc2\x9b200~abc\xc2\x9b201~q"),
-            vec![
-                Event::Paste("abc".into()),
-                key(KeyCode::Char('q'), KeyModifiers::NONE)
-            ]
+            decode(b"\xc2\x9b200~ab\x9b201~"),
+            keys(&[
+                (KeyCode::Char('a'), KeyModifiers::NONE),
+                (KeyCode::Char('b'), KeyModifiers::NONE)
+            ])
         );
-        // Dropped at the lock, it ends too, and stays the dashboard's.
-        let now = Instant::now();
-        let mut decoder = Decoder::default();
-        decoder.feed(b"\x9b200~sec", now);
-        assert!(decoder.holds_paste());
-        decoder.drop_paste_at_lock();
-        decoder.feed(b"ret\x9b2", now);
-        decoder.feed(b"01~w", now);
-        assert_eq!(
-            decoder.next(),
-            Some(key(KeyCode::Char('w'), KeyModifiers::NONE))
-        );
-        // A letter whose UTF-8 holds the same byte ends no seven-bit paste.
+        // A letter whose UTF-8 holds the same byte stays in its paste.
         assert_eq!(
             decode("\x1b[200~ě201~\x1b[201~".as_bytes()),
             vec![Event::Paste("ě201~".into())]
         );
+    }
+
+    #[test]
+    fn a_reply_arriving_in_parts_waits_from_its_last_byte() {
+        let start = Instant::now();
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b]11;rgb:", start);
+        let later = start + ESCAPE_WAIT * 3;
+        decoder.feed(b"0/0", later);
+        decoder.expire(later + ESCAPE_WAIT / 2);
+        decoder.feed(b"/0\x07w", later + ESCAPE_WAIT / 2);
+        assert_eq!(
+            decoder.next(),
+            Some(key(KeyCode::Char('w'), KeyModifiers::NONE))
+        );
+        assert_eq!(decoder.next(), None);
     }
 
     #[test]

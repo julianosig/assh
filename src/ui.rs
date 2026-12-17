@@ -924,6 +924,18 @@ impl Carried {
             reader,
         }
     }
+    /// How much of `keys` comes before a shortcut's prefix outside a paste.
+    fn plain_len(&self) -> usize {
+        let mut reader = input::Decoder::follower();
+        for (at, &byte) in self.keys.iter().enumerate() {
+            if crate::terminal::direct::PREFIX_BYTES.contains(&byte) && !reader.under_way() {
+                return at;
+            }
+            reader.feed(&[byte], Instant::now());
+        }
+        self.keys.len()
+    }
+
     /// Takes from `bytes` the rest of a paste, or of its opener, that
     /// `keys` end in, up to its end, and says how many bytes it took: what
     /// follows is the dashboard's again.
@@ -976,9 +988,14 @@ fn settle_carried(app: &mut App, decoder: &mut input::Decoder, event: &Event) {
             && session.process.is_some()
     });
     match target {
-        Some(i) if !leaves && carried.reader.unfinished_state() == 0 => {
+        Some(i) if !leaves && !carried.reader.under_way() => {
             if let Some(mut carried) = app.carried_input.take() {
-                if let Err(error) = app.sessions[i].write(&carried.keys) {
+                // A shortcut in them is the tab's to read, and what follows
+                // it may be meant for yet another tab: from there on they are
+                // dropped rather than sent here.
+                let plain = carried.plain_len();
+                decoder.drop_unfinished(&carried.keys[plain..], Instant::now());
+                if let Err(error) = app.sessions[i].write(&carried.keys[..plain]) {
                     app.message = (app.text.ui.ssh_input)(&error.to_string());
                 }
                 carried.keys.zeroize();
@@ -1704,6 +1721,9 @@ mod tests {
         assert_eq!(carried.take_paste_rest(b"tial\x1b[201~q"), 10);
         assert_eq!(carried.keys, b"ls\x1b[200~partial\x1b[201~");
         assert_eq!(carried.take_paste_rest(b"q"), 0);
+        // Up to a shortcut outside a paste: a Ctrl+B pasted is text.
+        let carried = Carried::new(&saved, b"ls\x1b[200~\x02\x1b[201~\r\x021secret".to_vec());
+        assert_eq!(carried.plain_len(), 16);
     }
 
     #[test]
