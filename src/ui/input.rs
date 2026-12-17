@@ -173,9 +173,12 @@ impl Decoder {
     fn decode(&mut self, now: Instant) {
         while !self.pending.is_empty() && self.paste.is_none() {
             match parse(&self.pending) {
-                Parsed::Incomplete if self.pending.len() <= SEQUENCE_LIMIT => return,
+                Parsed::Incomplete if self.pending.len() <= SEQUENCE_LIMIT && !self.overflow => {
+                    return;
+                }
                 // Too long to be a key, but its rest is still no key: it is
-                // read to its end, keeping its start and its last byte.
+                // read to its end, keeping its start and its last byte, so
+                // that each further byte is looked at once.
                 Parsed::Incomplete => {
                     let last = self.pending.len() - 1;
                     self.pending[2..last].zeroize();
@@ -1569,6 +1572,23 @@ mod tests {
         decoder.discard_at_lock();
         decoder.expire(now + PASTE_STALL * 10);
         decoder.feed(b"late\x1b[201~w", now + PASTE_STALL * 10);
+        assert_eq!(
+            decoder.next(),
+            Some(key(KeyCode::Char('w'), KeyModifiers::NONE))
+        );
+    }
+
+    #[test]
+    fn a_reply_that_never_ends_is_looked_at_a_byte_at_a_time() {
+        let now = Instant::now();
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b]", now);
+        for _ in 0..3 * SEQUENCE_LIMIT {
+            decoder.feed(b"a", now);
+            assert!(decoder.pending.len() <= SEQUENCE_LIMIT + 1);
+        }
+        assert!(decoder.pending.len() <= 4);
+        decoder.feed(b"\x07w", now);
         assert_eq!(
             decoder.next(),
             Some(key(KeyCode::Char('w'), KeyModifiers::NONE))

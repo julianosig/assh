@@ -1112,6 +1112,10 @@ fn failed_to_open(app: &mut App, decoder: &mut input::Decoder, i: usize, status:
     app.active = Some(i);
     app.direct_requested = false;
     drop_carried(app, decoder);
+    // So is a paste the dashboard held back for it.
+    if decoder.paste_kept() {
+        decoder.drop_paste();
+    }
 }
 
 fn drop_carried(app: &mut App, decoder: &mut input::Decoder) {
@@ -1212,6 +1216,8 @@ fn own_paste(app: &App, decoder: &mut input::Decoder) {
         decoder.drop_paste_at_lock();
     } else if app.lock.is_some() {
         decoder.mark_at_lock();
+    } else if decoder.has_events() {
+        // Keys decoded before it come first: they may change whose it is.
     } else if app.input_pending() {
         decoder.keep_paste();
     } else if decoder.paste_kept() {
@@ -1920,6 +1926,17 @@ mod tests {
             SessionStatus::CheckFailed("down".into()),
         );
         assert!(app.carried_input.is_none());
+        // As is a paste the dashboard held back for it.
+        decoder.feed(b"\x1b[200~held", Instant::now());
+        decoder.keep_paste();
+        failed_to_open(
+            &mut app,
+            &mut decoder,
+            1,
+            SessionStatus::CheckFailed("down".into()),
+        );
+        assert!(!decoder.paste_kept());
+        assert!(decoder.take_unfinished().is_empty());
         // The rest of the paste it began is dropped too.
         decoder.feed(b"rest\x1b[201~w", Instant::now());
         assert_eq!(
@@ -2313,6 +2330,27 @@ mod tests {
         assert_eq!(app.active, Some(1));
         assert_eq!(app.sessions.len(), 11);
         assert_eq!(app.sessions[1].deferred_input.as_deref(), Some(&[][..]));
+    }
+
+    #[test]
+    fn a_paste_read_with_a_shortcut_for_an_opening_tab_is_its_whoever_reads_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 2);
+        app.active = Some(1);
+        app.direct_requested = true;
+        let mut decoder = input::Decoder::default();
+        decoder.feed(b"\x02,\x1b[200~partial", Instant::now());
+        own_paste(&app, &mut decoder);
+        while let Some(event) = decoder.next() {
+            if !settle_carried(&mut app, &mut decoder, &event) {
+                app.event(event).unwrap();
+            }
+            own_paste(&app, &mut decoder);
+        }
+        assert!(app.carried_input.as_ref().unwrap().shortcut.is_some());
+        // Not held back, and so not dropped: the tab's prompt gets it.
+        assert!(!decoder.holds_paste());
+        assert_eq!(decoder.take_unfinished(), b"\x1b[200~partial");
     }
 
     #[test]

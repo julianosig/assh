@@ -526,6 +526,7 @@ async fn run_inner(
         // number skipped can be handed back to the paste handling below.
         // What was handed over is read whole, in one go: a tab that stopped
         // between parts of it would leave the rest unaccounted for.
+        let handed = !carried.is_empty();
         let mut queue: std::collections::VecDeque<u8> = if carried.is_empty() {
             bytes[..n].iter().copied().collect()
         } else {
@@ -898,6 +899,11 @@ async fn run_inner(
                 }
             }
         }
+        // What the dashboard handed over may end in the start of a paste's
+        // opener it waited on as long as a paste: so does this tab.
+        if handed {
+            paste.inherit();
+        }
     }
     Ok(Exit::Quit)
 }
@@ -1093,9 +1099,9 @@ async fn prompt(
     }
     // Alt+[ means nothing to a prompt, so `ESC [` may wait for the rest of
     // a paste's opener as long as its third byte would.
-    paste.opener_from = 2;
+    paste.in_prompt = true;
     let answer = prompt_line(label, footer, screen, terminal, (queue, paste), idle).await;
-    paste.opener_from = 0;
+    paste.in_prompt = false;
     // Locked meanwhile: the lock covers the screen, and a display that
     // stopped reading must not hold it back.
     if matches!(answer, Ok(None)) {
@@ -1346,9 +1352,13 @@ struct PasteRouter {
     /// Whether the paste under way outgrew what is held, and is dropped to
     /// its end: `paste` keeps only what may be the start of that end.
     too_large: bool,
-    /// From how many bytes the start of a paste's opener waits as long as a
-    /// paste for its rest; 0 for the usual three.
-    opener_from: usize,
+    /// Whether `ESC [` waits as long as a paste for the rest of its opener:
+    /// in a prompt, where Alt+[ means nothing.
+    in_prompt: bool,
+    /// Whether the start of a paste's opener under way came from the
+    /// dashboard, which waited on it as long as a paste: so does this tab,
+    /// until it settles.
+    inherited: bool,
 }
 impl Drop for PasteRouter {
     /// What it held may be a password pasted into the shell.
@@ -1408,6 +1418,7 @@ impl PasteRouter {
         // A fresh Escape starts a sequence of its own: what came before it
         // goes on as it was.
         if byte == 27 && !self.candidate.is_empty() {
+            self.inherited = false;
             let before = std::mem::replace(&mut self.candidate, vec![27]);
             self.escape_since = Some(Instant::now());
             return Some(PasteEvent::Bytes(before));
@@ -1417,6 +1428,8 @@ impl PasteRouter {
             // An opener that advances waits anew for its rest.
             if self.candidate.len() == 1 || b"\x1b[200~".starts_with(&self.candidate) {
                 self.escape_since = Some(Instant::now());
+            } else {
+                self.inherited = false;
             }
             if self.candidate == b"\x1b" || self.candidate == b"\x1b[" {
                 return None;
@@ -1433,6 +1446,7 @@ impl PasteRouter {
                 return None;
             }
             if self.candidate == b"\x1b[200~" {
+                self.inherited = false;
                 self.candidate.clear();
                 self.too_large = false;
                 self.paste = Some(vec![]);
@@ -1453,10 +1467,10 @@ impl PasteRouter {
         }
         // Three bytes of a paste's opener are not a key: the rest is waited
         // for as long as a paste's.
-        let from = if self.opener_from == 0 {
-            3
+        let from = if self.in_prompt || self.inherited {
+            2
         } else {
-            self.opener_from
+            3
         };
         let wait = if self.candidate.len() >= from && b"\x1b[200~".starts_with(&self.candidate) {
             crate::ui::input::PASTE_STALL
@@ -1495,14 +1509,20 @@ impl PasteRouter {
             self.too_large = false;
             return None;
         }
-        if !self.candidate.is_empty()
-            && self
-                .escape_since
-                .is_some_and(|time| time.elapsed().as_millis() >= 30)
+        if self
+            .deadline()
+            .is_some_and(|deadline| Instant::now() >= deadline)
         {
+            self.inherited = false;
             return Some(std::mem::take(&mut self.candidate));
         }
         None
+    }
+
+    /// Notes that the start of a paste's opener under way, if any, came
+    /// from the dashboard.
+    fn inherit(&mut self) {
+        self.inherited = self.candidate.len() >= 2 && b"\x1b[200~".starts_with(&self.candidate);
     }
 }
 
@@ -1669,6 +1689,34 @@ impl Replies {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_opener_the_dashboard_waited_on_is_waited_on_here_too() {
+        let mut router = PasteRouter::default();
+        assert!(router.push(27).is_none());
+        assert!(router.push(b'[').is_none());
+        let since = router.escape_since.unwrap();
+        assert_eq!(
+            router.deadline(),
+            Some(since + std::time::Duration::from_millis(30))
+        );
+        router.inherit();
+        assert_eq!(
+            router.deadline(),
+            Some(since + crate::ui::input::PASTE_STALL)
+        );
+        // Settled, the next one is the shell's again.
+        router.escape_since = Some(since - crate::ui::input::PASTE_STALL);
+        assert_eq!(router.flush_escape().as_deref(), Some(&b"\x1b["[..]));
+        assert!(!router.inherited);
+        router.push(27);
+        router.push(b'[');
+        let since = router.escape_since.unwrap();
+        assert_eq!(
+            router.deadline(),
+            Some(since + std::time::Duration::from_millis(30))
+        );
+    }
+
     #[test]
     fn a_paste_left_unread_is_still_shared_and_a_huge_one_until_its_end() {
         let mut router = PasteRouter::default();
