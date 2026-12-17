@@ -8,7 +8,6 @@
 //! that opens, or dropped up to its end.
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use zeroize::Zeroize;
 
@@ -57,7 +56,27 @@ pub struct Decoder {
     /// Whether a paste that `pending` opens is the dashboard's: it began
     /// while the dashboard waited for more of a key sequence.
     keep_opener: bool,
-    events: VecDeque<Event>,
+    /// Decoded keys and pastes, oldest from `head` on. A slot taken is
+    /// overwritten at once, as a key may be part of a password.
+    events: Vec<Event>,
+    head: usize,
+    /// Whether the paste under way, or the opener in `pending`, began
+    /// while the lock was shown: if it stops, it is dropped to its end
+    /// instead of given up.
+    at_lock: bool,
+}
+
+/// Where in `bytes` what has begun and not ended starts, such as a paste
+/// or its opener: `bytes.len()` when everything in them has ended.
+pub fn unfinished_start(bytes: &[u8]) -> usize {
+    let mut decoder = Decoder::default();
+    decoder.feed(bytes, Instant::now());
+    let unfinished = decoder.pending.len()
+        + decoder
+            .paste
+            .as_ref()
+            .map_or(0, |paste| PASTE_START.len() + paste.len());
+    bytes.len().saturating_sub(unfinished)
 }
 
 /// How many bytes of the paste's closing marker `paste` ends with.
@@ -103,10 +122,11 @@ impl Decoder {
                     let end = text.len() - PASTE_END.len();
                     self.kept = false;
                     self.lock_drop = false;
+                    self.at_lock = false;
                     self.dropped = 0;
                     self.dropped_since = None;
                     if !std::mem::take(&mut self.dropping) {
-                        self.events.push_back(Event::Paste(
+                        self.events.push(Event::Paste(
                             String::from_utf8_lossy(&text[..end]).into_owned(),
                         ));
                     }
@@ -132,6 +152,7 @@ impl Decoder {
                 Parsed::Done { event, len } => {
                     self.pending.drain(..len);
                     self.events.extend(event);
+                    self.at_lock = false;
                     self.drop_opener = false;
                     self.keep_opener = false;
                     self.lock_drop = false;
@@ -162,11 +183,20 @@ impl Decoder {
 
     /// The next key or paste, oldest first.
     pub fn next(&mut self) -> Option<Event> {
-        self.events.pop_front()
+        let slot = self.events.get_mut(self.head)?;
+        let event = std::mem::replace(slot, WIPED);
+        // Kept from being optimised away as a write never read.
+        std::hint::black_box(&self.events[self.head]);
+        self.head += 1;
+        if self.head == self.events.len() {
+            self.events.clear();
+            self.head = 0;
+        }
+        Some(event)
     }
 
     pub fn has_events(&self) -> bool {
-        !self.events.is_empty()
+        self.head < self.events.len()
     }
 
     /// When something waits no longer: a lone Escape or the start of a
@@ -203,6 +233,12 @@ impl Decoder {
         if self.escape_deadline().is_none_or(|deadline| now < deadline) {
             return;
         }
+        // Begun at the lock, it is dropped to its end, never given up.
+        if self.at_lock && (self.paste.is_some() || self.long_opener_pending()) {
+            self.at_lock = false;
+            self.drop_paste_at_lock();
+            return;
+        }
         if let Some(mut paste) = self.paste.take() {
             paste.zeroize();
             self.paste_since = None;
@@ -215,13 +251,14 @@ impl Decoder {
         }
         self.keep_opener = false;
         self.lock_drop = false;
+        self.at_lock = false;
         let pending = std::mem::take(&mut self.pending);
         self.pending_since = None;
         if std::mem::take(&mut self.drop_opener) {
             return;
         }
         match pending.as_slice() {
-            [0x1b] => self.events.push_back(key(KeyCode::Esc, KeyModifiers::NONE)),
+            [0x1b] => self.events.push(key(KeyCode::Esc, KeyModifiers::NONE)),
             [0x1b, byte] => {
                 if let Parsed::Done {
                     event: Some(Event::Key(mut key)),
@@ -229,7 +266,7 @@ impl Decoder {
                 } = parse_plain(&[*byte])
                 {
                     key.modifiers |= KeyModifiers::ALT;
-                    self.events.push_back(Event::Key(key));
+                    self.events.push(Event::Key(key));
                 }
             }
             _ => {}
@@ -269,6 +306,35 @@ impl Decoder {
     pub fn holds_paste(&self) -> bool {
         (self.paste.is_some() && (self.dropping || self.kept))
             || ((self.drop_opener || self.keep_opener) && self.opener_pending())
+    }
+
+    /// Marks the paste under way, or an opener of three bytes or more in
+    /// `pending`, as begun while the lock is shown. A lone Escape is left
+    /// alone: it is a key at the lock.
+    pub fn mark_at_lock(&mut self) {
+        if (self.paste.is_some() && !self.dropping) || self.long_opener_pending() {
+            self.at_lock = true;
+        }
+    }
+
+    /// Whether `pending` holds three bytes or more of a paste's opener.
+    fn long_opener_pending(&self) -> bool {
+        self.pending.len() >= 3 && self.opener_pending()
+    }
+
+    /// What a tab that is handed `take_unfinished` now shares until it has
+    /// read it (see `crate::terminal::direct::Tabs::paste_state`), so that
+    /// a tab which stops before then does not lose the paste's start.
+    pub fn handoff_state(&self) -> u8 {
+        if self.holds_paste() {
+            return 0;
+        }
+        match &self.paste {
+            // At most five bytes of a six-byte marker.
+            Some(paste) => 1 + end_marker_matched(paste) as u8,
+            None if self.opener_pending() => 10 + self.pending.len() as u8,
+            None => 0,
+        }
     }
 
     /// Whether `pending` may be the start of a paste's opening marker.
@@ -337,8 +403,11 @@ impl Decoder {
             if let Event::Paste(text) = event {
                 text.zeroize();
             }
+            *event = WIPED;
         }
+        std::hint::black_box(&self.events);
         self.events.clear();
+        self.head = 0;
     }
 
     /// Drops every key and paste decoded, what has begun, and the rest of
@@ -383,6 +452,10 @@ impl Decoder {
     }
 }
 
+/// What a taken or cleared event slot holds instead: a character, so the
+/// whole of a key's character is written over.
+const WIPED: Event = Event::Key(KeyEvent::new(KeyCode::Char('\0'), KeyModifiers::NONE));
+
 impl Drop for Decoder {
     fn drop(&mut self) {
         self.pending.zeroize();
@@ -403,6 +476,11 @@ fn parse(bytes: &[u8]) -> Parsed {
         [0x1b] => Parsed::Incomplete,
         [0x1b, b'[', ..] => parse_csi(bytes),
         [0x1b, b'O'] => Parsed::Incomplete,
+        // A fresh Escape starts a sequence of its own.
+        [0x1b, b'O', 0x1b, ..] => Parsed::Done {
+            event: None,
+            len: 2,
+        },
         [0x1b, b'O', last, ..] => Parsed::Done {
             event: ss3(*last),
             len: 3,
@@ -1027,5 +1105,55 @@ mod tests {
         decoder.expire(now);
         decoder.feed(b"[200~ls\x1b[201~", now);
         assert_eq!(decoder.next(), Some(Event::Paste("ls".into())));
+    }
+
+    #[test]
+    fn a_paste_begun_at_the_lock_that_stops_is_dropped_to_its_end() {
+        let now = Instant::now();
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b[200~half", now);
+        decoder.mark_at_lock();
+        decoder.expire(now + PASTE_STALL * 2);
+        assert!(decoder.discarding().is_some());
+        decoder.feed(b" rest", now + PASTE_STALL * 10);
+        decoder.feed(b"\x1b[201~w", now + PASTE_STALL * 10);
+        assert_eq!(
+            decoder.next(),
+            Some(key(KeyCode::Char('w'), KeyModifiers::NONE))
+        );
+        // A lone Escape at the lock stays a key.
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b", now);
+        decoder.mark_at_lock();
+        decoder.expire(now + ESCAPE_WAIT);
+        assert_eq!(decoder.next(), Some(key(KeyCode::Esc, KeyModifiers::NONE)));
+    }
+
+    #[test]
+    fn what_is_handed_to_a_tab_is_shared_until_it_reads_it() {
+        let now = Instant::now();
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b[200~ab\x1b[20", now);
+        assert_eq!(decoder.handoff_state(), 1 + 4);
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b[2", now);
+        assert_eq!(decoder.handoff_state(), 13);
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b[1;", now);
+        assert_eq!(decoder.handoff_state(), 0);
+        assert_eq!(unfinished_start(b"ab\x1b[200~cd"), 2);
+        assert_eq!(unfinished_start(b"ab\x1b[20"), 2);
+        assert_eq!(unfinished_start(b"ab\r"), 3);
+    }
+
+    #[test]
+    fn taken_keys_are_written_over_and_ss3_starts_over_on_escape() {
+        let mut decoder = Decoder::default();
+        decoder.feed(b"pw", Instant::now());
+        decoder.next();
+        assert_eq!(decoder.events[0], WIPED);
+        decoder.feed(b"\x1bO\x1b[200~ls\x1b[201~", Instant::now());
+        let events: Vec<_> = std::iter::from_fn(|| decoder.next()).collect();
+        assert_eq!(events.last(), Some(&Event::Paste("ls".into())));
     }
 }

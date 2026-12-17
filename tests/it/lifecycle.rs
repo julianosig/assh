@@ -526,6 +526,32 @@ fn an_opener_set_aside_by_a_number_that_stays_reaches_the_shell_as_a_paste() {
 }
 
 #[test]
+fn a_paste_begun_in_the_read_that_switches_tabs_reaches_the_new_tab_whole() {
+    let dir = fixture(
+        "#!/bin/sh\nprintf 'READY\\r\\n'\nexec cat >> \"$ASSH_TEST_DIR/typed\"\n",
+        false,
+    );
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text("Tab 0 · 1 open");
+    workspace.send(b"\x02d");
+    workspace.wait_text("SESSIONS");
+    workspace.send(b"n");
+    workspace.wait_text("Tab 1 · 2 open");
+    // The number, then a paste that the terminal sends in two parts; the
+    // second may be read by the dashboard before tab 0 opens.
+    workspace.send(b"\x020\x1b[200~par");
+    workspace.send(b"tial\x1b[201~marker\n");
+    let typed = || fs::read_to_string(dir.path().join("typed")).unwrap_or_default();
+    wait_until(|| typed().contains("marker"));
+    assert!(
+        typed().contains("\x1b[200~partial\x1b[201~marker"),
+        "{:?}",
+        typed()
+    );
+    workspace.quit();
+}
+
+#[test]
 fn a_tab_number_and_its_enter_in_one_read_switch_tabs_and_reach_no_shell() {
     // Whatever a shell receives is kept, in all and per tab, to show the
     // number never got there and where the rest went.

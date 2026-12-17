@@ -991,6 +991,8 @@ const DISCARD_READS: usize = 4096;
 fn own_paste(app: &App, decoder: &mut input::Decoder) {
     if app.lock.as_ref().is_some_and(lock::Lock::is_checking) {
         decoder.drop_paste_at_lock();
+    } else if app.lock.is_some() {
+        decoder.mark_at_lock();
     } else if app.input_pending() {
         decoder.keep_paste();
     } else if decoder.paste_kept() {
@@ -1222,9 +1224,10 @@ pub async fn run(
                     // it: keys kept longer would no longer be meant for it.
                     let mut carried =
                         take_carried(&mut app.carried_input, &saved, Instant::now());
-                    // What has begun in the dashboard goes on in the tab.
+                    // What has begun in the dashboard goes on in the tab,
+                    // and is shared as begun until the tab has read it.
+                    paste_state.store(decoder.handoff_state(), Ordering::Relaxed);
                     carried.extend(decoder.take_unfinished());
-                    paste_state.store(0, Ordering::Relaxed);
                     if let Some(index) = app.hosts.iter().position(|host| host == &saved.host) {
                         app.selected_host = index;
                     }
@@ -1428,6 +1431,12 @@ pub async fn run(
                             rest,
                         }) if index < app.sessions.len() => {
                             app.select_by_number(index, typed_enter);
+                            // A paste or opener the rest ends in is read as
+                            // one here, ahead of what the terminal has since.
+                            let mut rest = rest;
+                            let unfinished = input::unfinished_start(&rest);
+                            decoder.feed(&rest[unfinished..], Instant::now());
+                            rest.truncate(unfinished);
                             let saved = &app.sessions[index].saved;
                             app.carried_input = (!rest.is_empty()).then(|| Carried {
                                 host: saved.host.clone(),

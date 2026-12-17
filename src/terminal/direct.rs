@@ -158,6 +158,8 @@ async fn run_inner(
         paste_state,
     } = tabs;
     let mut paste_shared = 0u8;
+    // How much of `carried` has been read.
+    let mut carried_at = 0;
     // The frame this attachment is laid out with.
     let chrome = *chosen.lock().unwrap_or_else(|poison| poison.into_inner());
     footer = footer.with_chrome(chrome);
@@ -425,10 +427,14 @@ async fn run_inner(
             .map(tokio::time::Instant::from_std);
         // Keys typed after a number in the read that switched to this tab
         // come first, as if they had just been read here.
-        let n = if !carried.is_empty() {
-            let n = carried.len().min(bytes.len());
-            bytes[..n].copy_from_slice(&carried[..n]);
-            carried.drain(..n);
+        let n = if carried_at < carried.len() {
+            let n = (carried.len() - carried_at).min(bytes.len());
+            bytes[..n].copy_from_slice(&carried[carried_at..carried_at + n]);
+            carried_at += n;
+            if carried_at == carried.len() {
+                zeroize::Zeroize::zeroize(&mut carried);
+                carried_at = 0;
+            }
             n
         } else {
             tokio::select! {
@@ -903,7 +909,9 @@ impl Sequence {
         let (next, step) = match (*self, byte) {
             // A fresh Escape before the final byte starts over: it may open
             // a paste.
-            (Self::CsiStart | Self::Csi | Self::PastePrefix(_), 0x1b) => (Self::Start, Step::More),
+            (Self::CsiStart | Self::Csi | Self::PastePrefix(_) | Self::Ss3, 0x1b) => {
+                (Self::Start, Step::More)
+            }
             (Self::Start, b'[') => (Self::CsiStart, Step::More),
             (Self::CsiStart, b'M') => (Self::Mouse(3), Step::More),
             (Self::CsiStart, b'2') => (Self::PastePrefix(1), Step::More),
@@ -1154,7 +1162,7 @@ impl PasteRouter {
         }
         // A fresh Escape starts a sequence of its own: what came before it
         // goes on as it was.
-        if byte == 27 && self.candidate.len() >= 2 {
+        if byte == 27 && !self.candidate.is_empty() {
             let before = std::mem::replace(&mut self.candidate, vec![27]);
             self.escape_since = Some(Instant::now());
             return Some(PasteEvent::Bytes(before));
