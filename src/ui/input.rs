@@ -154,6 +154,14 @@ impl Decoder {
                 self.overflow = false;
                 self.pending_c1 = false;
             }
+            // A lone Escape dropped, such as one typed at the lock, that no
+            // opener follows is dropped alone: what follows is read by
+            // itself, never as that key with Alt.
+            if self.drop_opener && self.pending == [0x1b] && byte != b'[' {
+                self.pending.clear();
+                self.drop_opener = false;
+                self.lock_drop = false;
+            }
             match (self.pending.as_slice(), byte) {
                 // An eight-bit control, as a raw byte or encoded in UTF-8,
                 // is read as its seven-bit form: `CSI` as `ESC [`.
@@ -260,8 +268,10 @@ impl Decoder {
             }
             return self.paste_since.map(|since| since + PASTE_STALL);
         }
-        // So is the one an opener dropped at the lock starts.
-        if self.drop_opener && self.lock_drop && self.opener_pending() {
+        // So is the one an opener dropped at the lock starts. A lone Escape
+        // is not one yet: it gives up as any other paste would.
+        let opener = self.pending.len() >= 2 && self.opener_pending();
+        if self.drop_opener && self.lock_drop && opener {
             return None;
         }
         // One dropped for another reason, such as a tab switch, gives up
@@ -544,21 +554,6 @@ impl Decoder {
 
     /// Wipes the decoded events before they go: a paste among them may
     /// hold a password.
-    /// Drops the pastes decoded and not yet taken, keeping the keys.
-    pub fn drop_queued_pastes(&mut self) {
-        let queued: Vec<Event> = self.events.drain(self.head..).collect();
-        for event in queued {
-            match event {
-                Event::Paste(mut text) => text.zeroize(),
-                event => self.events.push(event),
-            }
-        }
-        if self.head == self.events.len() {
-            self.events.clear();
-            self.head = 0;
-        }
-    }
-
     /// Drops the events decoded and not yet taken.
     pub fn clear_events(&mut self) {
         for event in &mut self.events {
@@ -1409,8 +1404,9 @@ mod tests {
         let mut decoder = Decoder::default();
         decoder.feed(b"\x1b]11;rgb\x1b", now);
         decoder.drop_paste_at_lock();
-        decoder.expire(now + PASTE_STALL * 10);
-        decoder.feed(b"[200~secret\x1b[201~w", now);
+        // Its rest comes while it waits, as for any paste.
+        decoder.expire(now + PASTE_STALL / 2);
+        decoder.feed(b"[200~secret\x1b[201~w", now + PASTE_STALL / 2);
         assert_eq!(
             decoder.next(),
             Some(key(KeyCode::Char('w'), KeyModifiers::NONE))
@@ -1627,5 +1623,33 @@ mod tests {
         assert!(decoder.take_too_large());
         decoder.expire(now + PASTE_STALL * 2);
         assert!(decoder.discarding().is_some());
+    }
+
+    #[test]
+    fn a_lone_escape_read_at_the_lock_is_dropped_as_a_key() {
+        let now = Instant::now();
+        for pending_at_unlock in [true, false] {
+            let mut decoder = Decoder::default();
+            decoder.feed(b"\x1b", now);
+            if pending_at_unlock {
+                decoder.discard();
+            } else {
+                decoder.discard_at_lock();
+            }
+            // It waits for an opener's rest as any paste would, not for good.
+            assert_eq!(decoder.escape_deadline(), Some(now + PASTE_STALL));
+            // A key after it is read by itself, never with Alt.
+            decoder.feed(b"a", now);
+            assert_eq!(
+                decoder.next(),
+                Some(key(KeyCode::Char('a'), KeyModifiers::NONE))
+            );
+            // Given up, it is nothing.
+            decoder.feed(b"\x1b", now);
+            decoder.discard_at_lock();
+            decoder.expire(now + PASTE_STALL);
+            assert_eq!(decoder.next(), None);
+            assert!(!decoder.under_way());
+        }
     }
 }

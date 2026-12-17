@@ -1461,11 +1461,16 @@ impl PasteRouter {
         // goes on as it was.
         if byte == 27 && !self.candidate.is_empty() {
             self.inherited = false;
+            self.unsent = false;
             let before = std::mem::replace(&mut self.candidate, vec![27]);
             self.escape_since = Some(Instant::now());
             return Some(PasteEvent::Bytes(before));
         }
         if !self.candidate.is_empty() || byte == 27 {
+            // Whether a paste it may open can be sent is settled from here.
+            if self.candidate.is_empty() {
+                self.unsent = false;
+            }
             self.candidate.push(byte);
             // An opener that advances waits anew for its rest.
             if self.candidate.len() == 1 || b"\x1b[200~".starts_with(&self.candidate) {
@@ -1489,7 +1494,6 @@ impl PasteRouter {
             }
             if self.candidate == b"\x1b[200~" {
                 self.inherited = false;
-                self.unsent = false;
                 self.candidate.clear();
                 self.too_large = false;
                 self.paste = Some(vec![]);
@@ -1562,9 +1566,11 @@ impl PasteRouter {
         None
     }
 
-    /// Marks a paste that has just begun while nothing can receive it.
+    /// Marks a paste, or its opener, begun while nothing can receive it:
+    /// coming back before its end does not make it sent.
     fn begin_unsent(&mut self, connected: bool) {
-        if !connected && self.paste.as_ref().is_some_and(Vec::is_empty) {
+        let opener = !self.candidate.is_empty() && b"\x1b[200~".starts_with(&self.candidate);
+        if !connected && (opener || self.paste.as_ref().is_some_and(Vec::is_empty)) {
             self.unsent = true;
         }
     }
@@ -1751,6 +1757,15 @@ mod tests {
             router.begin_unsent(true);
         }
         assert!(router.unsent);
+        // So is one whose opener began unconnected, wherever it is split.
+        for split in 1..6 {
+            let mut router = PasteRouter::default();
+            for (at, &byte) in b"\x1b[200~ls\x1b[201~".iter().enumerate() {
+                router.push(byte);
+                router.begin_unsent(at >= split);
+            }
+            assert!(router.unsent, "split at {split}");
+        }
         // The next one, begun connected, is sent.
         for &byte in b"\x1b[200~" {
             router.push(byte);

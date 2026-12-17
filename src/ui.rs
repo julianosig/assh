@@ -1282,14 +1282,10 @@ fn own_paste(app: &App, decoder: &mut input::Decoder) {
         }
     } else if app.lock.is_some() {
         decoder.mark_at_lock();
-    } else if app.shows_failed_tab() {
+    } else if app.shows_failed_tab() && decoder.paste_begun() {
         // A tab that failed takes nothing, nor, should it come back before
-        // its end, a paste begun meanwhile; not even one read after keys,
-        // as it may come back while they are handled.
-        decoder.drop_queued_pastes();
-        if decoder.paste_begun() {
-            decoder.drop_paste();
-        }
+        // its end, a paste begun meanwhile.
+        decoder.drop_paste();
     } else if decoder.has_events() {
         // Keys decoded before it come first: they may change whose it is.
     } else if app.input_pending() {
@@ -1297,6 +1293,15 @@ fn own_paste(app: &App, decoder: &mut input::Decoder) {
     } else if decoder.paste_kept() {
         decoder.drop_paste();
     }
+}
+
+/// The failed tab shown, while input read for it is still being handled:
+/// it is not retried until then, as that input was typed while it could
+/// take nothing, and must not reach it should it come back meanwhile.
+fn retry_held(app: &App, decoder: &input::Decoder) -> Option<usize> {
+    (app.shows_failed_tab() && (decoder.has_events() || decoder.under_way()))
+        .then_some(app.active)
+        .flatten()
 }
 
 /// What entering the password gave the interface: the unlocked store, the
@@ -1779,8 +1784,11 @@ pub async fn run(
                 }
             }
             crate::tunnel::tick_all(&app.config, &mut app.tunnels, &app.store)?;
-            for session in &mut app.sessions {
-                session.tick(&app.config).await;
+            let held = retry_held(&app, &decoder);
+            for (i, session) in app.sessions.iter_mut().enumerate() {
+                if Some(i) != held {
+                    session.tick(&app.config).await;
+                }
             }
             // A tab left selected after it failed to open opens once a retry
             // reconnects it, so what is typed goes where the screen says; not in
@@ -2128,16 +2136,13 @@ mod tests {
         assert_eq!(decoder.next(), key(KeyCode::Char('a')));
         assert_eq!(decoder.next(), key(KeyCode::Char('b')));
         assert!(decoder.take_unfinished().is_empty());
-        // A whole paste read after keys is dropped too, before they are
-        // handled.
+        // While what was read for it is handled, it is not retried.
         app.sessions[1].deferred_input = None;
         let mut decoder = input::Decoder::default();
         decoder.feed(b"ab\x1b[200~echo hi\x1b[201~", Instant::now());
-        own_paste(&app, &mut decoder);
-        app.sessions[1].deferred_input = Some(vec![]);
-        assert_eq!(decoder.next(), key(KeyCode::Char('a')));
-        assert_eq!(decoder.next(), key(KeyCode::Char('b')));
-        assert_eq!(decoder.next(), None);
+        assert_eq!(retry_held(&app, &decoder), Some(1));
+        while decoder.next().is_some() {}
+        assert_eq!(retry_held(&app, &decoder), None);
         // A lone Escape is still the key that goes back.
         app.sessions[1].deferred_input = None;
         let mut decoder = input::Decoder::default();
