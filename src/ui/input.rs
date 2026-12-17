@@ -135,6 +135,8 @@ impl Decoder {
                     self.drop_opener = false;
                     self.keep_opener = false;
                     self.lock_drop = false;
+                    // What is left, such as a fresh Escape, waits from now.
+                    self.pending_since = Some(now);
                 }
                 Parsed::PasteStart { len } => {
                     self.pending.drain(..len);
@@ -1012,5 +1014,18 @@ mod tests {
         decoder.feed(b"\x1b[200~ls\x1b[201~", now);
         assert_eq!(decoder.next(), Some(Event::Paste("ls".into())));
         assert!(decoder.next().is_none());
+    }
+
+    #[test]
+    fn a_fresh_escape_waits_from_its_own_arrival() {
+        let then = Instant::now();
+        let mut decoder = Decoder::default();
+        decoder.feed(b"\x1b[", then);
+        decoder.drop_paste_at_lock();
+        let now = then + ESCAPE_WAIT * 10;
+        decoder.feed(b"\x1b", now);
+        decoder.expire(now);
+        decoder.feed(b"[200~ls\x1b[201~", now);
+        assert_eq!(decoder.next(), Some(Event::Paste("ls".into())));
     }
 }

@@ -245,11 +245,7 @@ async fn run_inner(
     while running.load(std::sync::atomic::Ordering::Relaxed) {
         // What a pending number set aside of a paste's opener is shared
         // too, so that it is not lost whatever ends this attachment.
-        let state = shared_state(&paste, skipping.as_ref().map(|(sequence, _)| *sequence));
-        if state != paste_shared {
-            paste_shared = state;
-            paste_state.store(state, std::sync::atomic::Ordering::Relaxed);
-        }
+        publish(&paste_state, &mut paste_shared, &paste, skipping.as_ref());
         if idle.expired() {
             return Ok(Exit::Locked);
         }
@@ -531,6 +527,8 @@ async fn run_inner(
             paste.paste_since = Some(Instant::now());
         }
         while let Some(byte) = queue.pop_front() {
+            // As of the bytes before this one, which may end here.
+            publish(&paste_state, &mut paste_shared, &paste, skipping.as_ref());
             // Only the very next key may be the late Enter. Replies the
             // terminal sends by itself, such as a mouse report or a colour,
             // are not keys and leave it waiting.
@@ -904,6 +902,9 @@ impl Sequence {
     /// Takes the next byte.
     fn next(&mut self, byte: u8) -> Step {
         let (next, step) = match (*self, byte) {
+            // A fresh Escape before the final byte starts over: it may open
+            // a paste.
+            (Self::CsiStart | Self::Csi | Self::PastePrefix(_), 0x1b) => (Self::Start, Step::More),
             (Self::Start, b'[') => (Self::CsiStart, Step::More),
             (Self::CsiStart, b'M') => (Self::Mouse(3), Step::More),
             (Self::CsiStart, b'2') => (Self::PastePrefix(1), Step::More),
@@ -1258,6 +1259,20 @@ fn shared_state(paste: &PasteRouter, skipping: Option<Sequence>) -> u8 {
     }
 }
 
+/// Stores what this tab shares of a paste, when it changed since `shared`.
+fn publish(
+    cell: &std::sync::atomic::AtomicU8,
+    shared: &mut u8,
+    paste: &PasteRouter,
+    skipping: Option<&(Sequence, usize)>,
+) {
+    let state = shared_state(paste, skipping.map(|(sequence, _)| *sequence));
+    if state != *shared {
+        *shared = state;
+        cell.store(state, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Whether `queue` holds the start of a bracketed paste.
 fn holds_paste(queue: &std::collections::VecDeque<u8>) -> bool {
     let bytes: Vec<u8> = queue.iter().copied().collect();
@@ -1578,6 +1593,33 @@ mod tests {
             matches!(&events[..], [PasteEvent::Bytes(before), PasteEvent::Paste(text)]
             if before == b"\x1b[" && text == b"ls")
         );
+    }
+
+    #[test]
+    fn a_skipped_sequence_starts_over_on_a_fresh_escape() {
+        let mut sequence = Sequence::Start;
+        for &byte in b"[\x1b[200~" {
+            sequence.next(byte);
+        }
+        assert_eq!(sequence, Sequence::Paste);
+        let mut sequence = Sequence::Start;
+        for &byte in b"[1;\x1b[2" {
+            sequence.next(byte);
+        }
+        assert_eq!(sequence.opener_len(), Some(3));
+    }
+
+    #[test]
+    fn what_is_shared_follows_each_byte() {
+        let cell = std::sync::atomic::AtomicU8::new(0);
+        let mut shared = 0;
+        let paste = PasteRouter::default();
+        let skipping = (Sequence::CsiStart, 2);
+        publish(&cell, &mut shared, &paste, Some(&skipping));
+        assert_eq!(cell.load(std::sync::atomic::Ordering::Relaxed), 12);
+        // The arrow ends it: nothing is shared before the Enter acts.
+        publish(&cell, &mut shared, &paste, None);
+        assert_eq!(cell.load(std::sync::atomic::Ordering::Relaxed), 0);
     }
 
     #[test]
