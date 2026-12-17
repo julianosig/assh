@@ -543,10 +543,9 @@ async fn run_inner(
             // Neither a skipped sequence nor the Esc that starts one counts
             // as typing: the terminal sends them by itself, and they must not
             // keep an unattended terminal from locking.
-            if let Some((sequence, skipped)) = &mut skipping {
-                *skipped += 1;
-                let step = sequence.next(byte);
-                if *sequence == Sequence::Paste {
+            if let Some(skipped) = &mut skipping {
+                let step = take_skipped(skipped, &mut number_escape, byte, Instant::now());
+                if skipped.0 == Sequence::Paste {
                     // A paste opener that arrived in pieces: the number ends
                     // and the opener goes back to be handled as a paste.
                     skipping = None;
@@ -559,7 +558,7 @@ async fn run_inner(
                     continue;
                 }
                 match step {
-                    Step::More if *skipped <= 4096 => continue,
+                    Step::More if skipped.1 <= 4096 => continue,
                     Step::More | Step::Done => {
                         skipping = None;
                         number_escape = None;
@@ -1259,6 +1258,25 @@ fn shared_state(paste: &PasteRouter, skipping: Option<Sequence>) -> u8 {
     }
 }
 
+/// Gives `byte` to the sequence a pending number is skipping. A fresh
+/// Escape that starts it over starts its count and its wait over too, as
+/// it may open a paste of its own.
+fn take_skipped(
+    skipping: &mut (Sequence, usize),
+    number_escape: &mut Option<Instant>,
+    byte: u8,
+    now: Instant,
+) -> Step {
+    skipping.1 += 1;
+    let before = skipping.0;
+    let step = skipping.0.next(byte);
+    if byte == 0x1b && before != Sequence::Start && skipping.0 == Sequence::Start {
+        skipping.1 = 0;
+        *number_escape = Some(now);
+    }
+    step
+}
+
 /// Stores what this tab shares of a paste, when it changed since `shared`.
 fn publish(
     cell: &std::sync::atomic::AtomicU8,
@@ -1607,6 +1625,26 @@ mod tests {
             sequence.next(byte);
         }
         assert_eq!(sequence.opener_len(), Some(3));
+    }
+
+    #[test]
+    fn a_fresh_escape_in_a_skipped_sequence_starts_its_count_and_wait_over() {
+        let then = Instant::now();
+        let now = then + std::time::Duration::from_secs(1);
+        let mut skipping = (Sequence::Csi, 4095);
+        let mut escape = Some(then);
+        take_skipped(&mut skipping, &mut escape, 0x1b, now);
+        assert_eq!(skipping, (Sequence::Start, 0));
+        assert_eq!(escape, Some(now));
+        for &byte in b"[200~" {
+            take_skipped(&mut skipping, &mut escape, byte, now);
+        }
+        assert_eq!(skipping.0, Sequence::Paste);
+        // Any other byte only counts.
+        let mut skipping = (Sequence::Csi, 3);
+        take_skipped(&mut skipping, &mut escape, b'1', then);
+        assert_eq!(skipping, (Sequence::Csi, 4));
+        assert_eq!(escape, Some(now));
     }
 
     #[test]
