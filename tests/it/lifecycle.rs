@@ -1664,8 +1664,13 @@ fn a_prompt_reads_what_came_with_its_shortcut_and_pastes_as_text() {
     workspace.wait_text("Tab name");
     workspace.send(b"\x1b[200~pasted\nname\x1b[201~\r");
     wait_until(|| history(dir.path()).contains("pastedname"));
+    // An arrow cancels it, whole: none of its bytes reach the shell.
+    workspace.send(b"\x02,");
+    workspace.wait_text("Tab name");
+    workspace.send(b"\x1bOA");
     workspace.send(b"marker\n");
     wait_until(|| typed().contains("marker"));
     assert!(!typed().contains("name"), "{:?}", typed());
+    assert_eq!(typed(), "marker\n");
     workspace.quit();
 }

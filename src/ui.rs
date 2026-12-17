@@ -340,6 +340,16 @@ impl App {
             }
             KeyCode::Char('[') | KeyCode::Left | KeyCode::BackTab => self.cycle(-1),
             KeyCode::Char(c) if c.is_ascii_digit() => self.begin_tab_number(c),
+            // A shortcut of the tab that is opening is that tab's: it reads
+            // it, and what follows, once it opens.
+            KeyCode::Char(c) if self.direct_requested => {
+                if let Some(i) = self.active {
+                    let mut keys = vec![crate::terminal::direct::PREFIX_BYTES[0]];
+                    keys.extend(c.to_string().as_bytes());
+                    let tabs = tab_ids(&self.sessions);
+                    self.carried_input = Some(Carried::new(&self.sessions[i].saved, keys, tabs));
+                }
+            }
             _ => {}
         }
         Ok(true)
@@ -1656,6 +1666,14 @@ pub async fn run(
                                 .carried_input
                                 .as_mut()
                                 .map_or(0, |carried| carried.take_paste_rest(&bytes[..read]));
+                            // A paste too large to send is dropped to its end
+                            // here, as a tab would.
+                            if app.carried_input.as_ref().is_some_and(|carried| {
+                                carried.keys.len() > crate::terminal::direct::PASTE_HOLD
+                            }) {
+                                drop_carried(&mut app, &mut decoder);
+                                app.message = app.text.term.paste_too_large.into();
+                            }
                             decoder.feed(&bytes[taken..read], Instant::now());
                             own_paste(&app, &mut decoder);
                             let event = decoder.next();
@@ -1673,14 +1691,18 @@ pub async fn run(
                 }
             };
             if let Some(event) = event {
-                settle_carried(&mut app, &mut decoder, &event);
                 // The wait above may have outlasted the deadline. Input that
                 // arrives after it is not the owner's: it is dropped, and it
-                // neither postpones the lock nor dismisses a prompt.
+                // neither postpones the lock nor dismisses a prompt; what was
+                // kept for a tab is dropped with it.
                 if app.enforce_idle() {
+                    drop_carried(&mut app, &mut decoder);
                     discard_input(events.as_ref(), &mut decoder, &mut bytes)?;
-                } else if !app.event(event)? {
-                    break;
+                } else {
+                    settle_carried(&mut app, &mut decoder, &event);
+                    if !app.event(event)? {
+                        break;
+                    }
                 }
                 own_paste(&app, &mut decoder);
             }
@@ -1770,6 +1792,19 @@ mod tests {
         let now = Instant::now();
         assert!(take_carried(&mut keep(), &saved, &tabs, now).is_ok());
         assert!(take_carried(&mut keep(), &saved, &tabs[..1], now).is_err());
+    }
+
+    #[test]
+    fn a_tab_shortcut_typed_while_that_tab_opens_is_kept_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 2);
+        app.active = Some(1);
+        app.direct_requested = true;
+        app.control(KeyCode::Char(',')).unwrap();
+        let carried = app.carried_input.as_mut().unwrap();
+        assert_eq!(carried.keys, b"\x02,");
+        // What follows is the tab's too, for its prompt.
+        assert_eq!(carried.take_paste_rest(b"name\r"), 5);
     }
 
     #[test]

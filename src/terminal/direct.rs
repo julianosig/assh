@@ -1082,6 +1082,15 @@ async fn prompt(
     idle: &mut Idle,
 ) -> Result<Option<String>> {
     let display = terminal.1;
+    // A paste must come marked, so its lines never submit the prompt; the
+    // program's own choice is restored after.
+    let bracketed = screen.bracketed_paste();
+    if !bracketed {
+        tokio::select! {
+            written = display.write_all(b"\x1b[?2004h") => written?,
+            () = idle.wait() => return Ok(None),
+        }
+    }
     let answer = prompt_line(label, footer, screen, terminal, unread, idle).await;
     // Locked meanwhile: the lock covers the screen, and a display that
     // stopped reading must not hold it back.
@@ -1090,12 +1099,83 @@ async fn prompt(
     }
     let mut output = Vec::new();
     footer.repaint_prompt_row(screen, &mut output)?;
+    if !bracketed {
+        output.extend(b"\x1b[?2004l");
+    }
     tokio::select! {
         written = display.write_all(&output) => written?,
         () = idle.wait() => return Ok(None),
     }
     answer
 }
+/// What a prompt reads next.
+enum PromptRead {
+    Byte(u8),
+    /// Nothing came before the deadline.
+    Timeout,
+    Closed,
+    Locked,
+}
+
+/// One byte for a prompt: what came with its shortcut first, then the
+/// terminal.
+async fn prompt_byte(
+    queue: &mut std::collections::VecDeque<u8>,
+    input: &crate::terminal::async_io::TerminalFd,
+    idle: &mut Idle,
+    deadline: Option<Instant>,
+) -> Result<PromptRead> {
+    if let Some(byte) = queue.pop_front() {
+        return Ok(PromptRead::Byte(byte));
+    }
+    let mut byte = [0];
+    let read = tokio::select! {
+        read = input.read(&mut byte) => read?,
+        () = async {
+            match deadline {
+                Some(at) => tokio::time::sleep_until(at.into()).await,
+                None => std::future::pending().await,
+            }
+        } => return Ok(PromptRead::Timeout),
+        () = idle.wait() => return Ok(PromptRead::Locked),
+    };
+    if read == 0 {
+        return Ok(PromptRead::Closed);
+    }
+    if idle.expired() {
+        return Ok(PromptRead::Locked);
+    }
+    Ok(PromptRead::Byte(byte[0]))
+}
+
+/// How long the rest of a sequence that cancels a prompt is waited for.
+const SEQUENCE_REST: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Reads to its end the sequence that `start`, after its Escape, began,
+/// so that none of it is left for the shell. Says whether the lock came.
+async fn finish_sequence(
+    start: &[u8],
+    queue: &mut std::collections::VecDeque<u8>,
+    input: &crate::terminal::async_io::TerminalFd,
+    idle: &mut Idle,
+) -> Result<bool> {
+    let mut sequence = Sequence::Start;
+    for &byte in start {
+        if sequence.next(byte) != Step::More {
+            return Ok(false);
+        }
+    }
+    let deadline = Instant::now() + SEQUENCE_REST;
+    for _ in 0..4096 {
+        match prompt_byte(queue, input, idle, Some(deadline)).await? {
+            PromptRead::Byte(byte) if sequence.next(byte) == Step::More => {}
+            PromptRead::Locked => return Ok(true),
+            _ => break,
+        }
+    }
+    Ok(false)
+}
+
 /// Reads a line for `label`. A paste goes into it as text, its lines
 /// joined, and any other sequence cancels it, whole: none of either is
 /// left for the shell.
@@ -1118,27 +1198,17 @@ async fn prompt_line(
             }
             output.clear();
         }
-        let event = if let Some(byte) = queue.pop_front() {
-            paste.push(byte)
-        } else {
-            let deadline = paste.deadline();
-            let mut byte = [0];
-            let read = tokio::select! {
-                read = input.read(&mut byte) => Some(read?),
-                () = async {
-                    match deadline {
-                        Some(at) => tokio::time::sleep_until(at.into()).await,
-                        None => std::future::pending().await,
-                    }
-                } => None,
-                () = idle.wait() => return Ok(None),
-            };
-            match read {
-                Some(0) => return Ok(Some(String::new())),
-                Some(_) if idle.expired() => return Ok(None),
-                Some(_) => paste.push(byte[0]),
-                None => paste.flush_escape().map(PasteEvent::Bytes),
+        let event = match prompt_byte(queue, input, idle, paste.deadline()).await? {
+            PromptRead::Byte(byte) => {
+                // A paste still arriving is waited for anew.
+                if paste.paste.is_some() {
+                    paste.paste_since = Some(Instant::now());
+                }
+                paste.push(byte)
             }
+            PromptRead::Timeout => paste.flush_escape().map(PasteEvent::Bytes),
+            PromptRead::Closed => return Ok(Some(String::new())),
+            PromptRead::Locked => return Ok(None),
         };
         let Some(event) = event else {
             continue;
@@ -1154,7 +1224,12 @@ async fn prompt_line(
                 zeroize::Zeroize::zeroize(&mut text);
             }
             PasteEvent::TooLarge => {}
-            PasteEvent::Bytes(keys) if keys.first() == Some(&27) => return Ok(Some(String::new())),
+            PasteEvent::Bytes(keys) if keys.first() == Some(&27) => {
+                if finish_sequence(&keys[1..], queue, input, idle).await? {
+                    return Ok(None);
+                }
+                return Ok(Some(String::new()));
+            }
             PasteEvent::Bytes(keys) => {
                 for key in keys {
                     match key {
@@ -1220,7 +1295,7 @@ fn is_input(event: &PasteEvent, activity: &mut Activity) -> bool {
 }
 
 /// What a paste holds at most: a larger one is dropped to its end.
-const PASTE_HOLD: usize = if cfg!(test) { 1024 } else { 64 * 1024 * 1024 };
+pub const PASTE_HOLD: usize = if cfg!(test) { 1024 } else { 64 * 1024 * 1024 };
 
 /// The bytes of Ctrl+B and Ctrl+Space, either of which starts a shortcut.
 pub const PREFIX_BYTES: [u8; 2] = [2, 0];
