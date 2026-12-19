@@ -190,9 +190,12 @@ async fn download_into(
     )?;
     // Nothing it starts, a ProxyCommand included, may read the keyboard.
     crate::platform::detach_session(&mut command);
-    let (destination, output) =
-        tokio::task::spawn_blocking(move || create_numbered(&dir, &name)).await??;
-    let partial = Partial(Some(destination));
+    // The guard exists as soon as the file does, so a download given up
+    // while it is being created leaves nothing either.
+    let (partial, output) = tokio::task::spawn_blocking(move || {
+        create_numbered(&dir, &name).map(|(path, file)| (Partial(Some(path)), file))
+    })
+    .await??;
     let status = tokio::process::Command::from(command)
         .kill_on_drop(true)
         .stdin(std::process::Stdio::null())
@@ -453,6 +456,24 @@ mod download_tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while path.exists() {
             assert!(std::time::Instant::now() < deadline, "partial file kept");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        // Given up while the file is being created: the guard comes with
+        // it, and goes with the result nobody waits for.
+        let folder = dir.path().to_owned();
+        let creating = tokio::task::spawn_blocking(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            create_numbered(&folder, "late.iso").map(|(path, file)| (Partial(Some(path)), file))
+        });
+        drop(creating);
+        let late = dir.path().join("late.iso");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        while late.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "file created late kept"
+            );
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         let (kept, _file) = create_numbered(dir.path(), "done.bin").unwrap();
