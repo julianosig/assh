@@ -78,10 +78,11 @@ pub struct Browser {
     /// The request under way is for the typed path: its listing replaces
     /// the typed text. Any other keeps what was typed meanwhile.
     typed_led: bool,
-    /// Enter was pressed on typed text while a request was under way: it
-    /// counts once that is answered, so a path pasted at once is not lost.
-    /// One pressed on the list is not kept: the list is about to change.
-    enter_waiting: bool,
+    /// A path typed and confirmed while a request was under way: opened
+    /// once that is answered, so a path pasted at once is not lost. An
+    /// Enter on a filter or on the list is not kept: it would choose among
+    /// rows not yet seen.
+    enter_waiting: Option<String>,
 }
 
 impl Browser {
@@ -101,7 +102,7 @@ impl Browser {
             asked_name: None,
             came_from: None,
             typed_led: false,
-            enter_waiting: false,
+            enter_waiting: None,
         }
     }
 
@@ -233,11 +234,11 @@ impl Browser {
     }
 
     fn enter(&mut self) -> Action {
+        let typed = self.typed_text();
         if self.busy {
-            self.enter_waiting = !self.typed.is_empty();
+            self.enter_waiting = is_path(&typed).then_some(typed);
             return Action::None;
         }
-        let typed = self.typed_text();
         let rows = self.rows();
         if !typed.is_empty() && (is_path(&typed) || rows.is_empty()) {
             return self.open_typed(&typed);
@@ -354,8 +355,10 @@ impl Browser {
                 Action::None
             }
         };
-        if enter_waiting && action == Action::None && !self.typed.is_empty() {
-            return self.enter();
+        if let Some(typed) = enter_waiting
+            && action == Action::None
+        {
+            return self.open_typed(&typed);
         }
         action
     }
@@ -678,6 +681,31 @@ mod tests {
                 path: "/tmp/a.txt".into(),
                 name: "a.txt".into()
             }
+        );
+        // A filter confirmed before its rows are seen chooses nothing.
+        let mut browser = Browser::new("server");
+        typed(&mut browser, "report");
+        browser.key(Key::Enter);
+        assert_eq!(
+            browser.reply(Ok(Reply::Listing {
+                dir: "/home/me".into(),
+                entries: vec![entry("report-old.pdf", Kind::File, 1)],
+                truncated: false,
+            })),
+            Action::None
+        );
+        // What is typed after the Enter does not change what it confirmed.
+        let mut browser = Browser::new("server");
+        typed(&mut browser, "~/a.txt");
+        browser.key(Key::Enter);
+        typed(&mut browser, "x");
+        assert_eq!(
+            browser.reply(Ok(Reply::Listing {
+                dir: "/home/me".into(),
+                entries: vec![],
+                truncated: false,
+            })),
+            Action::Ask("~/a.txt".into())
         );
         // A problem is shown, not followed by another request.
         let mut browser = sample();
