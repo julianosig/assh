@@ -848,7 +848,7 @@ async fn run_inner(
                         let Some(choice) = browse(
                             remote,
                             &mut footer,
-                            session.parser.screen(),
+                            session,
                             (&input, &display),
                             (&mut queue, &mut paste),
                             idle,
@@ -860,7 +860,14 @@ async fn run_inner(
                             publish(&paste_state, &mut paste_shared, &paste, skipping.as_ref());
                             return Ok(Exit::Locked);
                         };
-                        if let Some((path, name)) = choice {
+                        // Painted back as a view of the shell is, once its
+                        // output, taken in meanwhile, is at a safe point.
+                        viewport.dirty = true;
+                        if choice.shell_wrote && awaiting_output {
+                            status = Notice::ok(t.active);
+                            awaiting_output = false;
+                        }
+                        if let Some((path, name)) = choice.choice {
                             let config = config.clone();
                             let host = saved.host.clone();
                             pending = Some(operation(async move {
@@ -1277,31 +1284,51 @@ async fn settle(
     Ok(Some(footer.boundary()))
 }
 
-/// The browser over the shell: what was chosen to download, as the
-/// server's path and the local name; none chosen when it was closed; none
-/// at all when the lock came.
+/// How the browser ended, when not by the lock.
+struct Browsed {
+    /// What to download: the server's path and the local name.
+    choice: Option<(String, String)>,
+    /// The shell wrote meanwhile, into its screen, out of sight.
+    shell_wrote: bool,
+}
+fn browsed(choice: Option<(String, String)>, shell_wrote: bool) -> Browsed {
+    Browsed {
+        choice,
+        shell_wrote,
+    }
+}
+
+/// The browser over the shell; none when the lock came. The shell's output
+/// goes on into its screen meanwhile; the caller paints that screen back.
 async fn browse(
     remote: Remote<'_>,
     footer: &mut crate::terminal::footer::Footer,
-    screen: &vt100::Screen,
+    session: &mut Session,
     terminal: Terminal<'_>,
     (queue, paste): Unread<'_>,
     idle: &mut Idle,
     text: &'static Text,
-) -> Result<Option<Option<(String, String)>>> {
+) -> Result<Option<Browsed>> {
     let display = terminal.1;
-    let Some(bracketed) = modal_start(screen, display, paste, idle).await? else {
+    let Some(bracketed) = modal_start(session.parser.screen(), display, paste, idle).await? else {
         return Ok(None);
     };
-    let choice = browse_keys(remote, footer, terminal, (queue, paste), idle, text).await;
+    let choice = browse_keys(
+        remote,
+        footer,
+        session,
+        terminal,
+        (queue, paste),
+        idle,
+        text,
+    )
+    .await;
     if matches!(choice, Ok(None)) {
         paste.in_prompt = false;
         return choice;
     }
-    let mut output = Vec::new();
-    footer.paint_view(screen, &mut output)?;
     footer.invalidate();
-    if !modal_end(bracketed, output, display, paste, idle).await? {
+    if !modal_end(bracketed, Vec::new(), display, paste, idle).await? {
         return Ok(None);
     }
     choice
@@ -1336,41 +1363,59 @@ enum BrowseEvent {
         )>,
     ),
     Read(PromptRead),
+    /// What the shell wrote; none once it can write no more.
+    Output(Option<Vec<u8>>),
 }
 
 async fn browse_keys(
     remote: Remote<'_>,
     footer: &mut crate::terminal::footer::Footer,
+    session: &mut Session,
     (input, display): Terminal<'_>,
     (queue, paste): Unread<'_>,
     idle: &mut Idle,
     text: &'static Text,
-) -> Result<Option<Option<(String, String)>>> {
+) -> Result<Option<Browsed>> {
     use crate::terminal::browse::{Action, Browser, Key, sequence_key};
     let (cols, _) = crossterm::terminal::size().unwrap_or((80, 24));
     let (top, height) = (footer.header_rows() + 1, footer.content_rows());
     let mut browser = Browser::new(remote.host);
     browser.resize(height);
-    let (config, host, session) = (
+    let (config, host, name) = (
         remote.config.clone(),
         remote.host.to_owned(),
         remote.session.to_owned(),
     );
     let mut flight: Option<Flight> = Some(Box::pin(async move {
-        match crate::remote::browse::Connection::open(&config, &host, &session).await {
+        match crate::remote::browse::Connection::open(&config, &host, &name).await {
             Ok(connection) => ask(connection, String::new()).await,
             Err(error) => (None, Err(error)),
         }
     }));
     let mut connection = None;
     let mut output = Vec::new();
+    // Drawn again only when something it shows changed, not for every
+    // byte of a paste on its way.
+    let mut dirty = true;
+    let mut shell_open = true;
+    let mut shell_wrote = false;
     loop {
-        output.clear();
-        browser.render(text, top, height, cols, &mut output);
-        if !show(display, &output, idle).await? {
-            return Ok(None);
+        if std::mem::take(&mut dirty) {
+            output.clear();
+            browser.render(text, top, height, cols, &mut output);
+            if !show(display, &output, idle).await? {
+                return Ok(None);
+            }
         }
         let event = tokio::select! {
+            // Taken in, so that a shell that keeps writing is never held
+            // up, nor dropped by its server for not being read.
+            bytes = async {
+                match session.process.as_mut() {
+                    Some(process) if shell_open => process.output.recv().await,
+                    _ => std::future::pending().await,
+                }
+            } => BrowseEvent::Output(bytes),
             (back, reply) = async {
                 match flight.as_mut() {
                     Some(flight) => flight.await,
@@ -1380,6 +1425,17 @@ async fn browse_keys(
             read = prompt_byte(queue, input, idle, paste.deadline()) => BrowseEvent::Read(read?),
         };
         let keys = match event {
+            BrowseEvent::Output(Some(bytes)) => {
+                shell_wrote = true;
+                session.attached = true;
+                output.clear();
+                footer.output(&bytes, &mut session.parser, &mut output)?;
+                continue;
+            }
+            BrowseEvent::Output(None) => {
+                shell_open = false;
+                continue;
+            }
             BrowseEvent::Reply(answer) => {
                 let (back, reply) = *answer;
                 flight = None;
@@ -1396,7 +1452,7 @@ async fn browse_keys(
                         paste.push(byte)
                     }
                     PromptRead::Timeout => paste.flush_escape().map(PasteEvent::Bytes),
-                    PromptRead::Closed => return Ok(Some(None)),
+                    PromptRead::Closed => return Ok(Some(browsed(None, shell_wrote))),
                     PromptRead::Locked => return Ok(None),
                 };
                 let Some(event) = event else {
@@ -1407,7 +1463,9 @@ async fn browse_keys(
                     PasteEvent::Paste(bytes) => vec![Ok(Key::Paste(bytes))],
                     PasteEvent::TooLarge => continue,
                     // A lone Escape closes at once.
-                    PasteEvent::Bytes(keys) if keys == [27] => return Ok(Some(None)),
+                    PasteEvent::Bytes(keys) if keys == [27] => {
+                        return Ok(Some(browsed(None, shell_wrote)));
+                    }
                     PasteEvent::Bytes(keys) if keys.first() == Some(&27) => {
                         // Cut short by a fresh Escape the paste handling
                         // holds: that one is not this sequence's.
@@ -1420,12 +1478,19 @@ async fn browse_keys(
                         };
                         match sequence_key(&sequence) {
                             Some(key) => vec![Ok(key)],
+                            // Esc and a key at once, as Alt sends it: the
+                            // Esc closes, as it does a prompt.
+                            None if matches!(sequence[..], [27, byte] if !b"[O]P_".contains(&byte)) =>
+                            {
+                                return Ok(Some(browsed(None, shell_wrote)));
+                            }
+                            // A report the terminal sent by itself.
                             None => continue,
                         }
                     }
                     PasteEvent::Bytes(keys) => {
                         if keys.contains(&3) {
-                            return Ok(Some(None));
+                            return Ok(Some(browsed(None, shell_wrote)));
                         }
                         keys.into_iter()
                             .map(|key| {
@@ -1440,6 +1505,7 @@ async fn browse_keys(
                 }
             }
         };
+        dirty = true;
         for key in keys {
             let action = match key {
                 Ok(key) => browser.key(key),
@@ -1453,7 +1519,9 @@ async fn browse_keys(
                         browser.reply(Err(anyhow::anyhow!(text.msg.browse_reply_invalid)));
                     }
                 },
-                Action::Download { path, name } => return Ok(Some(Some((path, name)))),
+                Action::Download { path, name } => {
+                    return Ok(Some(browsed(Some((path, name)), shell_wrote)));
+                }
             }
         }
     }

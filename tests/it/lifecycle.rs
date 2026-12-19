@@ -1756,7 +1756,8 @@ fn the_file_browser_lists_the_servers_folders_and_downloads_where_assh_started()
     workspace.send(b"remot");
     workspace.wait_text("remot");
     workspace.send(b"\r");
-    workspace.wait_text("../");
+    // The title names the folder listed; home has a file of that name too.
+    workspace.wait_text("/remote ");
     workspace.wait_text("$(touch pwned).pdf");
     workspace.send(b"\x1b[B");
     if cfg!(target_os = "linux") {
@@ -1785,5 +1786,32 @@ fn the_file_browser_lists_the_servers_folders_and_downloads_where_assh_started()
     wait_until(|| root.join("typed-after").exists());
     assert!(!root.join("pwned").exists());
     assert!(!root.join("remote/pwned").exists());
+    workspace.quit();
+}
+
+#[test]
+fn a_shell_that_keeps_writing_is_read_while_the_file_browser_is_open() {
+    // Lines of 1 KiB, and the count of them written so far.
+    let dir = fixture(
+        "#!/bin/sh\ncase \"$*\" in *'agent browse'*) exit 1;; esac\ni=0; while :; do printf 'line %s %01000d\\r\\n' \"$i\" 0; i=$((i+1)); echo \"$i\" > \"$ASSH_TEST_DIR/progress\"; done\n",
+        false,
+    );
+    let progress = || {
+        fs::read_to_string(dir.path().join("progress"))
+            .ok()
+            .and_then(|count| count.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text("Tab 0 · 1 open");
+    workspace.send(b"\x02g");
+    workspace.wait_text("Path or filter: ");
+    // Far more than the output queue and the terminal hold: a shell nobody
+    // reads would have stopped long before.
+    let opened = progress();
+    wait_until(|| progress() > opened + 8_000);
+    workspace.send(b"\x1b");
+    // Closed, the shell's screen is shown again with the footer.
+    workspace.wait_text("SSH active");
     workspace.quit();
 }

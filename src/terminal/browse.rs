@@ -335,10 +335,12 @@ impl Browser {
                 self.keep_visible();
                 Action::None
             }
-            Ok(Reply::File { path }) => match name.or_else(|| base_name(&path)) {
+            // Only a file the person chose is downloaded, under the name
+            // they chose: never one the server offers by itself.
+            Ok(Reply::File { path }) => match name {
                 Some(name) => Action::Download { path, name },
                 None => {
-                    self.note = Some(Note::Problem(Problem::Failed));
+                    self.note = Some(Note::Problem(Problem::Unsupported));
                     Action::None
                 }
             },
@@ -373,7 +375,13 @@ impl Browser {
             );
         };
         out.extend_from_slice(b"\x1b[?25l\x1b[?6l\x1b]8;;\x1b\\");
-        let input = format!("{}{}", term.browse_input, self.typed_text());
+        // The end of a long typed path is what is being edited.
+        let room = usize::from(width).saturating_sub(text_width(term.browse_input));
+        let input = format!(
+            "{}{}",
+            term.browse_input,
+            fit_end(&self.typed_text(), u16::try_from(room).unwrap_or(u16::MAX))
+        );
         if height < 4 {
             line(out, top, "38;5;252;48;5;236", &input);
             for row in 1..height {
@@ -682,6 +690,48 @@ mod tests {
             })),
             Action::None
         );
+    }
+
+    #[test]
+    fn a_file_the_server_offers_unasked_is_never_downloaded() {
+        let mut browser = Browser::new("server");
+        assert_eq!(
+            browser.reply(Ok(Reply::File {
+                path: "/home/me/.bashrc".into()
+            })),
+            Action::None
+        );
+        let mut browser = sample();
+        browser.key(Key::Down);
+        assert_eq!(browser.key(Key::Enter), Action::Ask("/srv/app/logs".into()));
+        assert_eq!(
+            browser.reply(Ok(Reply::File {
+                path: "/srv/app/payload".into()
+            })),
+            Action::None
+        );
+        // Nor for a typed path with no name to give it.
+        let mut browser = sample();
+        typed(&mut browser, "~");
+        browser.key(Key::Enter);
+        assert_eq!(
+            browser.reply(Ok(Reply::File {
+                path: "/home/me".into()
+            })),
+            Action::None
+        );
+    }
+
+    #[test]
+    fn the_end_of_a_long_typed_path_stays_in_sight() {
+        let mut browser = sample();
+        typed(&mut browser, &format!("/{}/end.log", "deep/".repeat(40)));
+        for lang in Lang::ALL {
+            let contents = screen(&browser, lang, 10, 60).screen().contents();
+            let line = contents.lines().nth(1).unwrap();
+            assert!(line.starts_with(lang.text().term.browse_input.trim_end()));
+            assert!(line.trim_end().ends_with("end.log"), "{line:?}");
+        }
     }
 
     #[test]
