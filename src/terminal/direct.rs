@@ -1310,7 +1310,10 @@ async fn browse(
     text: &'static Text,
 ) -> Result<Option<Browsed>> {
     let display = terminal.1;
-    let Some(bracketed) = modal_start(session.parser.screen(), display, paste, idle).await? else {
+    if modal_start(session.parser.screen(), display, paste, idle)
+        .await?
+        .is_none()
+    {
         return Ok(None);
     };
     let choice = browse_keys(
@@ -1328,6 +1331,9 @@ async fn browse(
         return choice;
     }
     footer.invalidate();
+    // As the shell wants it now: it may have asked for marked pastes
+    // meanwhile, and a paste that is not would run line by line.
+    let bracketed = session.parser.screen().bracketed_paste();
     if !modal_end(bracketed, Vec::new(), display, paste, idle).await? {
         return Ok(None);
     }

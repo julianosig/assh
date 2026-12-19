@@ -1789,6 +1789,33 @@ fn the_file_browser_lists_the_servers_folders_and_downloads_where_assh_started()
     workspace.quit();
 }
 
+/// Lines of 1 KiB a shell must write to be sure its output was read: more
+/// than the client's output queue (128 reads of up to 32 KiB) and the
+/// terminal's buffer hold.
+const LINES_PAST_THE_QUEUES: u64 = 6_000;
+
+/// How many lines the test shell says it wrote.
+fn progress(dir: &Path) -> u64 {
+    fs::read_to_string(dir.join("progress"))
+        .ok()
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Waits until the test shell wrote `lines`, with a deadline long enough
+/// for a loaded machine: the screen model takes a few MiB a second.
+fn wait_for_lines(dir: &Path, lines: u64) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while progress(dir) <= lines {
+        assert!(
+            Instant::now() < deadline,
+            "the shell stopped at {} lines",
+            progress(dir)
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
 #[test]
 fn a_shell_that_keeps_writing_is_read_while_the_file_browser_is_open() {
     // Lines of 1 KiB, and the count of them written so far.
@@ -1796,22 +1823,41 @@ fn a_shell_that_keeps_writing_is_read_while_the_file_browser_is_open() {
         "#!/bin/sh\ncase \"$*\" in *'agent browse'*) exit 1;; esac\ni=0; while :; do printf 'line %s %01000d\\r\\n' \"$i\" 0; i=$((i+1)); echo \"$i\" > \"$ASSH_TEST_DIR/progress\"; done\n",
         false,
     );
-    let progress = || {
-        fs::read_to_string(dir.path().join("progress"))
-            .ok()
-            .and_then(|count| count.trim().parse::<u64>().ok())
-            .unwrap_or(0)
-    };
     let mut workspace = Workspace::start_mode(dir.path(), true);
     workspace.wait_text("Tab 0 · 1 open");
     workspace.send(b"\x02g");
     workspace.wait_text("Path or filter: ");
     // Far more than the output queue and the terminal hold: a shell nobody
     // reads would have stopped long before.
-    let opened = progress();
-    wait_until(|| progress() > opened + 8_000);
+    let opened = progress(dir.path());
+    wait_for_lines(dir.path(), opened + LINES_PAST_THE_QUEUES);
     workspace.send(b"\x1b");
     // Closed, the shell's screen is shown again with the footer.
     workspace.wait_text("SSH active");
+    workspace.quit();
+}
+
+#[test]
+fn marked_pastes_the_shell_asked_for_while_browsing_stay_marked() {
+    // The shell asks for marked pastes only once the browser is open, then
+    // writes far more than any queue holds, so the request has been read.
+    let dir = fixture(
+        "#!/bin/sh\ncase \"$*\" in *'agent browse'*) exit 1;; esac\nprintf 'READY\\r\\n'\nwhile [ ! -f \"$ASSH_TEST_DIR/browsing\" ]; do sleep 0.05; done\nprintf '\\033[?2004h'\ni=0; while :; do printf 'line %s %01000d\\r\\n' \"$i\" 0; i=$((i+1)); echo \"$i\" > \"$ASSH_TEST_DIR/progress\"; done\n",
+        false,
+    );
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text("READY");
+    workspace.send(b"\x02g");
+    workspace.wait_text("Path or filter: ");
+    fs::write(dir.path().join("browsing"), "").unwrap();
+    wait_for_lines(dir.path(), LINES_PAST_THE_QUEUES);
+    let closed = workspace.seen.len();
+    workspace.send(b"\x1b");
+    workspace.wait_text("SSH active");
+    let after = &workspace.seen[closed..];
+    assert!(
+        !after.windows(8).any(|window| window == b"\x1b[?2004l"),
+        "marked pastes were switched off"
+    );
     workspace.quit();
 }
