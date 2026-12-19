@@ -1333,8 +1333,23 @@ async fn browse(
     footer.invalidate();
     // As the shell wants it now: it may have asked for marked pastes
     // meanwhile, and a paste that is not would run line by line.
-    let bracketed = session.parser.screen().bracketed_paste();
-    if !modal_end(bracketed, Vec::new(), display, paste, idle).await? {
+    let screen = session.parser.screen();
+    let bracketed = screen.bracketed_paste();
+    // The same for the keys and the scroll region: what its programs set
+    // meanwhile reached only the shell's screen.
+    let mut output = Vec::new();
+    output.extend_from_slice(if screen.application_cursor() {
+        b"\x1b[?1h"
+    } else {
+        b"\x1b[?1l"
+    });
+    output.extend_from_slice(if screen.application_keypad() {
+        b"\x1b="
+    } else {
+        b"\x1b>"
+    });
+    footer.reserve(screen, &mut output)?;
+    if !modal_end(bracketed, output, display, paste, idle).await? {
         return Ok(None);
     }
     choice

@@ -1838,11 +1838,12 @@ fn a_shell_that_keeps_writing_is_read_while_the_file_browser_is_open() {
 }
 
 #[test]
-fn marked_pastes_the_shell_asked_for_while_browsing_stay_marked() {
-    // The shell asks for marked pastes only once the browser is open, then
-    // writes far more than any queue holds, so the request has been read.
+fn modes_the_shell_set_while_browsing_reach_the_terminal_on_close() {
+    // The shell asks for marked pastes and application keys only once the
+    // browser is open, then writes far more than any queue holds, so the
+    // requests have been read.
     let dir = fixture(
-        "#!/bin/sh\ncase \"$*\" in *'agent browse'*) exit 1;; esac\nprintf 'READY\\r\\n'\nwhile [ ! -f \"$ASSH_TEST_DIR/browsing\" ]; do sleep 0.05; done\nprintf '\\033[?2004h'\ni=0; while :; do printf 'line %s %01000d\\r\\n' \"$i\" 0; i=$((i+1)); echo \"$i\" > \"$ASSH_TEST_DIR/progress\"; done\n",
+        "#!/bin/sh\ncase \"$*\" in *'agent browse'*) exit 1;; esac\nprintf 'READY\\r\\n'\nwhile [ ! -f \"$ASSH_TEST_DIR/browsing\" ]; do sleep 0.05; done\nprintf '\\033[?2004h\\033[?1h\\033='\ni=0; while :; do printf 'line %s %01000d\\r\\n' \"$i\" 0; i=$((i+1)); echo \"$i\" > \"$ASSH_TEST_DIR/progress\"; done\n",
         false,
     );
     let mut workspace = Workspace::start_mode(dir.path(), true);
@@ -1855,9 +1856,13 @@ fn marked_pastes_the_shell_asked_for_while_browsing_stay_marked() {
     workspace.send(b"\x1b");
     workspace.wait_text("SSH active");
     let after = &workspace.seen[closed..];
-    assert!(
-        !after.windows(8).any(|window| window == b"\x1b[?2004l"),
-        "marked pastes were switched off"
-    );
+    let has = |sequence: &[u8]| {
+        after
+            .windows(sequence.len())
+            .any(|window| window == sequence)
+    };
+    assert!(!has(b"\x1b[?2004l"), "marked pastes were switched off");
+    assert!(has(b"\x1b[?1h"), "cursor keys left in normal mode");
+    assert!(has(b"\x1b="), "keypad left in normal mode");
     workspace.quit();
 }
