@@ -77,13 +77,14 @@ pub enum Reply {
     },
 }
 
-/// Answers requests from `input` until it ends. `start` is the folder an
-/// empty request asks for, looked up only when one does.
+/// Answers requests from `input` until it ends. An empty one asks for the
+/// first folder of `start` that can be listed, or else `home`; `start` is
+/// looked up only then.
 pub fn serve(
     mut input: impl BufRead,
     mut output: impl Write,
     home: &Path,
-    start: impl Fn() -> Option<PathBuf>,
+    start: impl Fn() -> Vec<PathBuf>,
 ) -> Result<()> {
     loop {
         let mut line = Vec::new();
@@ -95,10 +96,11 @@ pub fn serve(
             bail!(i18n::t().msg.browse_request_invalid);
         }
         let reply = match serde_json::from_slice::<Request>(&line) {
-            Ok(request) if request.path.is_empty() => {
-                let dir = start().unwrap_or_else(|| home.to_owned());
-                answer(&dir).or_else(|_| answer(home))
-            }
+            Ok(request) if request.path.is_empty() => start()
+                .iter()
+                .filter_map(|dir| answer(dir).ok())
+                .find(|reply| matches!(reply, Reply::Listing { .. }))
+                .map_or_else(|| answer(home), Ok),
             Ok(request) => match expand(&request.path, home) {
                 Some(path) => answer(&path),
                 None => Err(Problem::Failed),
@@ -178,10 +180,20 @@ fn answer(path: &Path) -> Result<Reply, Problem> {
     })
 }
 
-/// The folder the shell of `session` is in, or none when it cannot be
-/// told: no daemon, the session ended, or a system without `/proc`.
-pub fn shell_directory(runtime: &Path, session: &str) -> Option<PathBuf> {
-    crate::platform::process_directory(crate::agent::shell_pid(runtime, session)?)
+/// The folders to start in for `session`, best first: the one of what runs
+/// in the foreground of its terminal, which after `su` is another shell,
+/// then the one of the shell the tab began with. A program of another user
+/// does not show its folder unless the agent runs as root. None when
+/// nothing can be told: no daemon, the session ended, or no `/proc`.
+pub fn start_directories(runtime: &Path, session: &str) -> Vec<PathBuf> {
+    let Some(shell) = crate::agent::shell_pid(runtime, session) else {
+        return Vec::new();
+    };
+    crate::platform::foreground_process(shell)
+        .into_iter()
+        .chain([shell])
+        .filter_map(crate::platform::process_directory)
+        .collect()
 }
 
 /// One `agent browse` on the server, open while the browser is.
@@ -268,7 +280,7 @@ mod tests {
     use super::*;
     use std::fs;
 
-    fn run(home: &Path, start: Option<PathBuf>, requests: &[&str]) -> Vec<Reply> {
+    fn run(home: &Path, start: &[PathBuf], requests: &[&str]) -> Vec<Reply> {
         let mut input = Vec::new();
         for path in requests {
             input.extend(
@@ -280,7 +292,7 @@ mod tests {
             input.push(b'\n');
         }
         let mut output = Vec::new();
-        serve(&input[..], &mut output, home, || start.clone()).unwrap();
+        serve(&input[..], &mut output, home, || start.to_vec()).unwrap();
         output
             .split(|&byte| byte == b'\n')
             .filter(|line| !line.is_empty())
@@ -307,7 +319,7 @@ mod tests {
         fs::create_dir(root.join("zeta")).unwrap();
         std::os::unix::fs::symlink(root.join("zeta"), root.join("link")).unwrap();
         std::os::unix::fs::symlink(root.join("gone"), root.join("broken")).unwrap();
-        let replies = run(&root, None, &[root.to_str().unwrap()]);
+        let replies = run(&root, &[], &[root.to_str().unwrap()]);
         assert_eq!(
             names(&replies[0]),
             [
@@ -334,7 +346,7 @@ mod tests {
         std::os::unix::fs::symlink(root.join("sub/real.log"), root.join("latest.log")).unwrap();
         let replies = run(
             &root,
-            None,
+            &[],
             &[
                 root.join("latest.log").to_str().unwrap(),
                 root.join("sub/..").to_str().unwrap(),
@@ -353,17 +365,26 @@ mod tests {
     }
 
     #[test]
-    fn the_start_folder_is_the_shells_or_else_home() {
+    fn the_start_folder_is_the_first_that_lists_or_else_home() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path().canonicalize().unwrap();
         fs::create_dir(home.join("work")).unwrap();
-        let shell = run(&home, Some(home.join("work")), &[""]);
-        let gone = run(&home, Some(home.join("removed")), &[""]);
-        let none = run(&home, None, &["", "~", "~/work"]);
+        fs::create_dir(home.join("inner")).unwrap();
+        fs::write(home.join("file"), "").unwrap();
+        let (inner, work) = (home.join("inner"), home.join("work"));
+        let first = run(&home, &[inner.clone(), work.clone()], &[""]);
+        let shell = run(
+            &home,
+            &[home.join("removed"), home.join("file"), work],
+            &[""],
+        );
+        let gone = run(&home, &[home.join("removed")], &[""]);
+        let none = run(&home, &[], &["", "~", "~/work"]);
         let dir = |reply: &Reply| match reply {
             Reply::Listing { dir, .. } => dir.clone(),
             other => panic!("{other:?}"),
         };
+        assert_eq!(dir(&first[0]), inner.to_str().unwrap());
         assert_eq!(dir(&shell[0]), home.join("work").to_str().unwrap());
         assert_eq!(dir(&gone[0]), home.to_str().unwrap());
         assert_eq!(dir(&none[0]), home.to_str().unwrap());
@@ -378,7 +399,7 @@ mod tests {
         fs::write(root.join("file"), "").unwrap();
         let replies = run(
             &root,
-            None,
+            &[],
             &[
                 root.join("missing").to_str().unwrap(),
                 root.join("file/below").to_str().unwrap(),
@@ -417,7 +438,13 @@ mod tests {
         let locked = root.join("locked");
         fs::create_dir(&locked).unwrap();
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-        let replies = run(&root, None, &[locked.to_str().unwrap()]);
+        let shell = root.join("shell");
+        fs::create_dir(&shell).unwrap();
+        let replies = run(
+            &root,
+            &[locked.clone(), shell.clone()],
+            &[locked.to_str().unwrap(), ""],
+        );
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(
             replies[0],
@@ -425,6 +452,11 @@ mod tests {
                 problem: Problem::Denied
             }
         );
+        // Nor does it keep the start from the next folder.
+        assert!(matches!(
+            &replies[1],
+            Reply::Listing { dir, .. } if dir == shell.to_str().unwrap()
+        ));
     }
 
     #[test]
@@ -434,7 +466,7 @@ mod tests {
         for index in 0..=ENTRY_LIMIT {
             fs::write(root.join(index.to_string()), "").unwrap();
         }
-        let replies = run(&root, None, &[root.to_str().unwrap()]);
+        let replies = run(&root, &[], &[root.to_str().unwrap()]);
         let Reply::Listing {
             entries, truncated, ..
         } = &replies[0]
@@ -454,7 +486,7 @@ mod tests {
         // nothing to leave out.
         let _ = fs::write(root.join(std::ffi::OsStr::from_bytes(b"bad\xff")), "");
         fs::write(root.join("good"), "").unwrap();
-        let replies = run(&root, None, &[root.to_str().unwrap()]);
+        let replies = run(&root, &[], &[root.to_str().unwrap()]);
         assert_eq!(names(&replies[0]), [("good", Kind::File)]);
     }
 
@@ -463,7 +495,7 @@ mod tests {
         let mut input = vec![b'x'; REQUEST_LIMIT as usize + 10];
         input.push(b'\n');
         let mut output = Vec::new();
-        assert!(serve(&input[..], &mut output, Path::new("/"), || None).is_err());
+        assert!(serve(&input[..], &mut output, Path::new("/"), Vec::new).is_err());
         assert!(output.is_empty());
     }
 

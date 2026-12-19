@@ -31,7 +31,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `assh help <command>...` prints the help of nested commands.
 - `assh c` is a short name for `assh connect`.
 - `Ctrl+B`, `g` opens a file browser over the attached terminal, in the
-  folder the tab's shell is in: navigate, filter by typing, or type or paste
+  folder you are working in, also inside a shell started with `su` when the
+  SSH login is root: navigate, filter by typing, or type or paste
   a path, and Enter downloads the file into the folder assh was started
   from. A name already taken there gets a number before its extension
   (`setup.1.exe`). The server lists folders with the new

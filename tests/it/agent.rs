@@ -301,3 +301,72 @@ fn an_outdated_agent_is_replaced_by_this_build() {
     let remote = String::from_utf8(output.stdout).unwrap();
     assert_eq!(fs::read_to_string(remote.trim()).unwrap(), "hello");
 }
+
+/// Where `agent browse` starts for the session of [`attach`].
+#[cfg(target_os = "linux")]
+fn browse_start(runtime: &Path, home: &Path) -> String {
+    let mut browse = Command::new(env!("CARGO_BIN_EXE_assh"))
+        .args(["agent", "--runtime", runtime.to_str().unwrap()])
+        .args(["browse", "test-session"])
+        .env("HOME", home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    browse
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"{\"path\":\"\"}\n")
+        .unwrap();
+    let output = browse.wait_with_output().unwrap();
+    let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    reply["listing"]["dir"].as_str().unwrap().to_owned()
+}
+
+/// The shells are all of one user here: the folder of another user's, which
+/// only root may read, is not covered.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_file_browser_starts_where_the_inner_shell_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let runtime = home.join("agent");
+    fs::create_dir(home.join("outer")).unwrap();
+    fs::create_dir(home.join("inner")).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_assh"))
+        .args(["agent", "--runtime", runtime.to_str().unwrap(), "serve"])
+        .env("HOME", &home)
+        .env("SHELL", "/bin/sh")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _agent = Agent(child);
+    let mut shell = attach(&runtime);
+    frame(
+        &mut shell,
+        b'i',
+        b"cd \"$HOME/outer\"; printf 'OUT%s\\n' ER\n",
+    );
+    read_until(&mut shell, b"OUTER");
+    assert_eq!(
+        browse_start(&runtime, &home),
+        home.join("outer").to_str().unwrap()
+    );
+    frame(
+        &mut shell,
+        b'i',
+        b"/bin/sh -i\ncd \"$HOME/inner\"; printf 'INN%s\\n' ER\n",
+    );
+    read_until(&mut shell, b"INNER");
+    assert_eq!(
+        browse_start(&runtime, &home),
+        home.join("inner").to_str().unwrap()
+    );
+    frame(&mut shell, b'i', b"exit\nprintf 'BA%s\\n' CK\n");
+    read_until(&mut shell, b"BACK");
+    assert_eq!(
+        browse_start(&runtime, &home),
+        home.join("outer").to_str().unwrap()
+    );
+}

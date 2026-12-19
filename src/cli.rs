@@ -536,7 +536,7 @@ fn run_agent(runtime: Option<PathBuf>, action: AgentAction) -> Result<()> {
                     std::io::stdin().lock(),
                     std::io::stdout().lock(),
                     &home,
-                    || crate::remote::browse::shell_directory(&dir, &name),
+                    || crate::remote::browse::start_directories(&dir, &name),
                 )
             })
         }

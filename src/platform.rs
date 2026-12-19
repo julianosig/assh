@@ -65,6 +65,19 @@ pub fn process_directory(pid: u32) -> Option<std::path::PathBuf> {
     }
 }
 
+/// The process that leads what runs in the foreground of the terminal of
+/// `pid`, such as a shell started by `su` from the one `pid` is: on Linux,
+/// from `/proc/<pid>/stat`. Elsewhere there is none.
+pub fn foreground_process(pid: u32) -> Option<u32> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, _, _, foreground) = share::parse_stat(&stat)?;
+    // Without a terminal it is -1.
+    u32::try_from(foreground).ok().filter(|&pid| pid > 0)
+}
+
 /// Whether `fd` has input to read right now. It never waits and reads
 /// nothing.
 pub fn input_waiting(fd: std::os::fd::RawFd) -> bool {
