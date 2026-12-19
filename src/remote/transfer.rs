@@ -192,10 +192,8 @@ async fn download_into(
     crate::platform::detach_session(&mut command);
     // The guard exists as soon as the file does, so a download given up
     // while it is being created leaves nothing either.
-    let (partial, output) = tokio::task::spawn_blocking(move || {
-        create_numbered(&dir, &name).map(|(path, file)| (Partial(Some(path)), file))
-    })
-    .await??;
+    let (partial, output) =
+        tokio::task::spawn_blocking(move || create_guarded(&dir, &name)).await??;
     let status = tokio::process::Command::from(command)
         .kill_on_drop(true)
         .stdin(std::process::Stdio::null())
@@ -230,6 +228,12 @@ impl Drop for Partial {
             }
         }
     }
+}
+
+/// [`create_numbered`], with the guard that removes the file unless kept.
+fn create_guarded(dir: &Path, name: &str) -> Result<(Partial, fs::File)> {
+    let (path, file) = create_numbered(dir, name)?;
+    Ok((Partial(Some(path)), file))
 }
 
 /// How many numbered names are tried before giving up.
@@ -461,14 +465,21 @@ mod download_tests {
         // Given up while the file is being created: the guard comes with
         // it, and goes with the result nobody waits for.
         let folder = dir.path().to_owned();
+        let (start, started) = std::sync::mpsc::channel();
+        let (created, done) = std::sync::mpsc::channel();
         let creating = tokio::task::spawn_blocking(move || {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            create_numbered(&folder, "late.iso").map(|(path, file)| (Partial(Some(path)), file))
+            // Begins only once nobody waits for it any more.
+            started.recv().unwrap();
+            let guarded = create_guarded(&folder, "late.iso");
+            created.send(()).unwrap();
+            guarded
         });
         drop(creating);
+        start.send(()).unwrap();
+        done.recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
         let late = dir.path().join("late.iso");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         while late.exists() {
             assert!(
                 std::time::Instant::now() < deadline,
