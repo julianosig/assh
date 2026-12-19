@@ -253,6 +253,9 @@ impl Workspace {
         command.args(args);
         command.env("PATH", format!("{}:/usr/bin:/bin", dir.display()));
         command.env("ASSH_TEST_DIR", dir);
+        // Nothing the program writes where it was started lands outside
+        // the fixture.
+        command.cwd(dir);
         // The fixture directory is the whole world of the process: nothing
         // is read from the home directory of whoever runs the tests.
         command.env("HOME", dir);
