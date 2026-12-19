@@ -152,7 +152,15 @@ pub static TEXT: Text = Text {
         reconnecting_retry: "reconnecting… r tries now",
         failure: |error: &str| format!("failed: {error}"),
         clipboard_sent: "clipboard sent",
-        file_copied: "file copied to the clipboard",
+        file_saved: |path: &str, copied: bool| {
+            if copied {
+                format!("saved to {path} · copied to the clipboard")
+            } else {
+                format!("saved to {path}")
+            }
+        },
+        transfer_busy: "another transfer is under way",
+        screen_busy: "the screen is busy drawing; try again",
         transfer_error: |error: &str| format!("transfer error: {error}"),
         transferring_clipboard: "transferring the clipboard… · shortcuts still work",
         downloading: "downloading the file… · shortcuts still work",
@@ -166,7 +174,17 @@ pub static TEXT: Text = Text {
             format!("Tab {digits}▏ · opens in a moment, or Enter · Esc cancels")
         },
         no_such_tab: |digits: &str| format!("There is no tab {digits}"),
-        download_prompt: "Download remote path: ",
+        browse_input: "Path or filter: ",
+        browse_hints: "↑↓ move · Enter open or download · ← up · Esc close",
+        browse_loading: "loading…",
+        browse_empty: "empty folder",
+        browse_no_match: "nothing matches · Enter tries it as a path",
+        browse_truncated: |count: usize| format!("showing the first {count} entries"),
+        browse_missing: "not found",
+        browse_denied: "permission denied",
+        browse_unsupported: "neither a file nor a folder",
+        browse_failed: "could not be read",
+        browse_unavailable: "this server's folders cannot be listed · type a path and press Enter",
         selection: "SELECTION · drag and copy in the terminal · Esc returns to live",
         history: |lines| format!("HISTORY · {lines} lines above · Esc live · Ctrl+B,m select"),
     },
@@ -202,6 +220,8 @@ pub static TEXT: Text = Text {
         file_name_invalid: "Invalid file name",
         regular_files_only: "Only regular files",
         upload_response_invalid: "Invalid upload response",
+        browse_request_invalid: "Invalid file browser request",
+        browse_reply_invalid: "Invalid reply from the server's file browser",
         download_failed: "Download failed",
         remote_check_interrupted: "The remote check was interrupted",
         terminal_keys_failed: "Could not read the keys typed in the terminal",

@@ -386,6 +386,35 @@ pub fn query(dir: &Path, tag: u8, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// The process id of the shell of session `name`, while it lives, as the
+/// running daemon lists it. With no daemon, or none that answers, there is
+/// none.
+pub fn shell_pid(dir: &Path, name: &str) -> Option<u32> {
+    let mut socket = UnixStream::connect(dir.join("agent.sock")).ok()?;
+    socket.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    write_frame(&mut socket, b'l', b"").ok()?;
+    let mut reply = Vec::new();
+    socket.take(LIMIT as u64).read_to_end(&mut reply).ok()?;
+    shell_in_list(&reply, name)
+}
+
+/// The pid of the live session `name` in the daemon's `l` reply. One that
+/// ended may have left a pid another process now has.
+fn shell_in_list(reply: &[u8], name: &str) -> Option<u32> {
+    #[derive(Deserialize)]
+    struct Listed {
+        name: String,
+        pid: Option<u32>,
+        #[serde(default)]
+        ended: bool,
+    }
+    serde_json::from_slice::<Vec<Listed>>(reply)
+        .ok()?
+        .into_iter()
+        .find(|listed| listed.name == name && !listed.ended)?
+        .pid
+}
+
 pub fn attach(dir: &Path, name: String) -> Result<()> {
     let mut socket = connect(dir)?;
     let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
@@ -464,5 +493,13 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(runtime(Some(path)).is_err());
         assert!(!valid_name("../../oops"));
+    }
+    #[test]
+    fn only_a_live_session_gives_its_shell() {
+        let reply = br#"[{"name":"old","pid":7,"ended":true,"clients":0},{"name":"work","pid":42,"ended":false,"clients":1}]"#;
+        assert_eq!(shell_in_list(reply, "work"), Some(42));
+        assert_eq!(shell_in_list(reply, "old"), None);
+        assert_eq!(shell_in_list(reply, "other"), None);
+        assert_eq!(shell_in_list(b"not json", "work"), None);
     }
 }

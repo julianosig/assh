@@ -1,6 +1,7 @@
 //! The local side of an attached session: PTY and TTY I/O, the transparent
 //! terminal stream and the chrome assh draws around it.
 pub mod async_io;
+pub mod browse;
 pub mod direct;
 pub mod footer;
 pub mod gauges;

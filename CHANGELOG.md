@@ -30,6 +30,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   key (saved in `settings.json`) or the locale.
 - `assh help <command>...` prints the help of nested commands.
 - `assh c` is a short name for `assh connect`.
+- `Ctrl+B`, `g` opens a file browser over the attached terminal, in the
+  folder the tab's shell is in: navigate, filter by typing, or type or paste
+  a path, and Enter downloads the file into the folder assh was started
+  from. A name already taken there gets a number before its extension
+  (`setup.1.exe`). The server lists folders with the new
+  `assh agent browse`; an agent without it still downloads a typed path.
 - `Ctrl+B`, `h` hides or shows the attached terminal's tab frame and
   `Ctrl+B`, `f` its footer; both choices are remembered.
 - The attached terminal's footer shows the server's CPU, memory and disk
@@ -47,6 +53,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `Ctrl+B`, `g` saves into the folder assh was started from instead of
+  `~/Downloads/assh`, and says where; `assh download` still uses
+  `~/Downloads/assh`.
 - **Breaking:** tabs are numbered from 0, and numbers go up to 99 instead
   of 9, in the dashboard and after `Ctrl+B`. With at most 10 tabs a digit
   opens its tab at once; with more, a number opens once no other digit
@@ -78,6 +87,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A download given up halfway, by a tab switch or the lock, no longer
+  leaves a partial file behind, and the SSH it runs can no longer read the
+  keyboard or write over the attached terminal.
+- `Ctrl+B`, `g` while another transfer is under way says so at once instead
+  of asking for a path it then ignores.
 - A paste the terminal leaves unfinished no longer stops the dashboard,
   so it keeps watching the tabs and still locks on time. A paste that
   has begun as a tab opens goes on in that tab as one paste, so its lines

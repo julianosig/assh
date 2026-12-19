@@ -156,7 +156,15 @@ pub static TEXT: Text = Text {
         reconnecting_retry: "reconectando… r tenta agora",
         failure: |error: &str| format!("falha: {error}"),
         clipboard_sent: "clipboard enviado",
-        file_copied: "arquivo copiado ao clipboard",
+        file_saved: |path: &str, copied: bool| {
+            if copied {
+                format!("salvo em {path} · copiado ao clipboard")
+            } else {
+                format!("salvo em {path}")
+            }
+        },
+        transfer_busy: "outra transferência em andamento",
+        screen_busy: "a tela está sendo desenhada; tente de novo",
         transfer_error: |error: &str| format!("erro na transferência: {error}"),
         transferring_clipboard: "transferindo clipboard… · atalhos disponíveis",
         downloading: "baixando arquivo… · atalhos disponíveis",
@@ -170,7 +178,17 @@ pub static TEXT: Text = Text {
             format!("Aba {digits}▏ · abre em instantes, ou Enter · Esc cancela")
         },
         no_such_tab: |digits: &str| format!("Não existe a aba {digits}"),
-        download_prompt: "Baixar caminho remoto: ",
+        browse_input: "Caminho ou filtro: ",
+        browse_hints: "↑↓ mover · Enter abrir ou baixar · ← voltar · Esc fechar",
+        browse_loading: "carregando…",
+        browse_empty: "pasta vazia",
+        browse_no_match: "nada corresponde · Enter tenta como caminho",
+        browse_truncated: |count: usize| format!("mostrando as primeiras {count} entradas"),
+        browse_missing: "não encontrado",
+        browse_denied: "permissão negada",
+        browse_unsupported: "não é arquivo nem pasta",
+        browse_failed: "não foi possível ler",
+        browse_unavailable: "as pastas deste servidor não podem ser listadas · digite um caminho e Enter",
         selection: "SELEÇÃO · arraste e copie no terminal · Esc volta ao vivo",
         history: |lines| {
             format!("HISTÓRICO · {lines} linhas acima · Esc ao vivo · Ctrl+B,m selecionar")
@@ -208,6 +226,8 @@ pub static TEXT: Text = Text {
         file_name_invalid: "Nome de arquivo inválido",
         regular_files_only: "Somente arquivos regulares",
         upload_response_invalid: "Resposta de upload inválida",
+        browse_request_invalid: "Pedido inválido ao navegador de arquivos",
+        browse_reply_invalid: "Resposta inválida do navegador de arquivos do servidor",
         download_failed: "Download falhou",
         remote_check_interrupted: "Verificação remota interrompida",
         terminal_keys_failed: "Não foi possível ler as teclas digitadas no terminal",

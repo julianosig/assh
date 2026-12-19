@@ -72,7 +72,7 @@ Returning to the dashboard and switching tabs keeps the SSH transports open. Ina
 | Paste files copied in Finder | `Ctrl+B`, release, `p`: uploads the files and inserts the shell-escaped remote paths |
 | Paste an image from the clipboard | `Ctrl+B`, `p`: encodes it as PNG, uploads it and inserts the remote path |
 | Drag or paste local paths | If the terminal produces a bracketed paste containing only existing local files, assh uploads them and substitutes the remote paths |
-| Copy a file from the server to the Mac | `Ctrl+B`, `g`, enter the remote path: downloads the file and places it on the clipboard |
+| Copy a file from the server to the Mac | `Ctrl+B`, `g`: browse the server's folders, or type or paste a path, and press Enter. The file is saved in the folder assh was started from and placed on the clipboard |
 | Copy an image from the server to the Mac | Same `g` shortcut: the clipboard receives both the image and the file representation |
 | Copy through OSC 52 | The sequence reaches the local terminal, which applies its own clipboard access policy |
 
@@ -82,7 +82,7 @@ The mouse wheel acts only on the SSH area, with the top and footer fixed. If the
 
 Visual images require the local terminal to support the protocol used by the remote program, such as [Kitty Graphics](https://sw.kovidgoyal.net/kitty/graphics-protocol/) or [iTerm2 Inline Images](https://iterm2.com/documentation-images.html). Preserving those bytes removes the barrier of an intermediate emulator, but it does not add graphics support to a terminal that lacks it. Visual rendering still has to be validated in the user's terminal application; the tests verify that the bytes are preserved.
 
-Uploaded files live in individual directories under `~/.local/share/assh/uploads` on the server. Downloads go to `~/Downloads/assh` on the client. Transfers preserve the bytes; they do not synchronize permissions, directories or metadata. Files stay in those locations until the user removes them.
+Uploaded files live in individual directories under `~/.local/share/assh/uploads` on the server. `Ctrl+B`, `g` saves into the folder assh was started from; a name already there gets a number before its extension (`setup.1.exe`, `setup.2.exe`), and nothing existing is overwritten or followed through a link. `assh download` saves to `~/Downloads/assh`. Transfers preserve the bytes; they do not synchronize permissions, directories or metadata. Files stay in those locations until the user removes them.
 
 ## Sessions without root
 
@@ -122,7 +122,7 @@ In the direct terminal, press **`Ctrl+B`**, release, and press one of the keys b
 | `f` | Hide or show the footer (status, keys and gauges); the choice is kept for the next start. With it hidden, prompts such as renaming use the shell's last line for a moment |
 | `m` | Toggle local selection to copy text; `Esc` returns to live output |
 | `p` | Paste the native Mac clipboard: files, image or text. A PNG, such as a screenshot, is sent as the app copied it, metadata included; another image is converted to PNG by macOS, keeping its bit depth. The temporary copy is private and removed after the upload, also when the paste is cancelled |
-| `g` | Download a remote path and copy it to the Mac clipboard |
+| `g` | Browse the server's files and download one into the folder assh was started from, also copying it to the Mac clipboard. It opens in the folder the tab's shell is in (on Linux servers; elsewhere the home folder). Arrows move, Enter opens a folder or downloads a file, `←` or Backspace goes up, typing filters the list, and a typed or pasted path (`/…`, `~/…` or containing `/`) is opened or downloaded with Enter. Esc closes |
 | `r` | Reconnect the current session |
 | `q` | Quit the client, keeping the remote process |
 

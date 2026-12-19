@@ -54,6 +54,17 @@ pub fn effective_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+/// The working directory of process `pid`, where the system says it: on
+/// Linux, `/proc/<pid>/cwd`. Elsewhere, or for a process of another user,
+/// there is none.
+pub fn process_directory(pid: u32) -> Option<std::path::PathBuf> {
+    if cfg!(target_os = "linux") {
+        std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    } else {
+        None
+    }
+}
+
 /// Whether `fd` has input to read right now. It never waits and reads
 /// nothing.
 pub fn input_waiting(fd: std::os::fd::RawFd) -> bool {

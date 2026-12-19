@@ -1724,3 +1724,66 @@ fn a_prompt_reads_what_came_with_its_shortcut_and_pastes_as_text() {
     assert!(typed().ends_with("third\nfourth\n"), "{:?}", typed());
     workspace.quit();
 }
+
+#[test]
+fn the_file_browser_lists_the_servers_folders_and_downloads_where_assh_started() {
+    // The server is this machine: `agent browse` and `file get` run the
+    // real binary, as the agent installed at the usual place.
+    let dir = fixture(
+        "#!/bin/sh\nfor a; do last=$a; done\ncase \"$*\" in *'agent browse'*|*'file get'*) exec /bin/sh -c \"$last\";; esac\nexec /bin/sh -i\n",
+        false,
+    );
+    let root = dir.path();
+    fs::create_dir_all(root.join(".local/bin")).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_assh"), root.join(".local/bin/assh")).unwrap();
+    let mut config = fs::read_to_string(root.join("config.toml")).unwrap();
+    config.push_str(&format!(
+        "remote_runtime = {:?}\n",
+        root.join("rt").to_str().unwrap()
+    ));
+    fs::write(root.join("config.toml"), config).unwrap();
+    let name = "it's $(touch pwned).pdf";
+    fs::create_dir(root.join("remote")).unwrap();
+    fs::write(root.join("remote").join(name), b"remote \0bytes").unwrap();
+    // Already there where assh started: the download takes another name.
+    fs::write(root.join(name), b"mine").unwrap();
+    let mut workspace = Workspace::start_mode(root, true);
+    workspace.wait_text("Tab 0 · 1 open");
+    workspace.send(b"\x02g");
+    // With no daemon to ask, the browser starts at home.
+    workspace.wait_text("Path or filter: ");
+    workspace.wait_text("remote/");
+    workspace.send(b"remot");
+    workspace.wait_text("remot");
+    workspace.send(b"\r");
+    workspace.wait_text("../");
+    workspace.wait_text("$(touch pwned).pdf");
+    workspace.send(b"\x1b[B");
+    if cfg!(target_os = "linux") {
+        // The clipboard is touched only where there is none to overwrite.
+        workspace.send(b"\r");
+        workspace.wait_text("saved to");
+        let first = root.join("it's $(touch pwned).1.pdf");
+        assert_eq!(fs::read(&first).unwrap(), b"remote \0bytes");
+        // A path pasted and confirmed downloads too.
+        workspace.send(b"\x02g");
+        workspace.wait_text("Path or filter: ");
+        workspace.send(format!("\x1b[200~~/remote/{name}\x1b[201~").as_bytes());
+        workspace.send(b"\r");
+        workspace.wait_text("saved to");
+        assert_eq!(
+            fs::read(root.join("it's $(touch pwned).2.pdf")).unwrap(),
+            b"remote \0bytes"
+        );
+        assert_eq!(fs::read(root.join(name)).unwrap(), b"mine");
+    } else {
+        workspace.send(b"\x1b");
+        workspace.wait_text("SSH active");
+    }
+    // Closed, the keyboard is the shell's again.
+    workspace.send(b"echo back > typed-after\r");
+    wait_until(|| root.join("typed-after").exists());
+    assert!(!root.join("pwned").exists());
+    assert!(!root.join("remote/pwned").exists());
+    workspace.quit();
+}

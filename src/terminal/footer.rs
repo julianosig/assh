@@ -975,10 +975,34 @@ fn cluster_width(cluster: &str) -> usize {
         }
     }
 }
-fn text_width(text: &str) -> usize {
+pub(crate) fn text_width(text: &str) -> usize {
     clusters(text).map(cluster_width).sum()
 }
-fn fit(text: &str, width: u16) -> String {
+/// `text` without control characters, its end kept: what does not fit is
+/// cut from the start and marked with `…`.
+pub(crate) fn fit_end(text: &str, width: u16) -> String {
+    let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+    if text_width(&clean) <= usize::from(width) {
+        return clean;
+    }
+    let room = usize::from(width).saturating_sub(1);
+    let mut used = 0;
+    let mut kept: Vec<&str> = clusters(&clean)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .take_while(|cluster| {
+            used += cluster_width(cluster);
+            used <= room
+        })
+        .collect();
+    kept.reverse();
+    if width == 0 {
+        return String::new();
+    }
+    format!("…{}", kept.concat())
+}
+pub(crate) fn fit(text: &str, width: u16) -> String {
     let mut used = 0;
     let clean: String = text.chars().filter(|c| !c.is_control()).collect();
     clusters(&clean)

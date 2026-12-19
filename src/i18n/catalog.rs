@@ -159,7 +159,12 @@ pub struct Term {
     pub reconnecting_retry: &'static str,
     pub failure: fn(&str) -> String,
     pub clipboard_sent: &'static str,
-    pub file_copied: &'static str,
+    /// Where a download went, and whether it is on the clipboard too.
+    pub file_saved: fn(&str, bool) -> String,
+    pub transfer_busy: &'static str,
+    /// The overlay is not opened in the middle of a sequence of the
+    /// shell's output that would not end.
+    pub screen_busy: &'static str,
     pub transfer_error: fn(&str) -> String,
     pub transferring_clipboard: &'static str,
     pub downloading: &'static str,
@@ -171,7 +176,19 @@ pub struct Term {
     pub tab_name_prompt: fn(&str) -> String,
     pub tab_number: fn(&str) -> String,
     pub no_such_tab: fn(&str) -> String,
-    pub download_prompt: &'static str,
+    /// The file browser: the typed line, its key hints and what it says
+    /// in place of a listing.
+    pub browse_input: &'static str,
+    pub browse_hints: &'static str,
+    pub browse_loading: &'static str,
+    pub browse_empty: &'static str,
+    pub browse_no_match: &'static str,
+    pub browse_truncated: fn(usize) -> String,
+    pub browse_missing: &'static str,
+    pub browse_denied: &'static str,
+    pub browse_unsupported: &'static str,
+    pub browse_failed: &'static str,
+    pub browse_unavailable: &'static str,
     pub selection: &'static str,
     pub history: fn(usize) -> String,
 }
@@ -209,6 +226,8 @@ pub struct Messages {
     pub file_name_invalid: &'static str,
     pub regular_files_only: &'static str,
     pub upload_response_invalid: &'static str,
+    pub browse_request_invalid: &'static str,
+    pub browse_reply_invalid: &'static str,
     pub download_failed: &'static str,
     pub remote_check_interrupted: &'static str,
     pub terminal_keys_failed: &'static str,

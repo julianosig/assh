@@ -111,6 +111,8 @@ enum AgentAction {
     Metrics,
     List,
     Kill { name: String },
+    // The server's folders, for the file browser of session `name`.
+    Browse { name: String },
 }
 
 #[derive(Subcommand)]
@@ -522,6 +524,22 @@ fn run_agent(runtime: Option<PathBuf>, action: AgentAction) -> Result<()> {
         AgentAction::Metrics => Ok(()),
         AgentAction::List => agent::query(&dir, b'l', ""),
         AgentAction::Kill { name } => agent::query(&dir, b'k', &name),
+        AgentAction::Browse { name } => {
+            if !agent::valid_name(&name) {
+                bail!(i18n::t().msg.session_name_invalid);
+            }
+            let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
+            // Reads its input and the filesystem as they come, where
+            // blocking is allowed.
+            tokio::task::block_in_place(|| {
+                crate::remote::browse::serve(
+                    std::io::stdin().lock(),
+                    std::io::stdout().lock(),
+                    &home,
+                    || crate::remote::browse::shell_directory(&dir, &name),
+                )
+            })
+        }
     }
 }
 

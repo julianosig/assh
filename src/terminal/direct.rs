@@ -58,7 +58,11 @@ pub enum Exit {
 
 enum OperationResult {
     Paste(String),
-    Download,
+    /// Where the file went, and whether it is on the clipboard too.
+    Download {
+        path: std::path::PathBuf,
+        copied: bool,
+    },
 }
 struct Operation {
     result: tokio::sync::oneshot::Receiver<Result<OperationResult>>,
@@ -271,8 +275,8 @@ async fn run_inner(
                     paste_text(session, &text)?;
                     status = Notice::ok(t.clipboard_sent);
                 }
-                Ok(OperationResult::Download) => {
-                    status = Notice::ok(t.file_copied);
+                Ok(OperationResult::Download { path, copied }) => {
+                    status = Notice::ok((t.file_saved)(&home_relative(&path), copied));
                 }
                 Err(error) => status = Notice::error((t.transfer_error)(&error.to_string())),
             }
@@ -809,13 +813,46 @@ async fn run_inner(
                         }
                     }
                     b'g' => {
-                        let Some(path) = prompt(
-                            t.download_prompt,
+                        // Checked first, so that no choice is made only to
+                        // be thrown away.
+                        if pending.is_some() {
+                            status = Notice::error(t.transfer_busy);
+                            continue;
+                        }
+                        // The browser draws over the shell, which must not
+                        // be in the middle of a sequence of its output.
+                        if !viewport.active() {
+                            match settle(session, &mut footer, &display, idle).await? {
+                                Some(true) => {}
+                                Some(false) => {
+                                    status = Notice::error(t.screen_busy);
+                                    continue;
+                                }
+                                None => {
+                                    leave_unread(&mut queue, &mut paste);
+                                    publish(
+                                        &paste_state,
+                                        &mut paste_shared,
+                                        &paste,
+                                        skipping.as_ref(),
+                                    );
+                                    return Ok(Exit::Locked);
+                                }
+                            }
+                        }
+                        let remote = Remote {
+                            config,
+                            host: &saved.host,
+                            session: &saved.name,
+                        };
+                        let Some(choice) = browse(
+                            remote,
                             &mut footer,
                             session.parser.screen(),
                             (&input, &display),
                             (&mut queue, &mut paste),
                             idle,
+                            text,
                         )
                         .await?
                         else {
@@ -823,14 +860,22 @@ async fn run_inner(
                             publish(&paste_state, &mut paste_shared, &paste, skipping.as_ref());
                             return Ok(Exit::Locked);
                         };
-                        if !path.is_empty() && pending.is_none() {
+                        if let Some((path, name)) = choice {
                             let config = config.clone();
                             let host = saved.host.clone();
                             pending = Some(operation(async move {
-                                let path = transfer::download(&config, &host, &path).await?;
-                                tokio::task::spawn_blocking(move || transfer::copy_download(&path))
-                                    .await??;
-                                Ok(OperationResult::Download)
+                                let path =
+                                    transfer::download_here(&config, &host, &path, &name).await?;
+                                let copied = {
+                                    let path = path.clone();
+                                    // A clipboard that fails leaves the file
+                                    // saved all the same.
+                                    tokio::task::spawn_blocking(move || {
+                                        transfer::copy_download(&path).unwrap_or(false)
+                                    })
+                                    .await?
+                                };
+                                Ok(OperationResult::Download { path, copied })
                             }));
                             status = Notice::ok(t.downloading);
                         }
@@ -1102,8 +1147,6 @@ fn number_key(digits: &mut String, byte: u8, tabs: usize) -> NumberKey {
     }
 }
 
-/// Asks for a line in the footer's first row. With the footer hidden it is
-/// asked over the shell's last row, which is painted back afterwards.
 /// The terminal a prompt reads from and draws on.
 type Terminal<'a> = (
     &'a crate::terminal::async_io::TerminalFd,
@@ -1113,6 +1156,57 @@ type Terminal<'a> = (
 /// handling it goes through: a prompt reads it before the terminal.
 type Unread<'a> = (&'a mut std::collections::VecDeque<u8>, &'a mut PasteRouter);
 
+/// Writes `bytes` to the display; false when the lock came first.
+async fn show(
+    display: &crate::terminal::async_io::TerminalFd,
+    bytes: &[u8],
+    idle: &mut Idle,
+) -> Result<bool> {
+    tokio::select! {
+        written = display.write_all(bytes) => written?,
+        () = idle.wait() => return Ok(false),
+    }
+    Ok(true)
+}
+
+/// Readies the keyboard for a prompt or the browser: a paste must come
+/// marked, so its lines never submit anything. Says whether the program's
+/// own choice already marked them; none when the lock came.
+async fn modal_start(
+    screen: &vt100::Screen,
+    display: &crate::terminal::async_io::TerminalFd,
+    paste: &mut PasteRouter,
+    idle: &mut Idle,
+) -> Result<Option<bool>> {
+    let bracketed = screen.bracketed_paste();
+    if !bracketed && !show(display, b"\x1b[?2004h", idle).await? {
+        return Ok(None);
+    }
+    // Alt+[ means nothing to a prompt, so `ESC [` may wait for the rest of
+    // a paste's opener as long as its third byte would.
+    paste.in_prompt = true;
+    Ok(Some(bracketed))
+}
+
+/// Gives the keyboard back to the program after [`modal_start`], with
+/// `output`, which paints back what was drawn over. False when the lock
+/// came.
+async fn modal_end(
+    bracketed: bool,
+    mut output: Vec<u8>,
+    display: &crate::terminal::async_io::TerminalFd,
+    paste: &mut PasteRouter,
+    idle: &mut Idle,
+) -> Result<bool> {
+    paste.in_prompt = false;
+    if !bracketed {
+        output.extend(b"\x1b[?2004l");
+    }
+    show(display, &output, idle).await
+}
+
+/// Asks for a line in the footer's first row. With the footer hidden it is
+/// asked over the shell's last row, which is painted back afterwards.
 async fn prompt(
     label: &str,
     footer: &mut crate::terminal::footer::Footer,
@@ -1122,36 +1216,258 @@ async fn prompt(
     idle: &mut Idle,
 ) -> Result<Option<String>> {
     let display = terminal.1;
-    // A paste must come marked, so its lines never submit the prompt; the
-    // program's own choice is restored after.
-    let bracketed = screen.bracketed_paste();
-    if !bracketed {
-        tokio::select! {
-            written = display.write_all(b"\x1b[?2004h") => written?,
-            () = idle.wait() => return Ok(None),
-        }
-    }
-    // Alt+[ means nothing to a prompt, so `ESC [` may wait for the rest of
-    // a paste's opener as long as its third byte would.
-    paste.in_prompt = true;
+    let Some(bracketed) = modal_start(screen, display, paste, idle).await? else {
+        return Ok(None);
+    };
     let answer = prompt_line(label, footer, screen, terminal, (queue, paste), idle).await;
-    paste.in_prompt = false;
     // Locked meanwhile: the lock covers the screen, and a display that
     // stopped reading must not hold it back.
     if matches!(answer, Ok(None)) {
+        paste.in_prompt = false;
         return answer;
     }
     let mut output = Vec::new();
     footer.repaint_prompt_row(screen, &mut output)?;
-    if !bracketed {
-        output.extend(b"\x1b[?2004l");
-    }
-    tokio::select! {
-        written = display.write_all(&output) => written?,
-        () = idle.wait() => return Ok(None),
+    if !modal_end(bracketed, output, display, paste, idle).await? {
+        return Ok(None);
     }
     answer
 }
+
+/// The server, host and session the browser lists the folders of.
+struct Remote<'a> {
+    config: &'a Config,
+    host: &'a str,
+    session: &'a str,
+}
+
+/// How long the shell's output is given to reach a point where the screen
+/// can be drawn over.
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Takes in the shell's output until the stream is at a point where the
+/// screen can be drawn over, for [`SETTLE`] at most. Says whether it is;
+/// none when the lock came.
+async fn settle(
+    session: &mut Session,
+    footer: &mut crate::terminal::footer::Footer,
+    display: &crate::terminal::async_io::TerminalFd,
+    idle: &mut Idle,
+) -> Result<Option<bool>> {
+    let deadline = tokio::time::Instant::now() + SETTLE;
+    let mut output = Vec::new();
+    while !footer.boundary() {
+        let Some(process) = &mut session.process else {
+            break;
+        };
+        let bytes = tokio::select! {
+            bytes = process.output.recv() => bytes,
+            () = tokio::time::sleep_until(deadline) => None,
+            () = idle.wait() => return Ok(None),
+        };
+        let Some(bytes) = bytes else {
+            break;
+        };
+        footer.output(&bytes, &mut session.parser, &mut output)?;
+        if !show(display, &output, idle).await? {
+            return Ok(None);
+        }
+        output.clear();
+    }
+    Ok(Some(footer.boundary()))
+}
+
+/// The browser over the shell: what was chosen to download, as the
+/// server's path and the local name; none chosen when it was closed; none
+/// at all when the lock came.
+async fn browse(
+    remote: Remote<'_>,
+    footer: &mut crate::terminal::footer::Footer,
+    screen: &vt100::Screen,
+    terminal: Terminal<'_>,
+    (queue, paste): Unread<'_>,
+    idle: &mut Idle,
+    text: &'static Text,
+) -> Result<Option<Option<(String, String)>>> {
+    let display = terminal.1;
+    let Some(bracketed) = modal_start(screen, display, paste, idle).await? else {
+        return Ok(None);
+    };
+    let choice = browse_keys(remote, footer, terminal, (queue, paste), idle, text).await;
+    if matches!(choice, Ok(None)) {
+        paste.in_prompt = false;
+        return choice;
+    }
+    let mut output = Vec::new();
+    footer.paint_view(screen, &mut output)?;
+    footer.invalidate();
+    if !modal_end(bracketed, output, display, paste, idle).await? {
+        return Ok(None);
+    }
+    choice
+}
+
+/// A request to the server's browser under way, which hands the
+/// connection back with its answer; none back when it broke.
+type Flight = std::pin::Pin<
+    Box<
+        dyn Future<
+                Output = (
+                    Option<crate::remote::browse::Connection>,
+                    Result<crate::remote::browse::Reply>,
+                ),
+            > + Send,
+    >,
+>;
+
+fn ask(mut connection: crate::remote::browse::Connection, path: String) -> Flight {
+    Box::pin(async move {
+        let reply = connection.ask(&path).await;
+        (reply.is_ok().then_some(connection), reply)
+    })
+}
+
+/// What the browser waits for next.
+enum BrowseEvent {
+    Reply(
+        Box<(
+            Option<crate::remote::browse::Connection>,
+            Result<crate::remote::browse::Reply>,
+        )>,
+    ),
+    Read(PromptRead),
+}
+
+async fn browse_keys(
+    remote: Remote<'_>,
+    footer: &mut crate::terminal::footer::Footer,
+    (input, display): Terminal<'_>,
+    (queue, paste): Unread<'_>,
+    idle: &mut Idle,
+    text: &'static Text,
+) -> Result<Option<Option<(String, String)>>> {
+    use crate::terminal::browse::{Action, Browser, Key, sequence_key};
+    let (cols, _) = crossterm::terminal::size().unwrap_or((80, 24));
+    let (top, height) = (footer.header_rows() + 1, footer.content_rows());
+    let mut browser = Browser::new(remote.host);
+    browser.resize(height);
+    let (config, host, session) = (
+        remote.config.clone(),
+        remote.host.to_owned(),
+        remote.session.to_owned(),
+    );
+    let mut flight: Option<Flight> = Some(Box::pin(async move {
+        match crate::remote::browse::Connection::open(&config, &host, &session).await {
+            Ok(connection) => ask(connection, String::new()).await,
+            Err(error) => (None, Err(error)),
+        }
+    }));
+    let mut connection = None;
+    let mut output = Vec::new();
+    loop {
+        output.clear();
+        browser.render(text, top, height, cols, &mut output);
+        if !show(display, &output, idle).await? {
+            return Ok(None);
+        }
+        let event = tokio::select! {
+            (back, reply) = async {
+                match flight.as_mut() {
+                    Some(flight) => flight.await,
+                    None => std::future::pending().await,
+                }
+            } => BrowseEvent::Reply(Box::new((back, reply))),
+            read = prompt_byte(queue, input, idle, paste.deadline()) => BrowseEvent::Read(read?),
+        };
+        let keys = match event {
+            BrowseEvent::Reply(answer) => {
+                let (back, reply) = *answer;
+                flight = None;
+                connection = back;
+                vec![Err(reply)]
+            }
+            BrowseEvent::Read(read) => {
+                let event = match read {
+                    PromptRead::Byte(byte) => {
+                        // A paste still arriving is waited for anew.
+                        if paste.paste.is_some() {
+                            paste.paste_since = Some(Instant::now());
+                        }
+                        paste.push(byte)
+                    }
+                    PromptRead::Timeout => paste.flush_escape().map(PasteEvent::Bytes),
+                    PromptRead::Closed => return Ok(Some(None)),
+                    PromptRead::Locked => return Ok(None),
+                };
+                let Some(event) = event else {
+                    continue;
+                };
+                idle.touch();
+                match event {
+                    PasteEvent::Paste(bytes) => vec![Ok(Key::Paste(bytes))],
+                    PasteEvent::TooLarge => continue,
+                    // A lone Escape closes at once.
+                    PasteEvent::Bytes(keys) if keys == [27] => return Ok(Some(None)),
+                    PasteEvent::Bytes(keys) if keys.first() == Some(&27) => {
+                        // Cut short by a fresh Escape the paste handling
+                        // holds: that one is not this sequence's.
+                        if !paste.candidate.is_empty() {
+                            continue;
+                        }
+                        let Some(sequence) = read_sequence(&keys[1..], queue, input, idle).await?
+                        else {
+                            return Ok(None);
+                        };
+                        match sequence_key(&sequence) {
+                            Some(key) => vec![Ok(key)],
+                            None => continue,
+                        }
+                    }
+                    PasteEvent::Bytes(keys) => {
+                        if keys.contains(&3) {
+                            return Ok(Some(None));
+                        }
+                        keys.into_iter()
+                            .map(|key| {
+                                Ok(match key {
+                                    b'\r' | b'\n' => Key::Enter,
+                                    127 | 8 => Key::Backspace,
+                                    key => Key::Byte(key),
+                                })
+                            })
+                            .collect()
+                    }
+                }
+            }
+        };
+        for key in keys {
+            let action = match key {
+                Ok(key) => browser.key(key),
+                Err(reply) => browser.reply(reply),
+            };
+            match action {
+                Action::None => {}
+                Action::Ask(path) => match connection.take() {
+                    Some(open) => flight = Some(ask(open, path)),
+                    None => {
+                        browser.reply(Err(anyhow::anyhow!(text.msg.browse_reply_invalid)));
+                    }
+                },
+                Action::Download { path, name } => return Ok(Some(Some((path, name)))),
+            }
+        }
+    }
+}
+
+/// `path` with the home folder as `~`, to be shown.
+fn home_relative(path: &std::path::Path) -> String {
+    match dirs::home_dir().and_then(|home| path.strip_prefix(home).ok().map(|rest| rest.to_owned()))
+    {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
 /// What a prompt reads next.
 enum PromptRead {
     Byte(u8),
@@ -1215,10 +1531,27 @@ async fn finish_sequence(
     input: &crate::terminal::async_io::TerminalFd,
     idle: &mut Idle,
 ) -> Result<bool> {
+    Ok(read_sequence(start, queue, input, idle).await?.is_none())
+}
+
+/// Reads to its end the sequence that `start`, after its Escape, began, and
+/// returns it whole, its Escape included; none when the lock came. What
+/// follows its end in `start` is left in `queue`.
+async fn read_sequence(
+    start: &[u8],
+    queue: &mut std::collections::VecDeque<u8>,
+    input: &crate::terminal::async_io::TerminalFd,
+    idle: &mut Idle,
+) -> Result<Option<Vec<u8>>> {
     let mut sequence = Sequence::Start;
-    for &byte in start {
+    let mut bytes = vec![0x1b];
+    for (index, &byte) in start.iter().enumerate() {
+        bytes.push(byte);
         if sequence.next(byte) != Step::More {
-            return Ok(false);
+            for &rest in start[index + 1..].iter().rev() {
+                queue.push_front(rest);
+            }
+            return Ok(Some(bytes));
         }
     }
     let deadline = Instant::now() + SEQUENCE_REST;
@@ -1230,12 +1563,17 @@ async fn finish_sequence(
                 queue.push_front(0x1b);
                 break;
             }
-            PromptRead::Byte(byte) if sequence.next(byte) == Step::More => {}
-            PromptRead::Locked => return Ok(true),
+            PromptRead::Byte(byte) => {
+                bytes.push(byte);
+                if sequence.next(byte) != Step::More {
+                    break;
+                }
+            }
+            PromptRead::Locked => return Ok(None),
             _ => break,
         }
     }
-    Ok(false)
+    Ok(Some(bytes))
 }
 
 /// Reads a line for `label`. A paste goes into it as text, its lines

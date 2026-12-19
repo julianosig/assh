@@ -120,11 +120,13 @@ pub async fn upload(config: &Config, host: &str, path: &Path) -> Result<String> 
     }
     Ok(remote)
 }
+/// Downloads remote `path` to `~/Downloads/assh`, in a folder of its own.
 pub async fn download(config: &Config, host: &str, path: &str) -> Result<PathBuf> {
-    crate::remote::bootstrap::ensure(config, host).await?;
     let name = Path::new(path)
         .file_name()
-        .context(i18n::t().msg.name_invalid)?;
+        .context(i18n::t().msg.name_invalid)?
+        .to_string_lossy()
+        .into_owned();
     let dir = dirs::home_dir()
         .context(i18n::t().msg.home_unavailable)?
         .join("Downloads/assh")
@@ -134,24 +136,139 @@ pub async fn download(config: &Config, host: &str, path: &str) -> Result<PathBuf
                 .as_nanos()
                 .to_string(),
         );
-    fs::create_dir_all(&dir)?;
-    let destination = dir.join(name);
-    let output = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&destination)?;
-    let command = remote_command(config, &["file", "get", path]);
-    let status = tokio::process::Command::from(ssh_command(config, host, &command)?)
+    let created = dir.clone();
+    tokio::task::spawn_blocking(move || fs::create_dir_all(created)).await??;
+    download_into(
+        config,
+        host,
+        path,
+        dir,
+        name,
+        std::process::Stdio::inherit(),
+    )
+    .await
+}
+
+/// Downloads remote `path` as `name` into the folder assh was started in,
+/// for the attached terminal: nothing of SSH reaches its screen.
+pub async fn download_here(config: &Config, host: &str, path: &str, name: &str) -> Result<PathBuf> {
+    let dir = tokio::task::spawn_blocking(|| {
+        std::env::current_dir().or_else(|_| {
+            dirs::home_dir()
+                .map(|home| home.join("Downloads"))
+                .context(i18n::t().msg.home_unavailable)
+        })
+    })
+    .await??;
+    download_into(
+        config,
+        host,
+        path,
+        dir,
+        name.to_owned(),
+        std::process::Stdio::null(),
+    )
+    .await
+}
+
+/// Downloads remote `path` into `dir` as `name`, or, when that is taken,
+/// as `name` with a number before its extension. What was written of a
+/// download that fails or is given up is removed.
+async fn download_into(
+    config: &Config,
+    host: &str,
+    path: &str,
+    dir: PathBuf,
+    name: String,
+    diagnostics: std::process::Stdio,
+) -> Result<PathBuf> {
+    crate::remote::bootstrap::ensure(config, host).await?;
+    let mut command = ssh_command(
+        config,
+        host,
+        &remote_command(config, &["file", "get", path]),
+    )?;
+    // Nothing it starts, a ProxyCommand included, may read the keyboard.
+    crate::platform::detach_session(&mut command);
+    let (destination, output) =
+        tokio::task::spawn_blocking(move || create_numbered(&dir, &name)).await??;
+    let partial = Partial(Some(destination));
+    let status = tokio::process::Command::from(command)
         .kill_on_drop(true)
+        .stdin(std::process::Stdio::null())
         .stdout(output)
+        .stderr(diagnostics)
         .status()
         .await?;
     if !status.success() {
-        let _ = fs::remove_file(&destination);
         bail!(i18n::t().msg.download_failed);
     }
-    Ok(destination)
+    partial.keep().context(i18n::t().msg.download_failed)
+}
+
+/// A file being downloaded: removed unless kept, also when the download is
+/// given up halfway, by a tab switch or the lock.
+struct Partial(Option<PathBuf>);
+impl Partial {
+    fn keep(mut self) -> Option<PathBuf> {
+        self.0.take()
+    }
+}
+impl Drop for Partial {
+    fn drop(&mut self) {
+        let Some(path) = self.0.take() else { return };
+        // Off the runtime when there is one to take it.
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn_blocking(move || fs::remove_file(path));
+            }
+            Err(_) => {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
+/// How many numbered names are tried before giving up.
+const NUMBERED_NAMES: usize = 10_000;
+
+/// `name` as the `number`th copy: `report.1.pdf`, or `notes.1` for a name
+/// with no extension. The first is `name` itself.
+fn numbered(name: &str, number: usize) -> String {
+    if number == 0 {
+        return name.to_owned();
+    }
+    let path = Path::new(name);
+    match (
+        path.file_stem().and_then(|stem| stem.to_str()),
+        path.extension().and_then(|extension| extension.to_str()),
+    ) {
+        (Some(stem), Some(extension)) => format!("{stem}.{number}.{extension}"),
+        _ => format!("{name}.{number}"),
+    }
+}
+
+/// Creates the first free numbered name for `name` in `dir`, readable by
+/// its owner only. A name taken by anything, a link included, is skipped,
+/// never written through.
+fn create_numbered(dir: &Path, name: &str) -> Result<(PathBuf, fs::File)> {
+    if name.contains('\0') || Path::new(name).file_name() != Some(std::ffi::OsStr::new(name)) {
+        bail!(i18n::t().msg.name_invalid);
+    }
+    for number in 0..NUMBERED_NAMES {
+        let path = dir.join(numbered(name, number));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    bail!(i18n::t().msg.name_invalid)
 }
 
 #[cfg(target_os = "macos")]
@@ -272,13 +389,76 @@ pub async fn clipboard_paste(_config: &Config, _host: &str) -> Result<String> {
     bail!(i18n::t().os.clipboard_macos_only)
 }
 
+/// Puts a downloaded file on the clipboard; says whether there is one to
+/// put it on.
 #[cfg(target_os = "macos")]
-pub fn copy_download(path: &Path) -> Result<()> {
-    crate::platform::clipboard::Clipboard::general().set_download(path)
+pub fn copy_download(path: &Path) -> Result<bool> {
+    crate::platform::clipboard::Clipboard::general().set_download(path)?;
+    Ok(true)
 }
 #[cfg(not(target_os = "macos"))]
-pub fn copy_download(_path: &Path) -> Result<()> {
-    Ok(())
+pub fn copy_download(_path: &Path) -> Result<bool> {
+    Ok(false)
+}
+
+#[cfg(test)]
+mod download_tests {
+    use super::*;
+
+    #[test]
+    fn a_taken_name_gets_a_number_before_its_extension() {
+        assert_eq!(numbered("setup.exe", 0), "setup.exe");
+        assert_eq!(numbered("setup.exe", 1), "setup.1.exe");
+        assert_eq!(numbered("setup.exe", 2), "setup.2.exe");
+        assert_eq!(numbered("archive.tar.gz", 1), "archive.tar.1.gz");
+        assert_eq!(numbered("notes", 3), "notes.3");
+        assert_eq!(numbered(".bashrc", 1), ".bashrc.1");
+    }
+
+    #[test]
+    fn existing_files_and_links_are_never_written_through() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("setup.exe"), "mine").unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("target"),
+            dir.path().join("setup.1.exe"),
+        )
+        .unwrap();
+        let (path, _file) = create_numbered(dir.path(), "setup.exe").unwrap();
+        assert_eq!(path, dir.path().join("setup.2.exe"));
+        assert_eq!(fs::read(dir.path().join("setup.exe")).unwrap(), b"mine");
+        assert!(!outside.path().join("target").exists());
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn a_name_that_is_not_one_plain_component_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["", ".", "..", "../up", "a/b", "nul\0"] {
+            assert!(create_numbered(dir.path(), name).is_err(), "{name:?}");
+        }
+        assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_download_given_up_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, _file) = create_numbered(dir.path(), "big.iso").unwrap();
+        drop(Partial(Some(path.clone())));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while path.exists() {
+            assert!(std::time::Instant::now() < deadline, "partial file kept");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let (kept, _file) = create_numbered(dir.path(), "done.bin").unwrap();
+        assert_eq!(Partial(Some(kept.clone())).keep(), Some(kept.clone()));
+        assert!(kept.exists());
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]
