@@ -632,7 +632,12 @@ impl App {
                         self.selected_tunnel = (self.selected_tunnel + 1) % self.tunnels.len();
                     }
                 }
-                KeyCode::Left => self.selected_tunnel = self.selected_tunnel.saturating_sub(1),
+                KeyCode::Left => {
+                    if !self.tunnels.is_empty() {
+                        let count = self.tunnels.len();
+                        self.selected_tunnel = (self.selected_tunnel + count - 1) % count;
+                    }
+                }
                 KeyCode::Char(' ') => {
                     if let Some(tunnel) = self.tunnels.get_mut(self.selected_tunnel) {
                         tunnel.toggle();
@@ -2977,6 +2982,28 @@ mod tests {
         assert!(!app.store.load_tunnels().unwrap()[0].enabled);
         app.key(key(KeyCode::Char('x'))).unwrap();
         assert!(app.store.load_tunnels().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_tunnel_arrows_wrap_around_both_ways() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = locked_app(dir.path());
+        app.lock = None;
+        app.active = None;
+        app.prefix = false;
+        app.port_prompt = None;
+        for port in [5432, 5433, 5434] {
+            app.create_mirror("eveo".into(), port).unwrap();
+        }
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.selected_tunnel = 0;
+        app.key(key(KeyCode::Left)).unwrap();
+        assert_eq!(app.selected_tunnel, 2);
+        app.key(key(KeyCode::Left)).unwrap();
+        assert_eq!(app.selected_tunnel, 1);
+        app.key(key(KeyCode::Right)).unwrap();
+        app.key(key(KeyCode::Right)).unwrap();
+        assert_eq!(app.selected_tunnel, 0);
     }
     #[test]
     fn control_and_application_keys() {

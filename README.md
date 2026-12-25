@@ -138,7 +138,7 @@ In the dashboard:
 | `Enter`, `n` | New session on the selected server |
 | `Tab`; `0`–`99` | Open an existing session; with at most 10 tabs a digit opens at once, otherwise a number opens after 0.6 s without another digit, or on Enter |
 | `t` | Mirror a port of the selected host |
-| `←` / `→` | Select the previous / next tunnel |
+| `←` / `→` | Select the previous / next tunnel, going round at either end |
 | `Space` | Enable or pause the mirror; the state is saved automatically |
 | `x` | Remove the selected mirror |
 | `r` | Reconnect the clients of the saved sessions |

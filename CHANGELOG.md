@@ -88,6 +88,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `←` on the first tunnel selects the last one, as `→` on the last one
+  already went back to the first.
 - A download given up halfway, by a tab switch or the lock, no longer
   leaves a partial file behind, and the SSH it runs can no longer read the
   keyboard or write over the attached terminal.
