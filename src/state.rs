@@ -20,20 +20,34 @@ pub struct SavedTunnel {
     pub remote_port: u16,
     pub local_port: Option<u16>,
     pub enabled: bool,
+    /// The local port asked for when it is not `remote_port`: the first one
+    /// tried. Left out of the file otherwise, which keeps it as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_local_port: Option<u16>,
 }
 /// How many local ports a mirror may try, its remote port included.
 pub const MIRROR_PORTS: u16 = 100;
-/// The local ports a mirror of `remote` may use, in the order they are tried.
-pub fn mirror_ports(remote: u16) -> std::ops::RangeInclusive<u16> {
-    remote..=remote.saturating_add(MIRROR_PORTS - 1)
+/// The local ports a mirror may use, from the `first` one, in the order they
+/// are tried.
+pub fn mirror_ports(first: u16) -> std::ops::RangeInclusive<u16> {
+    first..=first.saturating_add(MIRROR_PORTS - 1)
 }
 impl SavedTunnel {
+    /// The local port tried first.
+    pub fn first_local(&self) -> u16 {
+        self.first_local_port.unwrap_or(self.remote_port)
+    }
+    /// The local port in use, or else the one that will be tried first.
+    pub fn local(&self) -> u16 {
+        self.local_port.unwrap_or_else(|| self.first_local())
+    }
     pub fn validate(&self) -> Result<()> {
         if !valid_host(&self.host)
             || self.remote_port == 0
+            || self.first_local() == 0
             || self
                 .local_port
-                .is_some_and(|p| !mirror_ports(self.remote_port).contains(&p))
+                .is_some_and(|p| !mirror_ports(self.first_local()).contains(&p))
         {
             bail!(i18n::t().msg.mirror_invalid);
         }
@@ -1107,6 +1121,7 @@ mod tests {
                 host: "db-internal".into(),
                 remote_port: 5432,
                 local_port: Some(5433),
+                first_local_port: None,
                 enabled: true,
             }])
             .unwrap();
@@ -1297,6 +1312,7 @@ mod tests {
             host: "prod".into(),
             remote_port: port,
             local_port: None,
+            first_local_port: None,
             enabled: true,
         }
     }
@@ -1662,6 +1678,7 @@ mod tests {
             host: "prod".into(),
             remote_port: port,
             local_port: None,
+            first_local_port: None,
             enabled: true,
         };
         store
@@ -1736,6 +1753,7 @@ mod tests {
             host: "prod".into(),
             remote_port: 5432,
             local_port: Some(5433),
+            first_local_port: None,
             enabled: false,
         };
         store.save_tunnels(std::slice::from_ref(&tunnel)).unwrap();
@@ -1744,6 +1762,7 @@ mod tests {
             host: "prod".into(),
             remote_port: 5173,
             local_port: Some(5173 + MIRROR_PORTS - 1),
+            first_local_port: None,
             enabled: true,
         };
         store.save_tunnels(std::slice::from_ref(&far)).unwrap();
@@ -1754,6 +1773,7 @@ mod tests {
         assert_eq!(store.load_tunnels().unwrap(), std::slice::from_ref(&far));
         let beyond = SavedTunnel {
             local_port: Some(5173 + MIRROR_PORTS),
+            first_local_port: None,
             ..far
         };
         assert!(beyond.validate().is_err());
@@ -1762,6 +1782,7 @@ mod tests {
                 host: "prod".into(),
                 remote_port: 65535,
                 local_port: Some(65535),
+                first_local_port: None,
                 enabled: true
             }
             .validate()
@@ -1772,11 +1793,53 @@ mod tests {
                 host: "prod".into(),
                 remote_port: 65535,
                 local_port: Some(1),
+                first_local_port: None,
                 enabled: true
             }
             .validate()
             .is_err()
         );
+    }
+    #[test]
+    fn a_chosen_local_port_is_kept_and_left_out_when_it_is_the_remote_one() {
+        let plain = SavedTunnel {
+            host: "prod".into(),
+            remote_port: 5432,
+            local_port: Some(5433),
+            enabled: true,
+            first_local_port: None,
+        };
+        // As older versions wrote it, byte for byte.
+        assert_eq!(
+            serde_json::to_string(&plain).unwrap(),
+            r#"{"host":"prod","remote_port":5432,"local_port":5433,"enabled":true}"#
+        );
+        let chosen = SavedTunnel {
+            local_port: Some(6001),
+            first_local_port: Some(6000),
+            ..plain.clone()
+        };
+        let json = serde_json::to_string(&chosen).unwrap();
+        assert_eq!(serde_json::from_str::<SavedTunnel>(&json).unwrap(), chosen);
+        chosen.validate().unwrap();
+        assert_eq!((chosen.first_local(), chosen.local()), (6000, 6001));
+        // The local port must come from the range of the chosen one.
+        for local in [5432, 5999, 6000 + MIRROR_PORTS] {
+            let wrong = SavedTunnel {
+                local_port: Some(local),
+                ..chosen.clone()
+            };
+            assert!(wrong.validate().is_err(), "{local}");
+        }
+        for (remote, first) in [(0, Some(6000)), (5432, Some(0))] {
+            let zero = SavedTunnel {
+                remote_port: remote,
+                local_port: None,
+                first_local_port: first,
+                ..plain.clone()
+            };
+            assert!(zero.validate().is_err(), "{remote} {first:?}");
+        }
     }
     #[test]
     fn the_last_tab_survives_a_restart_and_is_forgotten_with_its_tab() {

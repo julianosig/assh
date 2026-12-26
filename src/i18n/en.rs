@@ -78,8 +78,11 @@ pub static TEXT: Text = Text {
         mirror_port_title: "MIRROR PORT",
         port_example: "e.g. 5432",
         port_on_server: "Port on the server:",
-        port_rule: "Local → same port, or the next free one.",
+        port_rule: "Next you choose the port on this computer.",
         port_saved: "Saved automatically for the next start.",
+        port_local: "Port on this computer:",
+        port_local_rule: "If taken, the next free one above it is used.",
+        port_continue: "continue",
         open_and_save: "open and save",
         welcome: "Tunnels stay up while this process is open. Ctrl+B,d returns here; p pastes the clipboard; g downloads a file.",
         shells_ended: |count| {

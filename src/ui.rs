@@ -99,10 +99,28 @@ const TAB_NUMBER_DIGITS: usize = 2;
 /// too long is refused whole instead of being cut to a shorter one.
 const TAB_NUMBER_TYPED: usize = 8;
 use crate::terminal::direct::TOO_LONG;
+/// Digits in a port.
+const PORT_DIGITS: usize = 5;
+/// The mirror question: first the port on the server, then the local one.
 struct PortPrompt {
     host: String,
     input: String,
     error: String,
+    /// The port on the server once it is given: the local one is asked next.
+    remote: Option<u16>,
+    /// `input` is a suggestion that the first digit typed or pasted replaces.
+    prefilled: bool,
+}
+impl PortPrompt {
+    /// Adds `digits`, whole or not at all.
+    fn type_digits(&mut self, digits: &str) {
+        let kept = if self.prefilled { "" } else { &self.input };
+        if kept.len() + digits.len() <= PORT_DIGITS {
+            self.input = format!("{kept}{digits}");
+            self.prefilled = false;
+            self.error.clear();
+        }
+    }
 }
 
 type Write<T> = dyn Fn(&Path, T) -> Result<()> + Send + Sync;
@@ -223,42 +241,51 @@ impl App {
         self.message = (self.text.ui.shells_ended)(count);
         Ok(())
     }
-    fn create_mirror(&mut self, host: String, port: u16) -> Result<()> {
-        let intent = crate::state::SavedTunnel {
-            host: host.clone(),
-            remote_port: port,
-            local_port: None,
-            enabled: true,
-        };
-        intent.validate()?;
-        let mut pending = crate::tunnel::saved(&self.tunnels);
-        if let Some(saved) = pending
-            .iter_mut()
-            .find(|m| m.host == host && m.remote_port == port)
-        {
-            saved.enabled = true;
-        } else {
-            pending.push(intent);
-        }
-        self.store.save_tunnels(&pending)?;
-        if let Some(index) = self.tunnels.iter().position(|t| {
+    /// The mirror of `port` on `host`, if there is one.
+    fn mirror_index(&self, host: &str, port: u16) -> Option<usize> {
+        self.tunnels.iter().position(|t| {
             t.mirror
                 .as_ref()
                 .is_some_and(|m| m.host == host && m.remote_port == port)
-        }) {
+        })
+    }
+    /// Mirrors `remote` on `host` to the `local` port, or the next free one
+    /// above it. A mirror that exists is enabled and given the new local
+    /// port instead of being duplicated. Saved before anything changes.
+    fn create_mirror(&mut self, host: String, remote: u16, local: u16) -> Result<()> {
+        let first = (local != remote).then_some(local);
+        let intent = crate::state::SavedTunnel {
+            host,
+            remote_port: remote,
+            local_port: None,
+            first_local_port: first,
+            enabled: true,
+        };
+        intent.validate()?;
+        let existing = self.mirror_index(&intent.host, remote);
+        let mut pending = crate::tunnel::saved(&self.tunnels);
+        match existing.and_then(|index| self.tunnels[index].saved()) {
+            Some(saved) => {
+                if let Some(entry) = pending.iter_mut().find(|m| **m == saved) {
+                    entry.enabled = true;
+                    if entry.first_local_port != first {
+                        entry.first_local_port = first;
+                        entry.local_port = None;
+                    }
+                }
+            }
+            None => pending.push(intent.clone()),
+        }
+        self.store.save_tunnels(&pending)?;
+        if let Some(index) = existing {
             self.selected_tunnel = index;
-            if !self.tunnels[index].enabled {
-                self.tunnels[index].toggle();
+            let tunnel = &mut self.tunnels[index];
+            tunnel.ask_local_port(first);
+            if !tunnel.enabled {
+                tunnel.toggle();
             }
         } else {
-            let saved = crate::state::SavedTunnel {
-                host,
-                remote_port: port,
-                local_port: None,
-                enabled: true,
-            };
-            saved.validate()?;
-            self.tunnels.push(ManagedTunnel::mirror(saved));
+            self.tunnels.push(ManagedTunnel::mirror(intent));
             self.selected_tunnel = self.tunnels.len() - 1;
         }
         self.message = self.text.ui.mirror_saved.into();
@@ -326,6 +353,8 @@ impl App {
                         host: host.clone(),
                         input: String::new(),
                         error: String::new(),
+                        remote: None,
+                        prefilled: false,
                     });
                 }
             }
@@ -526,6 +555,40 @@ impl App {
             self.direct_requested = true;
         }
     }
+    /// Enter in the mirror question: the port on the server leads to the
+    /// local one, suggested as the same or the mirror's current choice; the
+    /// local one creates the mirror.
+    fn answer_port(&mut self) {
+        let Some(prompt) = &mut self.port_prompt else {
+            return;
+        };
+        let Some(port) = prompt.input.parse::<u16>().ok().filter(|p| *p > 0) else {
+            prompt.error = self.text.ui.port_invalid.into();
+            return;
+        };
+        let host = prompt.host.clone();
+        let Some(remote) = prompt.remote else {
+            let local = self
+                .mirror_index(&host, port)
+                .and_then(|index| self.tunnels[index].mirror.as_ref())
+                .map_or(port, crate::state::SavedTunnel::first_local);
+            if let Some(prompt) = &mut self.port_prompt {
+                prompt.remote = Some(port);
+                prompt.input = local.to_string();
+                prompt.prefilled = true;
+                prompt.error.clear();
+            }
+            return;
+        };
+        match self.create_mirror(host, remote, port) {
+            Ok(()) => self.port_prompt = None,
+            Err(error) => {
+                if let Some(prompt) = &mut self.port_prompt {
+                    prompt.error = error.to_string();
+                }
+            }
+        }
+    }
     fn key(&mut self, key: KeyEvent) -> Result<bool> {
         if key.kind == KeyEventKind::Release {
             return Ok(true);
@@ -533,30 +596,15 @@ impl App {
         if let Some(prompt) = &mut self.port_prompt {
             match key.code {
                 KeyCode::Esc => self.port_prompt = None,
-                KeyCode::Char(c) if c.is_ascii_digit() && prompt.input.len() < 5 => {
-                    prompt.input.push(c);
-                    prompt.error.clear();
+                KeyCode::Char(c) if c.is_ascii_digit() => {
+                    prompt.type_digits(c.encode_utf8(&mut [0; 4]));
                 }
                 KeyCode::Backspace => {
                     prompt.input.pop();
+                    prompt.prefilled = false;
                     prompt.error.clear();
                 }
-                KeyCode::Enter => {
-                    let port = prompt.input.parse::<u16>().ok().filter(|p| *p > 0);
-                    if let Some(port) = port {
-                        let host = prompt.host.clone();
-                        match self.create_mirror(host, port) {
-                            Ok(()) => self.port_prompt = None,
-                            Err(error) => {
-                                if let Some(prompt) = &mut self.port_prompt {
-                                    prompt.error = error.to_string();
-                                }
-                            }
-                        }
-                    } else {
-                        prompt.error = self.text.ui.port_invalid.into();
-                    }
-                }
+                KeyCode::Enter => self.answer_port(),
                 _ => {}
             }
             return Ok(true);
@@ -624,6 +672,8 @@ impl App {
                             host: host.clone(),
                             input: String::new(),
                             error: String::new(),
+                            remote: None,
+                            prefilled: false,
                         });
                     }
                 }
@@ -798,12 +848,8 @@ impl App {
                 if self.input_pending() {
                     if let Some(prompt) = &mut self.port_prompt {
                         let port = text.trim();
-                        if !port.is_empty()
-                            && port.bytes().all(|b| b.is_ascii_digit())
-                            && prompt.input.len() + port.len() <= 5
-                        {
-                            prompt.input.push_str(port);
-                            prompt.error.clear();
+                        if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
+                            prompt.type_digits(port);
                         }
                     }
                 } else if let Some(i) = self.active {
@@ -1762,6 +1808,8 @@ pub async fn run(
                                 host: app.sessions[i].saved.host.clone(),
                                 input: String::new(),
                                 error: String::new(),
+                                remote: None,
+                                prefilled: false,
                             });
                         }
                         Ok(crate::terminal::direct::Exit::Select {
@@ -2379,6 +2427,8 @@ mod tests {
             host: "dev".into(),
             input: "8".into(),
             error: String::new(),
+            remote: None,
+            prefilled: false,
         });
         for refused in ["5173a", "127.0.0.1:80", "123456", ""] {
             app.event(Event::Paste(refused.into())).unwrap();
@@ -2388,6 +2438,12 @@ mod tests {
         assert_eq!(app.port_prompt.as_ref().unwrap().input, "8080");
         app.event(Event::Paste("12".into())).unwrap();
         assert_eq!(app.port_prompt.as_ref().unwrap().input, "8080");
+        // A suggestion is replaced, but only by a port that fits.
+        app.port_prompt.as_mut().unwrap().prefilled = true;
+        app.event(Event::Paste("123456".into())).unwrap();
+        assert_eq!(app.port_prompt.as_ref().unwrap().input, "8080");
+        app.event(Event::Paste("3000".into())).unwrap();
+        assert_eq!(app.port_prompt.as_ref().unwrap().input, "3000");
         assert!(written(&app).is_empty());
         // With nothing half typed, a paste goes to the tab as before.
         app.port_prompt = None;
@@ -2417,6 +2473,8 @@ mod tests {
             host: "dev".into(),
             input: String::new(),
             error: String::new(),
+            remote: None,
+            prefilled: false,
         });
         assert!(app.input_pending());
         app.port_prompt = None;
@@ -2450,6 +2508,8 @@ mod tests {
                 host: "dev".into(),
                 input: "54".into(),
                 error: String::new(),
+                remote: None,
+                prefilled: false,
             }),
             lock: None,
             idle: Idle::new(Duration::from_secs(300)),
@@ -2973,15 +3033,97 @@ mod tests {
             app.key(key(KeyCode::Char(c))).unwrap();
         }
         app.key(key(KeyCode::Enter)).unwrap();
+        // The local port is asked next, with the same one suggested.
+        let prompt = app.port_prompt.as_ref().unwrap();
+        assert_eq!((prompt.remote, prompt.input.as_str()), (Some(5432), "5432"));
+        assert!(app.tunnels.is_empty());
+        assert!(app.store.load_tunnels().unwrap().is_empty());
+        app.key(key(KeyCode::Enter)).unwrap();
         assert!(app.port_prompt.is_none());
+        assert_eq!(app.store.load_tunnels().unwrap()[0].first_local_port, None);
         assert_eq!(app.store.load_tunnels().unwrap()[0].host, "eveo");
         assert_eq!(app.store.load_tunnels().unwrap()[0].remote_port, 5432);
-        app.create_mirror("eveo".into(), 5432).unwrap();
+        app.create_mirror("eveo".into(), 5432, 5432).unwrap();
         assert_eq!(app.tunnels.len(), 1);
         app.key(key(KeyCode::Char(' '))).unwrap();
         assert!(!app.store.load_tunnels().unwrap()[0].enabled);
         app.key(key(KeyCode::Char('x'))).unwrap();
         assert!(app.store.load_tunnels().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_local_port_of_a_mirror_can_be_chosen_and_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = locked_app(dir.path());
+        app.lock = None;
+        app.active = None;
+        app.prefix = false;
+        app.port_prompt = None;
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let type_text = |app: &mut App, text: &str| {
+            for c in text.chars() {
+                app.key(key(KeyCode::Char(c))).unwrap();
+            }
+        };
+        let saved = |app: &App| app.store.load_tunnels().unwrap();
+        app.key(key(KeyCode::Char('t'))).unwrap();
+        type_text(&mut app, "5173");
+        app.key(key(KeyCode::Enter)).unwrap();
+        // The suggestion goes as soon as a digit is typed.
+        type_text(&mut app, "6000");
+        assert_eq!(app.port_prompt.as_ref().unwrap().input, "6000");
+        app.key(key(KeyCode::Enter)).unwrap();
+        assert!(app.port_prompt.is_none());
+        assert_eq!(saved(&app)[0].first_local_port, Some(6000));
+        assert_eq!(app.tunnels[0].spec.forward, "127.0.0.1:6000:127.0.0.1:5173");
+
+        // Asking again suggests the chosen port; a wrong one is refused and
+        // Esc leaves everything as it was.
+        app.key(key(KeyCode::Char('t'))).unwrap();
+        type_text(&mut app, "5173");
+        app.key(key(KeyCode::Enter)).unwrap();
+        assert_eq!(app.port_prompt.as_ref().unwrap().input, "6000");
+        for _ in 0..4 {
+            app.key(key(KeyCode::Backspace)).unwrap();
+        }
+        assert_eq!(app.port_prompt.as_ref().unwrap().input, "");
+        app.key(key(KeyCode::Enter)).unwrap();
+        assert_eq!(
+            app.port_prompt.as_ref().unwrap().error,
+            app.text.ui.port_invalid
+        );
+        type_text(&mut app, "70000");
+        app.key(key(KeyCode::Enter)).unwrap();
+        assert!(!app.port_prompt.as_ref().unwrap().error.is_empty());
+        app.key(key(KeyCode::Esc)).unwrap();
+        assert_eq!(saved(&app)[0].first_local_port, Some(6000));
+
+        // A pasted port replaces the suggestion, and the same mirror takes
+        // the new port instead of being duplicated, paused or not.
+        app.tunnels[0].toggle();
+        app.key(key(KeyCode::Char('t'))).unwrap();
+        app.event(Event::Paste("5173".into())).unwrap();
+        app.key(key(KeyCode::Enter)).unwrap();
+        app.event(Event::Paste("7000".into())).unwrap();
+        assert_eq!(app.port_prompt.as_ref().unwrap().input, "7000");
+        app.key(key(KeyCode::Enter)).unwrap();
+        assert_eq!(app.tunnels.len(), 1);
+        assert!(app.tunnels[0].enabled);
+        let stored = &saved(&app)[0];
+        assert_eq!(
+            (stored.first_local_port, stored.enabled),
+            (Some(7000), true)
+        );
+        assert_eq!(app.tunnels[0].spec.forward, "127.0.0.1:7000:127.0.0.1:5173");
+
+        // Back to the server's port, which then is not stored at all.
+        app.key(key(KeyCode::Char('t'))).unwrap();
+        type_text(&mut app, "5173");
+        app.key(key(KeyCode::Enter)).unwrap();
+        type_text(&mut app, "5173");
+        app.key(key(KeyCode::Enter)).unwrap();
+        assert_eq!(saved(&app)[0].first_local_port, None);
+        assert_eq!(app.tunnels[0].spec.forward, "127.0.0.1:5173:127.0.0.1:5173");
     }
 
     #[test]
@@ -2993,7 +3135,7 @@ mod tests {
         app.prefix = false;
         app.port_prompt = None;
         for port in [5432, 5433, 5434] {
-            app.create_mirror("eveo".into(), port).unwrap();
+            app.create_mirror("eveo".into(), port, port).unwrap();
         }
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         app.selected_tunnel = 0;

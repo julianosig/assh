@@ -317,12 +317,7 @@ fn tunnels(app: &App, frame: &mut Frame, area: Rect) {
                 span(format!("  {}", fit(status, 22)), color),
             ])];
             let route = if let Some(m) = &tunnel.mirror {
-                format!(
-                    "127.0.0.1:{} → {}:{}",
-                    m.local_port.unwrap_or(m.remote_port),
-                    m.host,
-                    m.remote_port
-                )
+                format!("127.0.0.1:{} → {}:{}", m.local(), m.host, m.remote_port)
             } else {
                 format!("{} {}", tunnel.spec.kind.flag(), tunnel.spec.forward)
             };
@@ -464,7 +459,10 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
         (
             vec![vec![Row {
                 title: t.mirror_port_title,
-                hints: vec![("Enter", t.open_and_save), ("Esc", k.cancel)],
+                hints: vec![
+                    ("Enter", enter_label(app.port_prompt.as_ref(), app.text)),
+                    ("Esc", k.cancel),
+                ],
             }]],
             vec![GREEN],
         )
@@ -670,6 +668,15 @@ fn compact_workspace(app: &App, frame: &mut Frame, area: Rect) {
     footer(app, frame, rows[2], true);
 }
 
+/// What Enter does in the mirror question: go on to the local port, or
+/// create the mirror.
+fn enter_label(prompt: Option<&PortPrompt>, text: &Text) -> &'static str {
+    match prompt.and_then(|p| p.remote) {
+        Some(_) => text.ui.open_and_save,
+        None => text.ui.port_continue,
+    }
+}
+
 fn modal(prompt: &PortPrompt, text: &Text, frame: &mut Frame) {
     let (t, k) = (&text.ui, &text.keys);
     let screen = frame.area();
@@ -701,6 +708,28 @@ fn modal(prompt: &PortPrompt, text: &Text, frame: &mut Frame) {
     } else {
         &prompt.input
     };
+    // Both labels are as wide, so that the ports line up.
+    let label_width = t.port_on_server.width().max(t.port_local.width());
+    let label = |text: &str, color| {
+        let pad = label_width.saturating_sub(text.width());
+        span(format!("  {text}{} ", " ".repeat(pad)), color)
+    };
+    let editing = bold(format!(" {port} ▏ "), CYAN);
+    let (server, local, rule) = match prompt.remote {
+        None => (
+            Line::from(vec![label(t.port_on_server, TEXT), editing]),
+            Line::from(""),
+            t.port_rule,
+        ),
+        Some(remote) => (
+            Line::from(vec![
+                label(t.port_on_server, MUTED),
+                span(format!(" {remote}"), MUTED),
+            ]),
+            Line::from(vec![label(t.port_local, TEXT), editing]),
+            t.port_local_rule,
+        ),
+    };
     let lines = vec![
         Line::from(""),
         Line::from(vec![
@@ -711,12 +740,9 @@ fn modal(prompt: &PortPrompt, text: &Text, frame: &mut Frame) {
             ),
         ]),
         Line::from(""),
-        Line::from(vec![
-            span(format!("  {} ", t.port_on_server), TEXT),
-            bold(format!(" {port} ▏ "), CYAN),
-        ]),
-        Line::from(""),
-        Line::from(span(format!("  {}", t.port_rule), MUTED)),
+        server,
+        local,
+        Line::from(span(format!("  {rule}"), MUTED)),
         Line::from(span(format!("  {}", t.port_saved), MUTED)),
         Line::from(span(
             format!(
@@ -727,7 +753,7 @@ fn modal(prompt: &PortPrompt, text: &Text, frame: &mut Frame) {
         )),
         Line::from(
             [
-                hint("Enter", t.open_and_save, GREEN),
+                hint("Enter", enter_label(Some(prompt), text), GREEN),
                 hint("Esc", k.cancel, MUTED),
             ]
             .concat(),
@@ -767,6 +793,7 @@ mod tests {
                 host: "dev".into(),
                 remote_port: 5432,
                 local_port: Some(5432),
+                first_local_port: None,
                 enabled: true,
             })],
             sessions: vec![Session::new(SavedSession {
@@ -891,6 +918,8 @@ mod tests {
                 host: "dev".into(),
                 input: String::new(),
                 error: String::new(),
+                remote: None,
+                prefilled: false,
             }),
         };
         for lang in Lang::ALL {
@@ -917,6 +946,7 @@ mod tests {
             host: "dev".into(),
             remote_port: 5432,
             local_port: Some(5432),
+            first_local_port: None,
             enabled: true,
         });
         listening.state = TunnelState::Listening(5432);
@@ -988,6 +1018,7 @@ mod tests {
             host: "dev".into(),
             remote_port: 6379,
             local_port: Some(6379),
+            first_local_port: None,
             enabled: false,
         });
         paused.state = TunnelState::Paused;
@@ -995,6 +1026,7 @@ mod tests {
             host: "dev".into(),
             remote_port: 8080,
             local_port: Some(8080),
+            first_local_port: None,
             enabled: true,
         });
         failing.state = TunnelState::RetryIn(4);
@@ -1125,6 +1157,7 @@ mod tests {
                 host: "eveo".into(),
                 remote_port: port,
                 local_port: Some(port),
+                first_local_port: None,
                 enabled,
             });
             t.state = state;
@@ -1159,16 +1192,21 @@ mod tests {
                 ("prefix", 80, 24, false),
                 ("small", 60, 20, false),
                 ("tunnel", 100, 30, true),
+                ("tunnel-local", 100, 30, true),
                 ("tunnel-small", 60, 20, true),
+                ("tunnel-local-small", 60, 20, true),
                 ("wide", 180, 48, false),
                 ("tiny", 40, 14, false),
             ] {
                 app.selected_tunnel = if name == "selected" { 2 } else { 0 };
                 app.prefix = name == "prefix";
+                let local = name.starts_with("tunnel-local");
                 app.port_prompt = modal.then(|| PortPrompt {
                     host: "eveo".into(),
-                    input: "5432".into(),
+                    input: if local { "6000" } else { "5432" }.into(),
                     error: String::new(),
+                    remote: local.then_some(5432),
+                    prefilled: local,
                 });
                 let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
                 terminal.draw(|f| app.draw(f)).unwrap();
@@ -1196,6 +1234,14 @@ mod tests {
                         "{name}: missing keyboard help"
                     );
                     assert!(text.contains("eveo"), "{name}: missing selected host");
+                    if local {
+                        assert!(text.contains(t.port_local), "{name}: {text}");
+                        assert!(text.contains("6000"), "{name}: {text}");
+                        assert!(text.contains(t.open_and_save), "{name}: {text}");
+                    } else if modal {
+                        assert!(text.contains(t.port_continue), "{name}: {text}");
+                        assert!(!text.contains(t.open_and_save), "{name}: {text}");
+                    }
                     assert!(
                         text.contains(
                             if modal {

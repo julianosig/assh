@@ -317,6 +317,7 @@ mod tests {
                 host: "prod".into(),
                 remote_port: 5432,
                 local_port: Some(5432),
+                first_local_port: None,
                 enabled: true,
             }])
             .unwrap();
@@ -332,19 +333,20 @@ mod tests {
                 ),
                 entry(
                     "assh/tunnels.json",
-                    br#"[{"host":"prod","remote_port":5432,"local_port":5433,"enabled":false},{"host":"dev","remote_port":6379,"local_port":6379,"enabled":true}]"#,
+                    br#"[{"host":"prod","remote_port":5432,"local_port":5433,"enabled":false},{"host":"dev","remote_port":6379,"local_port":6379,"enabled":true},{"host":"dev","remote_port":8080,"local_port":6001,"enabled":true,"first_local_port":6000}]"#,
                 ),
             ],
         );
         let snapshot = contents.manifest.installations["aa"].snapshots[0].clone();
-        assert_eq!(merge_state(&store, &contents, &snapshot).unwrap(), (1, 1));
+        assert_eq!(merge_state(&store, &contents, &snapshot).unwrap(), (1, 2));
         let sessions = store.load().unwrap();
         assert_eq!(sessions.len(), 2);
         assert_eq!(sessions[0].display_title(), "My own title");
         assert_eq!(sessions[1].name, "assh-2");
         let tunnels = store.load_tunnels().unwrap();
-        assert_eq!(tunnels.len(), 2);
+        assert_eq!(tunnels.len(), 3);
         assert_eq!(tunnels[0].local_port, Some(5432));
+        assert_eq!(tunnels[2].first_local_port, Some(6000));
         assert!(tunnels[0].enabled);
         // Merging the same snapshot again adds nothing.
         assert_eq!(merge_state(&store, &contents, &snapshot).unwrap(), (0, 0));
@@ -359,7 +361,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         };
         store.unlock(&crate::state::test_vault().1).unwrap();
-        assert_eq!(store.load_tunnels().unwrap().len(), 2);
+        assert_eq!(store.load_tunnels().unwrap().len(), 3);
     }
 
     #[test]
@@ -370,6 +372,10 @@ mod tests {
             (
                 r#"[{"host":"ok","name":"fine"}]"#,
                 r#"[{"host":"prod","remote_port":0,"local_port":null,"enabled":true}]"#,
+            ),
+            (
+                r#"[{"host":"ok","name":"fine"}]"#,
+                r#"[{"host":"prod","remote_port":80,"local_port":80,"enabled":true,"first_local_port":6000}]"#,
             ),
             ("not json", "[]"),
         ] {

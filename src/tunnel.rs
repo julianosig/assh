@@ -135,12 +135,11 @@ impl ManagedTunnel {
         }
     }
     pub fn mirror(saved: SavedTunnel) -> Self {
-        let local = saved.local_port.unwrap_or(saved.remote_port);
         let mut tunnel = Self::new(Tunnel {
             name: format!("{}:{}", saved.host, saved.remote_port),
             host: saved.host.clone(),
             kind: crate::config::TunnelKind::Local,
-            forward: format!("127.0.0.1:{local}:127.0.0.1:{}", saved.remote_port),
+            forward: mirror_forward(&saved),
             enabled: saved.enabled,
         });
         tunnel.mirror = Some(saved);
@@ -163,20 +162,39 @@ impl ManagedTunnel {
         let Some(saved) = &mut self.mirror else {
             return Ok(());
         };
-        let (remote, previous) = (saved.remote_port, saved.local_port);
-        let port = match choose_port_with(remote, previous, &self.failed_ports, &mut probe) {
+        let (first, previous) = (saved.first_local(), saved.local_port);
+        let port = match choose_port_with(first, previous, &self.failed_ports, &mut probe) {
             Ok(port) => port,
             // Every candidate is taken or has failed in ssh: start over, since
             // a failure may have been transient.
             Err(_) if !self.failed_ports.is_empty() => {
                 self.failed_ports.clear();
-                choose_port_with(remote, previous, &[], &mut probe)?
+                choose_port_with(first, previous, &[], &mut probe)?
             }
             Err(error) => return Err(error),
         };
         saved.local_port = Some(port);
-        self.spec.forward = format!("127.0.0.1:{port}:127.0.0.1:{}", saved.remote_port);
+        self.spec.forward = mirror_forward(saved);
         Ok(())
+    }
+    /// Makes a mirror start from local port `first`, `None` being its remote
+    /// port. A change forgets the port in use and starts over on the next
+    /// tick, without waiting for a retry that was due later.
+    pub fn ask_local_port(&mut self, first: Option<u16>) {
+        let Some(saved) = &mut self.mirror else {
+            return;
+        };
+        if saved.first_local_port == first {
+            return;
+        }
+        saved.first_local_port = first;
+        saved.local_port = None;
+        self.spec.forward = mirror_forward(saved);
+        self.stop();
+        self.failed_ports.clear();
+        self.last_error = None;
+        self.backoff.reset();
+        self.retry_at = Instant::now();
     }
     pub fn toggle(&mut self) {
         self.enabled = !self.enabled;
@@ -362,11 +380,11 @@ fn probe_bind(port: u16) -> std::io::Result<socket2::Socket> {
     socket.listen(1)?;
     Ok(socket)
 }
-/// Prefer the previously selected port on restore, then the remote port and
+/// Prefer the previously selected port on restore, then the `first` port and
 /// the ones above it, within `mirror_ports`, leaving out `skip`. The error names the previous
 /// port's failure and the range scanned with its last failure.
 fn choose_port_with(
-    remote: u16,
+    first: u16,
     previous: Option<u16>,
     skip: &[u16],
     mut probe: impl FnMut(u16) -> std::io::Result<()>,
@@ -380,7 +398,7 @@ fn choose_port_with(
         }
     }
     let mut scanned: Option<(u16, u16, std::io::Error)> = None;
-    for port in mirror_ports(remote).filter(|&port| Some(port) != previous && !skip.contains(&port))
+    for port in mirror_ports(first).filter(|&port| Some(port) != previous && !skip.contains(&port))
     {
         match probe(port) {
             Ok(()) => return Ok(port),
@@ -396,6 +414,14 @@ fn choose_port_with(
         None => {}
     }
     Err(errors.join("; "))
+}
+/// The `ssh -L` forward of a mirror, from the local port it uses.
+fn mirror_forward(saved: &SavedTunnel) -> String {
+    format!(
+        "127.0.0.1:{}:127.0.0.1:{}",
+        saved.local(),
+        saved.remote_port
+    )
 }
 pub fn saved(tunnels: &[ManagedTunnel]) -> Vec<SavedTunnel> {
     tunnels.iter().filter_map(ManagedTunnel::saved).collect()
@@ -436,6 +462,7 @@ mod tests {
             host: "eveo".into(),
             remote_port,
             local_port: None,
+            first_local_port: None,
             enabled: true,
         })
     }
@@ -504,6 +531,7 @@ mod tests {
             host: "eveo".into(),
             remote_port: port,
             local_port: None,
+            first_local_port: None,
             enabled: true,
         });
         mirror.choose_local_port().unwrap();
@@ -517,6 +545,67 @@ mod tests {
         assert_eq!(choose_port(port, Some(port + 2), &[]).unwrap(), port + 2);
         let restored = ManagedTunnel::mirror(mirror.saved().unwrap());
         assert_eq!(restored.saved().unwrap().local_port, Some(port + 2));
+    }
+    #[test]
+    fn a_chosen_local_port_is_tried_first_then_the_free_ones_above_it() {
+        let mut mirror = mirror_of(5173);
+        mirror.ask_local_port(Some(6000));
+        assert_eq!(mirror.spec.forward, "127.0.0.1:6000:127.0.0.1:5173");
+        let free_from =
+            |first: u16| move |port: u16| if port >= first { Ok(()) } else { taken(port) };
+        mirror.choose_local_port_with(free_from(6002)).unwrap();
+        assert_eq!(mirror.spec.forward, "127.0.0.1:6002:127.0.0.1:5173");
+        let saved = mirror.saved().unwrap();
+        saved.validate().unwrap();
+        assert_eq!(
+            (saved.first_local_port, saved.local_port),
+            (Some(6000), Some(6002))
+        );
+        // Later starts keep the port in use while it is free, and look above
+        // the chosen one again when it is not.
+        let mut restored = ManagedTunnel::mirror(saved);
+        assert_eq!(restored.spec.forward, "127.0.0.1:6002:127.0.0.1:5173");
+        restored.choose_local_port_with(|_| Ok(())).unwrap();
+        assert_eq!(restored.saved().unwrap().local_port, Some(6002));
+        restored
+            .choose_local_port_with(|port| if port == 6002 { taken(port) } else { Ok(()) })
+            .unwrap();
+        assert_eq!(restored.saved().unwrap().local_port, Some(6000));
+        // Near the top the range ends at 65535.
+        restored.ask_local_port(Some(65534));
+        let error = restored.choose_local_port_with(taken).unwrap_err();
+        assert!(error.starts_with("65534-65535: "), "{error}");
+        restored
+            .choose_local_port_with(|port| if port == 65535 { Ok(()) } else { taken(port) })
+            .unwrap();
+        assert_eq!(restored.saved().unwrap().local_port, Some(65535));
+    }
+    #[tokio::test]
+    async fn asking_for_another_local_port_starts_over_at_once() {
+        let mut mirror = mirror_of(5173);
+        mirror.choose_local_port_with(|_| Ok(())).unwrap();
+        mirror.launch(Command::new("sleep").arg("30")).unwrap();
+        mirror.failed_ports = vec![5174];
+        mirror.last_error = Some(TunnelError::Raw("old".into()));
+        mirror.retry_at = Instant::now() + Duration::from_secs(60);
+        // The same choice changes nothing.
+        mirror.ask_local_port(None);
+        assert!(mirror.child.is_some());
+        mirror.ask_local_port(Some(7000));
+        assert!(mirror.child.is_none());
+        assert!(mirror.failed_ports.is_empty());
+        assert_eq!(mirror.last_error, None);
+        assert!(mirror.retry_at <= Instant::now());
+        let saved = mirror.saved().unwrap();
+        assert_eq!(
+            (saved.first_local_port, saved.local_port),
+            (Some(7000), None)
+        );
+        assert_eq!(mirror.spec.forward, "127.0.0.1:7000:127.0.0.1:5173");
+        // Back to the remote port, which is then left out of the file.
+        mirror.ask_local_port(None);
+        assert_eq!(mirror.saved().unwrap().first_local_port, None);
+        assert_eq!(mirror.spec.forward, "127.0.0.1:5173:127.0.0.1:5173");
     }
     #[test]
     fn exhausted_ports_are_summarised_as_a_range() {

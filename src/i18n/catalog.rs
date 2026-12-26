@@ -99,6 +99,9 @@ pub struct Ui {
     pub port_on_server: &'static str,
     pub port_rule: &'static str,
     pub port_saved: &'static str,
+    pub port_local: &'static str,
+    pub port_local_rule: &'static str,
+    pub port_continue: &'static str,
     pub open_and_save: &'static str,
     // Notices shown on the last row.
     pub welcome: &'static str,

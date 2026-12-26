@@ -54,6 +54,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Mirroring a port with `t` asks, after the port on the server, for the
+  port on this computer, suggesting the same one. If it is taken, the next
+  free one above it is used. A mirror on another local port is saved in a
+  form that earlier versions refuse to open or restore.
 - `Ctrl+B`, `g` saves into the folder assh was started from instead of
   `~/Downloads/assh`, and says where; `assh download` still uses
   `~/Downloads/assh`.
