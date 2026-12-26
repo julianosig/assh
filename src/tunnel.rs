@@ -185,11 +185,12 @@ impl ManagedTunnel {
     /// port. Unless it already uses that port, it starts over on the next
     /// tick, without waiting for a retry that was due later.
     pub fn ask_local_port(&mut self, first: Option<u16>) {
+        let alive = (self.child.as_mut()).is_some_and(|child| matches!(child.try_wait(), Ok(None)));
         let Some(saved) = &mut self.mirror else {
             return;
         };
         // A port in use only counts while its forward runs.
-        let running = self.child.is_some()
+        let running = alive
             && saved
                 .local_port
                 .is_some_and(|port| !self.failed_ports.contains(&port));
@@ -202,6 +203,9 @@ impl ManagedTunnel {
             self.stopping = Some(child);
         }
         self.stop();
+        if self.enabled {
+            self.state = TunnelState::Waiting;
+        }
         self.failed_ports.clear();
         self.last_error = None;
         self.backoff.reset();
@@ -669,6 +673,19 @@ mod tests {
         );
         saved.validate().unwrap();
         assert_eq!(mirror.spec.forward, "127.0.0.1:5174:127.0.0.1:5173");
+        // Nor once its ssh has exited, though it is still being read.
+        let mut exited = mirror_of(5173);
+        exited.choose_local_port_with(|_| Ok(())).unwrap();
+        exited.launch(&mut Command::new("true")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !matches!(exited.child.as_mut().unwrap().try_wait(), Ok(Some(_))) {
+            assert!(Instant::now() < deadline, "true never exited");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        exited.state = TunnelState::Listening(5173);
+        exited.ask_local_port(None);
+        assert!(exited.child.is_none());
+        assert_eq!(exited.state, TunnelState::Waiting);
         // Once ssh could not bind it, asking for it again tries it again now.
         mirror.failed_ports = vec![5174];
         mirror.retry_at = Instant::now() + Duration::from_secs(60);
