@@ -41,6 +41,17 @@ impl SavedTunnel {
     pub fn local(&self) -> u16 {
         self.local_port.unwrap_or_else(|| self.first_local())
     }
+    /// Makes the mirror start from local port `first`, `None` being its
+    /// remote port. Unless that port is already the one in use, the port in
+    /// use is forgotten and `true` says the mirror must start over.
+    pub fn ask_local_port(&mut self, first: Option<u16>) -> bool {
+        self.first_local_port = first;
+        if self.local_port == Some(self.first_local()) {
+            return false;
+        }
+        self.local_port = None;
+        true
+    }
     pub fn validate(&self) -> Result<()> {
         if !valid_host(&self.host)
             || self.remote_port == 0

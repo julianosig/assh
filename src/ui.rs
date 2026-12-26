@@ -268,10 +268,7 @@ impl App {
             Some(saved) => {
                 if let Some(entry) = pending.iter_mut().find(|m| **m == saved) {
                     entry.enabled = true;
-                    if entry.first_local_port != first {
-                        entry.first_local_port = first;
-                        entry.local_port = None;
-                    }
+                    entry.ask_local_port(first);
                 }
             }
             None => pending.push(intent.clone()),

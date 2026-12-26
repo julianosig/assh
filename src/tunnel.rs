@@ -178,17 +178,15 @@ impl ManagedTunnel {
         Ok(())
     }
     /// Makes a mirror start from local port `first`, `None` being its remote
-    /// port. A change forgets the port in use and starts over on the next
+    /// port. Unless it already uses that port, it starts over on the next
     /// tick, without waiting for a retry that was due later.
     pub fn ask_local_port(&mut self, first: Option<u16>) {
         let Some(saved) = &mut self.mirror else {
             return;
         };
-        if saved.first_local_port == first {
+        if !saved.ask_local_port(first) {
             return;
         }
-        saved.first_local_port = first;
-        saved.local_port = None;
         self.spec.forward = mirror_forward(saved);
         self.stop();
         self.failed_ports.clear();
@@ -588,7 +586,7 @@ mod tests {
         mirror.failed_ports = vec![5174];
         mirror.last_error = Some(TunnelError::Raw("old".into()));
         mirror.retry_at = Instant::now() + Duration::from_secs(60);
-        // The same choice changes nothing.
+        // The port in use, asked for again, changes nothing.
         mirror.ask_local_port(None);
         assert!(mirror.child.is_some());
         mirror.ask_local_port(Some(7000));
@@ -606,6 +604,36 @@ mod tests {
         mirror.ask_local_port(None);
         assert_eq!(mirror.saved().unwrap().first_local_port, None);
         assert_eq!(mirror.spec.forward, "127.0.0.1:5173:127.0.0.1:5173");
+    }
+    #[tokio::test]
+    async fn asking_again_for_a_port_that_was_taken_tries_it_again() {
+        // The mirror wanted 5173 and runs on 5174, where it stays on its own.
+        let mut mirror = mirror_of(5173);
+        mirror
+            .choose_local_port_with(|port| if port == 5173 { taken(port) } else { Ok(()) })
+            .unwrap();
+        mirror.choose_local_port_with(|_| Ok(())).unwrap();
+        assert_eq!(mirror.saved().unwrap().local_port, Some(5174));
+        mirror.launch(Command::new("sleep").arg("30")).unwrap();
+        // Asked for 5173 again, it gives 5174 up to try it.
+        mirror.ask_local_port(None);
+        assert!(mirror.child.is_none());
+        assert_eq!(mirror.saved().unwrap().local_port, None);
+        assert_eq!(mirror.spec.forward, "127.0.0.1:5173:127.0.0.1:5173");
+        // Asked for the port it runs on, it keeps running there.
+        mirror
+            .choose_local_port_with(|port| if port == 5173 { taken(port) } else { Ok(()) })
+            .unwrap();
+        mirror.launch(Command::new("sleep").arg("30")).unwrap();
+        mirror.ask_local_port(Some(5174));
+        assert!(mirror.child.is_some());
+        let saved = mirror.saved().unwrap();
+        assert_eq!(
+            (saved.first_local_port, saved.local_port),
+            (Some(5174), Some(5174))
+        );
+        saved.validate().unwrap();
+        assert_eq!(mirror.spec.forward, "127.0.0.1:5174:127.0.0.1:5173");
     }
     #[test]
     fn exhausted_ports_are_summarised_as_a_range() {
