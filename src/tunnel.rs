@@ -76,6 +76,9 @@ pub struct ManagedTunnel {
     pub last_error: Option<TunnelError>,
     pub restarts: u64,
     child: Option<Child>,
+    /// A child killed to start over on another port, until it has exited:
+    /// while it lives it may still hold its port, which would look taken.
+    stopping: Option<Child>,
     logs: Option<Receiver<String>>,
     reader: Option<Task<()>>,
     retry_at: Instant,
@@ -124,6 +127,7 @@ impl ManagedTunnel {
             last_error: None,
             restarts: 0,
             child: None,
+            stopping: None,
             logs: None,
             reader: None,
             retry_at: Instant::now(),
@@ -184,10 +188,19 @@ impl ManagedTunnel {
         let Some(saved) = &mut self.mirror else {
             return;
         };
-        if !saved.ask_local_port(first) {
+        // A port in use only counts while its forward runs.
+        let running = self.child.is_some()
+            && saved
+                .local_port
+                .is_some_and(|port| !self.failed_ports.contains(&port));
+        if !saved.ask_local_port(first) && running {
             return;
         }
         self.spec.forward = mirror_forward(saved);
+        if let Some(mut child) = self.child.take() {
+            let _ = child.start_kill();
+            self.stopping = Some(child);
+        }
         self.stop();
         self.failed_ports.clear();
         self.last_error = None;
@@ -259,6 +272,9 @@ impl ManagedTunnel {
             self.state = TunnelState::Paused;
             return;
         }
+        if !self.previous_exited() {
+            return;
+        }
         self.read_logs(64);
         if let Some(child) = &mut self.child {
             match child.try_wait() {
@@ -317,6 +333,17 @@ impl ManagedTunnel {
             self.retry(config);
             self.state = TunnelState::SpawnFailed;
         }
+    }
+    /// Whether the child killed to start over is gone, so that its port is
+    /// free for the next one.
+    fn previous_exited(&mut self) -> bool {
+        if let Some(child) = &mut self.stopping
+            && matches!(child.try_wait(), Ok(None))
+        {
+            return false;
+        }
+        self.stopping = None;
+        true
     }
     /// Starts `command` as this tunnel's child and follows its stderr.
     fn launch(&mut self, command: &mut Command) -> std::io::Result<()> {
@@ -618,8 +645,16 @@ mod tests {
         // Asked for 5173 again, it gives 5174 up to try it.
         mirror.ask_local_port(None);
         assert!(mirror.child.is_none());
+        assert!(mirror.stopping.is_some());
         assert_eq!(mirror.saved().unwrap().local_port, None);
         assert_eq!(mirror.spec.forward, "127.0.0.1:5173:127.0.0.1:5173");
+        // Nothing starts until the old ssh has gone and let go of 5174.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !mirror.previous_exited() {
+            assert!(Instant::now() < deadline, "the old child never exited");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(mirror.stopping.is_none());
         // Asked for the port it runs on, it keeps running there.
         mirror
             .choose_local_port_with(|port| if port == 5173 { taken(port) } else { Ok(()) })
@@ -634,6 +669,33 @@ mod tests {
         );
         saved.validate().unwrap();
         assert_eq!(mirror.spec.forward, "127.0.0.1:5174:127.0.0.1:5173");
+        // Once ssh could not bind it, asking for it again tries it again now.
+        mirror.failed_ports = vec![5174];
+        mirror.retry_at = Instant::now() + Duration::from_secs(60);
+        mirror.ask_local_port(Some(5174));
+        assert!(mirror.child.is_none());
+        assert!(mirror.failed_ports.is_empty());
+        assert!(mirror.retry_at <= Instant::now());
+        assert_eq!(mirror.saved().unwrap().local_port, Some(5174));
+    }
+    #[tokio::test]
+    async fn nothing_starts_while_the_killed_child_still_runs() {
+        let config = Config::default();
+        let mut mirror = mirror_of(5173);
+        // Not killed, so that it is sure to be still running.
+        mirror.stopping = Some(
+            Command::new("sleep")
+                .arg("30")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap(),
+        );
+        mirror.tick(&config);
+        assert!(mirror.child.is_none());
+        assert!(mirror.stopping.is_some());
+        assert_eq!(mirror.saved().unwrap().local_port, None);
     }
     #[test]
     fn exhausted_ports_are_summarised_as_a_range() {
