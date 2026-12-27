@@ -118,9 +118,9 @@ enum AgentAction {
 #[derive(Subcommand)]
 enum FileAction {
     Put {
-        /// The size the client sends: progress is reported on stderr, and
-        /// any other length is refused.
-        #[arg(long)]
+        // The size the client sends: progress is reported on stderr, and
+        // any other length is refused. Between client and agent only.
+        #[arg(long, hide = true)]
         size: Option<u64>,
         name: String,
     },
