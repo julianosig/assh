@@ -106,7 +106,7 @@ export const sections: FeatureSection[] = [
 			{
 				motif: 'cycle',
 				title: 'Undo a removal',
-				text: 'A removal keeps the state before it. assh recover lists the last 20 and brings one back.'
+				text: 'A removal keeps the state before it. assh recover NUMBER adds back the tabs and mirrors now missing.'
 			},
 			{
 				motif: 'socket',

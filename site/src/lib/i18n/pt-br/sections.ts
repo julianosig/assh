@@ -106,7 +106,7 @@ export const sections: FeatureSection[] = [
 			{
 				motif: 'cycle',
 				title: 'Desfaça uma remoção',
-				text: 'Cada remoção guarda o estado anterior. assh recover lista os últimos 20 e traz um de volta.'
+				text: 'Cada remoção guarda o estado anterior. assh recover NÚMERO devolve as abas e espelhos que faltam.'
 			},
 			{
 				motif: 'socket',
