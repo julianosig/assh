@@ -279,13 +279,8 @@ fn create_numbered(dir: &Path, name: &str) -> Result<(PathBuf, fs::File)> {
     bail!(i18n::t().msg.name_invalid)
 }
 
-#[cfg(target_os = "macos")]
-enum ClipboardContent {
-    Files(Vec<String>),
-    /// The image as PNG bytes.
-    Image(Vec<u8>),
-    Text(String),
-}
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use crate::platform::ClipboardContent;
 #[cfg(target_os = "macos")]
 fn clipboard_content(
     clipboard: &crate::platform::clipboard::Clipboard,
@@ -293,19 +288,27 @@ fn clipboard_content(
     if let Ok(files) = clipboard.files()
         && !files.is_empty()
     {
-        return Ok(ClipboardContent::Files(files));
+        return Ok(ClipboardContent::Files(
+            files.into_iter().map(PathBuf::from).collect(),
+        ));
     }
     if let Ok(png) = clipboard.png() {
         return Ok(ClipboardContent::Image(png));
     }
     Ok(ClipboardContent::Text(clipboard.text()?))
 }
+/// What is on the clipboard now. Blocking: call it off the runtime.
 #[cfg(target_os = "macos")]
+fn read_clipboard() -> Result<ClipboardContent> {
+    clipboard_content(&crate::platform::clipboard::Clipboard::general())
+}
+#[cfg(target_os = "linux")]
+fn read_clipboard() -> Result<ClipboardContent> {
+    crate::platform::x11_clipboard::read()
+}
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub async fn clipboard_paste(config: &Config, host: &str) -> Result<String> {
-    let content = tokio::task::spawn_blocking(|| {
-        clipboard_content(&crate::platform::clipboard::Clipboard::general())
-    })
-    .await??;
+    let content = tokio::task::spawn_blocking(read_clipboard).await??;
     paste_content(config, host, content).await
 }
 #[cfg(all(target_os = "macos", test))]
@@ -316,15 +319,13 @@ async fn clipboard_paste_from(
 ) -> Result<String> {
     paste_content(config, host, clipboard_content(clipboard)?).await
 }
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn paste_content(config: &Config, host: &str, content: ClipboardContent) -> Result<String> {
     match content {
         ClipboardContent::Files(files) => {
             let mut paths = Vec::new();
             for file in files {
-                paths.push(
-                    shell_words::quote(&upload(config, host, Path::new(&file)).await?).into_owned(),
-                );
+                paths.push(shell_words::quote(&upload(config, host, &file).await?).into_owned());
             }
             Ok(paths.join(" "))
         }
@@ -342,12 +343,12 @@ async fn paste_content(config: &Config, host: &str, content: ClipboardContent) -
 }
 /// A pasted image waiting for its upload, in a private directory of its
 /// own that goes away with it.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 struct TempImage {
     dir: PathBuf,
     file: PathBuf,
 }
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 impl TempImage {
     /// Writes `png` to a new private file. Blocking: call it off the
     /// runtime.
@@ -373,7 +374,7 @@ impl TempImage {
         Ok(image)
     }
 }
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 impl Drop for TempImage {
     fn drop(&mut self) {
         // Removed before this returns, so that nothing is left even when
@@ -392,9 +393,9 @@ impl Drop for TempImage {
         }
     }
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub async fn clipboard_paste(_config: &Config, _host: &str) -> Result<String> {
-    bail!(i18n::t().os.clipboard_macos_only)
+    bail!(i18n::t().os.clipboard_unsupported)
 }
 
 /// Puts a downloaded file on the clipboard; says whether there is one to
@@ -506,7 +507,7 @@ mod download_tests {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests {
     use super::*;
     #[test]
@@ -544,6 +545,7 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     }
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     #[ignore = "Opt-in: ASSH_LIVE_CONFIG/ASSH_LIVE_HOST select a real SSH test destination"]
     async fn live_private_clipboard() -> Result<()> {

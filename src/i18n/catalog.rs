@@ -361,8 +361,8 @@ pub struct Access {
     pub changed: &'static str,
 }
 
-/// Messages of code that only some targets compile: the macOS clipboard and
-/// the Linux upload sharing.
+/// Messages of code that only some targets compile: the macOS and Linux
+/// clipboards and the Linux upload sharing.
 #[allow(
     dead_code,
     reason = "every target reads a different subset of these messages"
@@ -381,7 +381,11 @@ pub struct OsMessages {
     pub upload_acl: &'static str,
     pub share_linux_only: &'static str,
     pub path_invalid: &'static str,
-    pub clipboard_macos_only: &'static str,
+    pub clipboard_unsupported: &'static str,
+    pub clipboard_empty: &'static str,
+    pub clipboard_no_display: &'static str,
+    pub clipboard_timeout: &'static str,
+    pub clipboard_too_large: &'static str,
     pub not_ssh_owner: fn(&str) -> String,
     pub image_error: fn(&str) -> String,
 }

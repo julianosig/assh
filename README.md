@@ -33,7 +33,7 @@ install -m 755 assh-linux-x86_64 ~/.local/bin/assh
 assh
 ```
 
-It sends its own executable to Linux x86_64 servers, so a server of another system or architecture gets the message about a missing agent. Everything works as on macOS except the clipboard: `Ctrl+B`, `p` says it is only available on macOS, and a file downloaded with `Ctrl+B`, `g` is saved without being copied to a clipboard.
+It sends its own executable to Linux x86_64 servers, so a server of another system or architecture gets the message about a missing agent. `Ctrl+B`, `p` reads the desktop's clipboard through X11, which Wayland desktops such as GNOME and KDE share through XWayland: files copied in the file manager are uploaded, an image copied as PNG too, and otherwise the text is pasted. Without a graphical session (no `DISPLAY`, as over SSH or on a Wayland desktop without XWayland) it says so. A file downloaded with `Ctrl+B`, `g` is saved without being copied to the clipboard: putting something there on Linux needs a program that stays running to hand it out.
 
 The macOS binary does not run on Linux. To build the static server binary from macOS:
 
@@ -132,7 +132,7 @@ In the direct terminal, press **`Ctrl+B`**, release, and press one of the keys b
 | `h` | Hide or show the tab frame at the top; the choice is kept for the next start |
 | `f` | Hide or show the footer (status, keys and gauges); the choice is kept for the next start. With it hidden, prompts such as renaming use the shell's last line for a moment |
 | `m` | Toggle local selection to copy text; `Esc` returns to live output |
-| `p` | Paste the native Mac clipboard: files, image or text. A PNG, such as a screenshot, is sent as the app copied it, metadata included; another image is converted to PNG by macOS, keeping its bit depth. The temporary copy is private and removed after the upload, also when the paste is cancelled |
+| `p` | Paste the clipboard: files, image or text. A PNG, such as a screenshot, is sent as the app copied it, metadata included; on the Mac another image is converted to PNG by macOS, keeping its bit depth, and on Linux only a PNG counts as an image. The temporary copy is private and removed after the upload, also when the paste is cancelled. Pasted text cannot end the shell's bracketed paste early: escape characters in it are dropped |
 | `g` | Browse the server's files and download one into the folder assh was started from, also copying it to the Mac clipboard. It opens in the folder you are working in, also inside a shell started with `su` (on Linux servers; elsewhere the home folder). When that shell is another user's and the SSH login is not root, the server does not reveal its folder, and the browser opens in the login shell's. Arrows move, Enter opens a folder or downloads a file, `←` or Backspace goes up, typing filters the list, and a typed or pasted path (`/…`, `~/…` or containing `/`) is opened or downloaded with Enter. Esc closes |
 | `r` | Reconnect the current session |
 | `q` | Quit the client, keeping the remote process |
@@ -300,10 +300,10 @@ Those scenarios last passed on 2026-11-02 against a Linux x86_64 host (UID 1000)
 | `src/hints.rs` | Layout of the key hints shared by both footers |
 | `src/terminal/` | `direct` (transparent terminal, shortcuts, pastes), `session` (SSH/PTY client and background preview), `status` (session state as data), `footer` (persistent help and reserved rows), `scroll` (local history and mouse), `idle` (the lock deadline and what counts as input), `parser`, `async_io` (readiness-driven descriptors) |
 | `src/remote/` | `ssh` (OpenSSH arguments, quoting, backoff), `bootstrap` (platform detection and rootless installation), `transfer` (deploy, binary transfer, clipboard paste) |
-| `src/platform/` | `clipboard` (native macOS pasteboard), `share` (delivering uploads to the session user on Linux) |
+| `src/platform/` | `clipboard` (native macOS pasteboard), `x11_clipboard` (reading the clipboard on Linux), `share` (delivering uploads to the session user on Linux) |
 | `tests/it/` | Integration tests that drive the real binary |
 
-Next steps: split the local supervisor from the TUI with IPC; split local panes; graphical replay beyond the history limit; remote file selection from the interface; native clipboard on other systems and configurable health probes.
+Next steps: split the local supervisor from the TUI with IPC; split local panes; graphical replay beyond the history limit; remote file selection from the interface; writing to the clipboard on Linux and configurable health probes.
 
 ## Contributing
 

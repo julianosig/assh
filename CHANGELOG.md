@@ -8,6 +8,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `Ctrl+B`, `p` works in the Linux client: it reads the X11 clipboard,
+  shared with Wayland desktops through XWayland, and uploads copied files
+  and PNG images or pastes text.
 - An access password: the dashboard, `connect` and `supervise` ask for it
   before anything is read or started, and `assh password` changes it.
 - Automatic lock after `auto_lock_seconds` (300) without input, in the
@@ -95,6 +98,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Text pasted with `Ctrl+B`, `p` can no longer end the shell's bracketed
+  paste early and have the rest run as typed.
 - `←` on the first tunnel selects the last one, as `→` on the last one
   already went back to the first.
 - A download given up halfway, by a tab switch or the lock, no longer

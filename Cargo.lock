@@ -192,6 +192,7 @@ dependencies = [
  "ureq",
  "url",
  "vt100",
+ "x11rb",
  "zeroize",
  "zstd",
 ]

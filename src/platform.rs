@@ -2,6 +2,18 @@
 #[cfg(target_os = "macos")]
 pub mod clipboard;
 pub mod share;
+#[cfg(target_os = "linux")]
+pub mod x11_clipboard;
+
+/// What `Ctrl+B`, `p` takes from the clipboard, in the order it looks.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[derive(Debug, PartialEq)]
+pub enum ClipboardContent {
+    Files(Vec<std::path::PathBuf>),
+    /// The image as PNG bytes.
+    Image(Vec<u8>),
+    Text(String),
+}
 
 /// Space on the filesystem that holds `path`, as `df` counts it: bytes in
 /// use, and bytes in use plus those an unprivileged user may still take.
