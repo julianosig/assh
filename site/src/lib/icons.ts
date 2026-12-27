@@ -1,4 +1,5 @@
 import AppWindow from '@lucide/svelte/icons/app-window';
+import Atom from '@lucide/svelte/icons/atom';
 import BookOpen from '@lucide/svelte/icons/book-open';
 import ClipboardPaste from '@lucide/svelte/icons/clipboard-paste';
 import CloudUpload from '@lucide/svelte/icons/cloud-upload';
@@ -17,6 +18,7 @@ import UserX from '@lucide/svelte/icons/user-x';
 /** Every icon the page draws, by the name the dictionaries use. */
 export const icons = {
 	window: AppWindow,
+	quantum: Atom,
 	book: BookOpen,
 	paste: ClipboardPaste,
 	backup: CloudUpload,

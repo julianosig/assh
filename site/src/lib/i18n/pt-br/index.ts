@@ -5,7 +5,7 @@ export const ptBr = {
 	ogLocale: 'pt_BR',
 	languageName: 'Português',
 	meta: {
-		title: 'ASSH: o workspace que faltava no SSH',
+		title: 'ASSH: o workspace SSH que faltava',
 		description:
 			'Feito sobre o seu SSH, não no lugar dele: sessões que sobrevivem a quedas de conexão, arquivos colados direto no servidor e portas com uma tecla. As mesmas chaves, o mesmo ~/.ssh/config. Sem root nos servidores.'
 	},
@@ -20,8 +20,9 @@ export const ptBr = {
 	},
 	hero: {
 		before: 'O',
-		accent: 'workspace',
-		after: 'que faltava no SSH.',
+		accent: 'workspace SSH',
+		lead: 'que faltava:',
+		words: ['seguro.', 'persistente.', 'pós-quântico.', 'open source.', 'gratuito.'],
 		summary:
 			'Feito sobre o seu SSH, não no lugar dele. As mesmas chaves, o mesmo ~/.ssh/config. E mais: sessões que sobrevivem, arquivos colados e portas com uma tecla.',
 		badges: [
@@ -87,6 +88,11 @@ export const ptBr = {
 		title: 'Seus segredos ficam selados',
 		items: [
 			{ icon: 'vault', title: 'Cofre cifrado', text: 'XChaCha20-Poly1305 com chave Argon2id.' },
+			{
+				icon: 'quantum',
+				title: 'Pós-quântico',
+				text: 'Com OpenSSH 9+ nas duas pontas, a troca de chaves é pós-quântica; o cofre usa só chaves simétricas de 256 bits.'
+			},
 			{
 				icon: 'timer',
 				title: 'Bloqueia sozinho',

@@ -7,7 +7,7 @@
 </script>
 
 <Section id="security" eyebrow={t.security.eyebrow} title={t.security.title}>
-	<ul class="grid gap-4 sm:grid-cols-3">
+	<ul class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
 		{#each t.security.items as item (item.title)}
 			<li class="flex gap-3 rounded-2xl border border-line bg-surface p-5">
 				<Icon name={item.icon} class="mt-0.5 size-5 shrink-0 text-session" />

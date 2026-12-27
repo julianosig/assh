@@ -5,7 +5,7 @@ export const en: Dictionary = {
 	ogLocale: 'en_US',
 	languageName: 'English',
 	meta: {
-		title: 'ASSH: the missing workspace for SSH',
+		title: 'ASSH: the missing SSH workspace',
 		description:
 			'Built on your SSH, not instead of it: sessions that survive dropped connections, files pasted straight to the server and ports with one key. Same keys, same ~/.ssh/config. No root on servers.'
 	},
@@ -20,8 +20,9 @@ export const en: Dictionary = {
 	},
 	hero: {
 		before: 'The missing',
-		accent: 'workspace',
-		after: 'for SSH.',
+		accent: 'SSH workspace',
+		lead: "that's",
+		words: ['secure.', 'persistent.', 'post-quantum.', 'open source.', 'free.'],
 		summary:
 			'Built on your SSH, not instead of it. Same keys, same ~/.ssh/config. Plus sessions that survive, files you paste and ports with one key.',
 		badges: [
@@ -87,6 +88,11 @@ export const en: Dictionary = {
 		title: 'Your secrets stay sealed',
 		items: [
 			{ icon: 'vault', title: 'Encrypted vault', text: 'XChaCha20-Poly1305 with an Argon2id key.' },
+			{
+				icon: 'quantum',
+				title: 'Post-quantum',
+				text: 'With OpenSSH 9+ on both ends, key exchange is post-quantum; the vault uses only 256-bit symmetric keys.'
+			},
 			{
 				icon: 'timer',
 				title: 'Locks itself',

@@ -38,7 +38,15 @@ export interface Dictionary {
 		docs: string;
 		language: string;
 	};
-	hero: { before: string; accent: string; after: string; summary: string; badges: Badge[] };
+	hero: {
+		before: string;
+		accent: string;
+		/** The start of the second line, before the word that changes. */
+		lead: string;
+		words: string[];
+		summary: string;
+		badges: Badge[];
+	};
 	install: {
 		heading: string;
 		caption: string;

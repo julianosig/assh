@@ -1,7 +1,7 @@
 {
 	"name": "assh",
 	"short_name": "assh",
-	"description": "The missing workspace for SSH",
+	"description": "The missing SSH workspace",
 	"start_url": "/",
 	"display": "browser",
 	"background_color": "#000000",
