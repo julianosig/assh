@@ -117,8 +117,16 @@ enum AgentAction {
 
 #[derive(Subcommand)]
 enum FileAction {
-    Put { name: String },
-    Get { path: PathBuf },
+    Put {
+        /// The size the client sends: progress is reported on stderr, and
+        /// any other length is refused.
+        #[arg(long)]
+        size: Option<u64>,
+        name: String,
+    },
+    Get {
+        path: PathBuf,
+    },
 }
 
 fn parse_lang(value: &str) -> Result<Lang, String> {
@@ -436,8 +444,13 @@ pub async fn run() -> Result<()> {
         Some(Action::Agent { runtime, action }) => return run_agent(runtime, action),
         Some(Action::File { action }) => {
             return match action {
-                FileAction::Put { name } => transfer::receive(&name),
-                FileAction::Get { path } => transfer::send(&path),
+                // Blocking copies of stdin and stdout, off the runtime.
+                FileAction::Put { size, name } => {
+                    tokio::task::spawn_blocking(move || transfer::receive(&name, size)).await?
+                }
+                FileAction::Get { path } => {
+                    tokio::task::spawn_blocking(move || transfer::send(&path)).await?
+                }
             };
         }
         command => command,
@@ -909,6 +922,7 @@ mod tests {
             &["assh", "agent", "list"][..],
             &["assh", "agent", "--runtime", "/tmp/r", "serve"],
             &["assh", "file", "put", "name"],
+            &["assh", "file", "put", "--size", "3", "--", "-name"],
             &["assh", "--config", "x", "file", "get", "path"],
             &["assh", "--version"],
             &["assh", "-V"],

@@ -229,6 +229,7 @@ pub struct Messages {
     pub file_name_invalid: &'static str,
     pub regular_files_only: &'static str,
     pub upload_response_invalid: &'static str,
+    pub upload_incomplete: &'static str,
     pub browse_request_invalid: &'static str,
     pub browse_reply_invalid: &'static str,
     pub download_failed: &'static str,

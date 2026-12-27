@@ -32,7 +32,53 @@ fn uploads() -> Result<PathBuf> {
     fs::create_dir_all(&dir)?;
     Ok(dir)
 }
-pub fn receive(name: &str) -> Result<()> {
+/// What `file put --size` writes on stderr before each count of bytes
+/// received. Protocol: the client reads it.
+pub const PROGRESS: &str = "assh-progress";
+/// How often a count is reported while bytes keep arriving.
+const REPORT_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Copies `input` to `output`, refusing anything but exactly `size` bytes,
+/// and reports the count received on `report`: once at the start, at most
+/// every [`REPORT_EVERY`] meanwhile, and once at the end.
+fn copy_reporting(
+    mut input: impl std::io::Read,
+    mut output: impl std::io::Write,
+    size: u64,
+    mut report: impl std::io::Write,
+) -> Result<()> {
+    let mut count = |done: u64| -> Result<()> {
+        writeln!(report, "{PROGRESS} {done}")?;
+        report.flush()?;
+        Ok(())
+    };
+    count(0)?;
+    let mut buffer = vec![0; 64 * 1024];
+    let mut done = 0u64;
+    let mut reported = std::time::Instant::now();
+    loop {
+        let read = match input.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        };
+        done = done.saturating_add(read as u64);
+        if done > size {
+            bail!(i18n::t().msg.upload_incomplete);
+        }
+        output.write_all(&buffer[..read])?;
+        if reported.elapsed() >= REPORT_EVERY {
+            count(done)?;
+            reported = std::time::Instant::now();
+        }
+    }
+    if done != size {
+        bail!(i18n::t().msg.upload_incomplete);
+    }
+    count(done)
+}
+pub fn receive(name: &str, size: Option<u64>) -> Result<()> {
     let filename = Path::new(name)
         .file_name()
         .context(i18n::t().msg.file_name_invalid)?
@@ -76,7 +122,17 @@ pub fn receive(name: &str) -> Result<()> {
         if let Some(recipient) = recipient {
             crate::platform::share::grant(&output, recipient, false)?;
         }
-        std::io::copy(&mut std::io::stdin().lock(), &mut output)?;
+        match size {
+            Some(size) => copy_reporting(
+                std::io::stdin().lock(),
+                &mut output,
+                size,
+                std::io::stderr().lock(),
+            )?,
+            None => {
+                std::io::copy(&mut std::io::stdin().lock(), &mut output)?;
+            }
+        }
         output.sync_all()?;
         println!("{}", path.display());
         Ok(())
@@ -423,6 +479,36 @@ mod download_tests {
             let error = upload(&config, "dev", &path).await.unwrap_err();
             let expected = (i18n::t().msg.select_regular_file)(&path.display().to_string());
             assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn a_sized_upload_reports_its_progress_and_refuses_another_length() {
+        let progress = |report: &[u8]| -> Vec<u64> {
+            String::from_utf8(report.to_vec())
+                .unwrap()
+                .lines()
+                .map(|line| {
+                    line.strip_prefix("assh-progress ")
+                        .unwrap()
+                        .parse()
+                        .unwrap()
+                })
+                .collect()
+        };
+        let (mut output, mut report) = (Vec::new(), Vec::new());
+        copy_reporting(&b"hello"[..], &mut output, 5, &mut report).unwrap();
+        assert_eq!(output, b"hello");
+        assert_eq!(progress(&report), [0, 5]);
+        // An empty file still says it started and that it ended.
+        let (mut output, mut report) = (Vec::new(), Vec::new());
+        copy_reporting(&b""[..], &mut output, 0, &mut report).unwrap();
+        assert_eq!(progress(&report), [0, 0]);
+        // A connection cut short, or more than was announced, fails.
+        for (input, size) in [(&b"hell"[..], 5), (&b"hello!"[..], 5)] {
+            let (mut output, mut report) = (Vec::new(), Vec::new());
+            assert!(copy_reporting(input, &mut output, size, &mut report).is_err());
+            assert!(output.len() <= 5);
         }
     }
 

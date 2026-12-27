@@ -229,6 +229,7 @@ pub static TEXT: Text = Text {
         file_name_invalid: "Nome de arquivo inválido",
         regular_files_only: "Somente arquivos regulares",
         upload_response_invalid: "Resposta de upload inválida",
+        upload_incomplete: "O envio não chegou inteiro",
         browse_request_invalid: "Pedido inválido ao navegador de arquivos",
         browse_reply_invalid: "Resposta inválida do navegador de arquivos do servidor",
         download_failed: "Download falhou",
