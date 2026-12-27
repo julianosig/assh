@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-27
+
 ### Added
 
 - A website at <https://assh.space> in English and Brazilian Portuguese,
@@ -175,3 +177,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Removed
 
 - The `fs2` dependency; file locking uses the standard library.
+
+[Unreleased]: https://github.com/julianosig/assh/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/julianosig/assh/releases/tag/v0.1.0
