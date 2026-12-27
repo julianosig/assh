@@ -238,11 +238,7 @@ async fn upload_uncounted(
             &output.stderr
         )));
     }
-    let remote = String::from_utf8(output.stdout)?.trim_end().to_string();
-    if !remote.starts_with('/') || remote.contains(['\n', '\r']) {
-        bail!(i18n::t().msg.upload_response_invalid);
-    }
-    Ok(remote)
+    crate::remote::upload::reply_path(output.stdout)
 }
 /// Downloads remote `path` to `~/Downloads/assh`, in a folder of its own.
 pub async fn download(config: &Config, host: &str, path: &str) -> Result<PathBuf> {

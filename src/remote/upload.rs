@@ -318,11 +318,18 @@ pub(crate) async fn send(
     if !written || write_error.is_some() || *counts.borrow() != Some(total) {
         bail!(t.msg.upload_incomplete);
     }
-    let remote = String::from_utf8(reply?)?.trim_end().to_string();
-    if !remote.starts_with('/') || remote.contains(['\n', '\r']) {
-        bail!(t.msg.upload_response_invalid);
+    Ok(Outcome::Done(reply_path(reply?)?))
+}
+
+/// The path in the agent's reply: one line, absolute. Only the line's end
+/// is taken off, since a name may end in a space.
+pub(crate) fn reply_path(reply: Vec<u8>) -> Result<String> {
+    let reply = String::from_utf8(reply)?;
+    let path = reply.strip_suffix('\n').unwrap_or(&reply);
+    if !path.starts_with('/') || path.contains(['\n', '\r']) {
+        bail!(i18n::t().msg.upload_response_invalid);
     }
-    Ok(Outcome::Done(remote))
+    Ok(path.to_owned())
 }
 
 /// What the agent printed, once ssh has exited; [`DRAIN`] at most.
@@ -389,6 +396,15 @@ mod tests {
         assert_eq!(*rx.borrow(), Some(10));
         assert!(diagnostics.starts_with("noise\n"));
         assert!(diagnostics.len() <= DIAGNOSTICS_MAX + 2);
+    }
+
+    #[test]
+    fn a_name_ending_in_a_space_keeps_it() {
+        assert_eq!(reply_path(b"/up/a b \n".to_vec()).unwrap(), "/up/a b ");
+        assert_eq!(reply_path(b"/up/x".to_vec()).unwrap(), "/up/x");
+        for bad in [&b"up/x\n"[..], b"/up/x\n\n", b"/up/x\r\n", b""] {
+            assert!(reply_path(bad.to_vec()).is_err(), "{bad:?}");
+        }
     }
 
     #[tokio::test]
