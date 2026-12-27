@@ -244,6 +244,8 @@ async fn run_inner(
     } else {
         session.spawn(config).await?;
     }
+    // The connection pasted files go through, ready before the first paste.
+    crate::remote::mux::warm(config, &saved.host);
     session.stopped = false;
     // Opened by the person: no longer waiting to be retried.
     session.failed = false;

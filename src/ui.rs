@@ -722,6 +722,9 @@ impl App {
                 }
                 KeyCode::Char('h') => {
                     self.hosts = crate::config::discover_hosts(&self.config.ssh_config)?;
+                    // An alias may now name another server: uploads must
+                    // not go on reaching the old one.
+                    crate::remote::mux::forget_all();
                     self.selected_host = self.selected_host.min(self.hosts.len().saturating_sub(1));
                     self.message = self.text.ui.aliases_reloaded.into();
                 }

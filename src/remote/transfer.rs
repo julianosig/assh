@@ -180,13 +180,37 @@ pub async fn upload(
     let size = total.to_string();
     let command = remote_command(config, &["file", "put", "--size", &size, "--", &filename]);
     let connect = std::time::Duration::from_secs(config.connect_timeout_seconds.into());
-    let limits = crate::remote::upload::Limits {
-        // Connecting, logging in and starting the agent.
-        start: connect * 3,
-        stall: connect.max(std::time::Duration::from_secs(30)),
+    let socket = crate::remote::mux::socket(config, host);
+    let attempt = |socket: Option<PathBuf>| {
+        let limits = crate::remote::upload::Limits {
+            // Over the shared connection only a channel has to open; on a
+            // connection of its own, connecting and logging in come first.
+            start: if socket.is_some() {
+                connect
+            } else {
+                connect * 3
+            },
+            stall: connect.max(std::time::Duration::from_secs(30)),
+        };
+        let base = ssh_command(config, host, &command);
+        async move {
+            let base = base?;
+            let mut ssh = std::process::Command::new(base.get_program());
+            if let Some(socket) = &socket {
+                ssh.args(crate::remote::mux::client_args(socket));
+            }
+            ssh.args(base.get_args());
+            crate::remote::upload::send(ssh, path, total, progress, limits).await
+        }
     };
-    let command = ssh_command(config, host, &command)?;
-    match crate::remote::upload::send(command, path, total, progress, limits).await? {
+    let mut outcome = attempt(socket.clone()).await?;
+    // A shared connection that cannot open a channel is dead: nothing was
+    // sent, so the upload goes again over a connection of its own.
+    if matches!(outcome, Outcome::NotStarted) && socket.is_some() {
+        crate::remote::mux::discard(config, host);
+        outcome = attempt(None).await?;
+    }
+    match outcome {
         Outcome::Done(remote) => Ok(remote),
         Outcome::NotStarted => bail!(i18n::t().msg.upload_not_started),
         // An agent of this version from an older build, one installed by
