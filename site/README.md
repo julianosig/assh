@@ -1,7 +1,8 @@
 # assh.space
 
-The website of assh: one prerendered page in English (`/`) and Brazilian
-Portuguese (`/pt-br`), built with SvelteKit 3, Svelte 5 and Tailwind CSS 4,
+The website of assh: one prerendered page in eleven languages, English at
+`/` and the others under their code (`/pt-br`, `/es`, `/zh-cn`, `/hi`, `/fr`,
+`/de`, `/ja`, `/ru`, `/id`, `/ko`), built with SvelteKit 3, Svelte 5 and Tailwind CSS 4,
 served by Node behind a Cloudflare Tunnel. Nothing here is part of the Rust
 build.
 
@@ -24,12 +25,13 @@ npm start         # serves build/ like production, on 127.0.0.1:4310
 | `src/lib/icons.ts`                           | Every icon the page draws (Lucide), by name                                                                                              |
 | `src/lib/brand/mark.svg`, `scripts/icons.sh` | The logo, and the script that makes every favicon and app icon from it                                                                   |
 | `src/lib/components/`                        | `layout` (header, footer, SEO, logo), `home` (page sections, the moving feature rows), `motifs` (card illustrations), `ui` (small parts) |
-| `src/routes/[[lang=lang]]/`                  | The one page; `src/params.ts` accepts `pt-br`                                                                                            |
+| `src/routes/[[lang=lang]]/`                  | The one page; `src/params.ts` accepts the codes in `src/lib/i18n/index.ts`                                                               |
 | `server.js`, `server/`                       | Production entry: adapter-node's handler plus security headers                                                                           |
 | `deploy/`                                    | Provisioning, setup and release scripts; `remote/` runs on the server                                                                    |
 
-Rules: text goes in `src/lib/i18n/` in both languages (a test fails when
-they differ in shape); routes are linked through `resolve()` and outside
+Rules: text goes in `src/lib/i18n/` in every language (a test fails when
+they differ in shape); to add one, copy a language folder and add it to
+`locales`; routes are linked through `resolve()` and outside
 addresses through `ui/Link.svelte`; no inline styles, because the page's
 Content Security Policy only allows its own files. ESLint caps files at 150
 lines and functions at 60.

@@ -48,7 +48,7 @@ describe('locale paths', () => {
 
 	it('falls back to English for anything else', () => {
 		expect(localeFrom(undefined)).toBe('en');
-		expect(localeFrom('fr')).toBe('en');
+		expect(localeFrom('xx')).toBe('en');
 		expect(localeFrom('pt-br')).toBe('pt-br');
 	});
 

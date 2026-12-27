@@ -44,12 +44,13 @@
 		{/each}
 		<nav aria-label={t.footer.language}>
 			<h2 class="font-mono text-xs tracking-widest text-muted uppercase">{t.footer.language}</h2>
-			<ul class="mt-4 space-y-2.5 text-sm">
+			<ul class="mt-4 grid grid-cols-2 gap-x-6 gap-y-2.5 text-sm">
 				{#each locales as other (other)}
 					<li>
 						<HomeLink
 							locale={other}
 							hreflang={dictionary(other).htmlLang}
+							lang={dictionary(other).htmlLang}
 							aria-current={other === locale ? 'page' : undefined}
 							class={other === locale ? 'text-ink' : 'text-muted transition-colors hover:text-ink'}
 						>
