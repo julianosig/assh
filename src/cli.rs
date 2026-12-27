@@ -494,7 +494,7 @@ pub async fn run() -> Result<()> {
     let hosts = config::discover_hosts(&config.ssh_config)?;
     match command {
         Some(Action::Upload { host, path }) => {
-            println!("{}", transfer::upload(&config, &host, &path).await?);
+            println!("{}", transfer::upload(&config, &host, &path, None).await?);
         }
         Some(Action::Download { host, path }) => {
             println!(

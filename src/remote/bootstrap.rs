@@ -121,7 +121,9 @@ pub async fn prepare(config: &Config, host: &str, inspect_sessions: bool) -> Res
     })
 }
 
-struct ProcessGroup(Option<u32>);
+/// Kills the process group of a command left behind, `ProxyCommand`
+/// included; cleared once the command has exited.
+pub(crate) struct ProcessGroup(pub(crate) Option<u32>);
 impl Drop for ProcessGroup {
     fn drop(&mut self) {
         if let Some(pid) = self.0 {

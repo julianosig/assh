@@ -2,7 +2,7 @@
 use crate::{
     config::Config,
     i18n::Text,
-    remote::{ssh::Backoff, transfer},
+    remote::{ssh::Backoff, transfer, upload::Progress},
     terminal::{
         idle::{Activity, Idle},
         session::Session,
@@ -78,6 +78,54 @@ fn operation(future: impl Future<Output = Result<OperationResult>> + Send + 'sta
         result,
         _task: crate::terminal::async_io::Task(task),
     }
+}
+
+/// The upload box as last drawn: where, and what it said.
+struct Overlay {
+    rect: crate::terminal::progress::Rect,
+    lines: Vec<String>,
+}
+
+/// Paints back what the upload box covers, if it is drawn.
+fn erase(
+    overlay: &mut Option<Overlay>,
+    footer: &crate::terminal::footer::Footer,
+    screen: &vt100::Screen,
+    output: &mut Vec<u8>,
+) -> Result<()> {
+    if let Some(drawn) = overlay.take() {
+        footer.paint_rows(screen, drawn.rect.top, drawn.rect.height, output)?;
+    }
+    Ok(())
+}
+
+/// Draws the upload box for `upload`, unless it already shows just that.
+fn show_overlay(
+    overlay: &mut Option<Overlay>,
+    footer: &crate::terminal::footer::Footer,
+    screen: &vt100::Screen,
+    text: &Text,
+    upload: &crate::remote::upload::Upload,
+    cols: u16,
+    output: &mut Vec<u8>,
+) -> Result<()> {
+    let Some(rect) = crate::terminal::progress::place(footer.content_rows(), cols) else {
+        return erase(overlay, footer, screen, output);
+    };
+    let lines = crate::terminal::progress::lines(text, upload, rect.width);
+    if overlay
+        .as_ref()
+        .is_some_and(|drawn| drawn.rect == rect && drawn.lines == lines)
+    {
+        return Ok(());
+    }
+    if overlay.as_ref().is_some_and(|drawn| drawn.rect != rect) {
+        erase(overlay, footer, screen, output)?;
+    }
+    if footer.draw_overlay(screen, rect, &lines, output)? {
+        *overlay = Some(Overlay { rect, lines });
+    }
+    Ok(())
 }
 
 /// The open tabs as the top frame lists them, and which one this is.
@@ -257,6 +305,9 @@ async fn run_inner(
     let mut select_requested = false;
     let mut live_requested = false;
     let mut pending: Option<Operation> = None;
+    // How far the pending upload is, and the box that shows it, if drawn.
+    let mut uploading: Option<std::sync::Arc<Progress>> = None;
+    let mut overlay: Option<Overlay> = None;
     let mut refresh = tokio::time::interval(std::time::Duration::from_millis(100));
     while running.load(std::sync::atomic::Ordering::Relaxed) {
         // What a pending number set aside of a paste's opener is shared
@@ -269,6 +320,8 @@ async fn run_inner(
             && let Ok(result) = job.result.try_recv()
         {
             pending = None;
+            uploading = None;
+            erase(&mut overlay, &footer, session.parser.screen(), &mut output)?;
             let deferred = session.deferred_input.take();
             match result {
                 Ok(OperationResult::Paste(text)) => {
@@ -291,6 +344,11 @@ async fn run_inner(
         if resized {
             viewport.resize(footer.content_rows(), cols);
             footer.reserve(session.parser.screen(), &mut output)?;
+            // The box was laid out for the old size: the whole shell area
+            // is painted back, and the box drawn again where it now goes.
+            if overlay.take().is_some() && !viewport.active() {
+                footer.paint_view(session.parser.screen(), &mut output)?;
+            }
         }
         // The gauges follow every sample. Under a frozen view only their row
         // is drawn again; otherwise the footer draws it with the rest.
@@ -310,6 +368,9 @@ async fn run_inner(
                     awaiting_output = false;
                 }
                 session.attached = true;
+                // The display must match the shell's screen before its
+                // output moves things around.
+                erase(&mut overlay, &footer, session.parser.screen(), &mut output)?;
                 let start = output.len();
                 footer.output(&bytes, &mut session.parser, &mut output)?;
                 if viewport.active() {
@@ -321,6 +382,7 @@ async fn run_inner(
                 backoff.reset();
             }
             if let Some(exit_status) = process.child.try_wait()? {
+                erase(&mut overlay, &footer, session.parser.screen(), &mut output)?;
                 for _ in 0..128 {
                     let Ok(bytes) = process.output.try_recv() else {
                         break;
@@ -378,6 +440,7 @@ async fn run_inner(
             if viewport.dirty {
                 footer.select_locally(viewport.selection, session.parser.screen(), &mut output)?;
                 footer.paint_view(viewport.screen(session.parser.screen()), &mut output)?;
+                overlay = None;
                 footer.invalidate();
                 let message = if viewport.active() {
                     Notice::ok(viewport.status(text))
@@ -408,6 +471,19 @@ async fn run_inner(
                 prefix,
                 &mut output,
             )?;
+            if let Some(upload) = uploading.as_ref().and_then(|progress| progress.snapshot())
+                && upload.started.elapsed() >= crate::terminal::progress::SHOW_AFTER
+            {
+                show_overlay(
+                    &mut overlay,
+                    &footer,
+                    session.parser.screen(),
+                    text,
+                    &upload,
+                    cols,
+                    &mut output,
+                )?;
+            }
         }
         // Every wait below races the lock deadline, so neither a terminal
         // that stopped reading nor a silent keyboard can postpone the lock.
@@ -804,8 +880,10 @@ async fn run_inner(
                             let config = config.clone();
                             let host = saved.host.clone();
                             session.deferred_input = Some(Vec::new());
+                            let progress = std::sync::Arc::new(Progress::default());
+                            uploading = Some(progress.clone());
                             pending = Some(operation(async move {
-                                transfer::clipboard_paste(&config, &host)
+                                transfer::clipboard_paste(&config, &host, Some(&progress))
                                     .await
                                     .map(OperationResult::Paste)
                             }));
@@ -957,6 +1035,8 @@ async fn run_inner(
                             let config = config.clone();
                             let host = saved.host.clone();
                             session.deferred_input = Some(Vec::new());
+                            let progress = std::sync::Arc::new(Progress::default());
+                            uploading = Some(progress.clone());
                             pending = Some(operation(async move {
                                 let mut paths = Vec::new();
                                 for file in files {
@@ -966,6 +1046,7 @@ async fn run_inner(
                                                 &config,
                                                 &host,
                                                 std::path::Path::new(&file),
+                                                Some(&progress),
                                             )
                                             .await?,
                                         )

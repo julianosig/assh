@@ -1,4 +1,5 @@
 use crate::i18n;
+use crate::remote::upload::{Outcome, Progress};
 use crate::{
     config::Config,
     remote::ssh::{remote_command, shell_path, ssh_command},
@@ -151,19 +152,60 @@ pub fn send(path: &Path) -> Result<()> {
     std::io::copy(&mut file, &mut std::io::stdout().lock())?;
     Ok(())
 }
-pub async fn upload(config: &Config, host: &str, path: &Path) -> Result<String> {
+pub async fn upload(
+    config: &Config,
+    host: &str,
+    path: &Path,
+    progress: Option<&Progress>,
+) -> Result<String> {
     // Asked without blocking: a pasted path may be on a slow network mount.
-    if !tokio::fs::metadata(path).await.is_ok_and(|m| m.is_file()) {
+    let Some(metadata) = tokio::fs::metadata(path)
+        .await
+        .ok()
+        .filter(fs::Metadata::is_file)
+    else {
         bail!((i18n::t().msg.select_regular_file)(
             &path.display().to_string()
         ));
-    }
+    };
     crate::remote::bootstrap::ensure(config, host).await?;
     let filename = path
         .file_name()
         .context(i18n::t().msg.name_invalid)?
         .to_string_lossy();
-    let command = remote_command(config, &["file", "put", &filename]);
+    let total = metadata.len();
+    if let Some(progress) = progress {
+        progress.start(&filename, total);
+    }
+    let size = total.to_string();
+    let command = remote_command(config, &["file", "put", "--size", &size, "--", &filename]);
+    let connect = std::time::Duration::from_secs(config.connect_timeout_seconds.into());
+    let limits = crate::remote::upload::Limits {
+        // Connecting, logging in and starting the agent.
+        start: connect * 3,
+        stall: connect.max(std::time::Duration::from_secs(30)),
+    };
+    let command = ssh_command(config, host, &command)?;
+    match crate::remote::upload::send(command, path, total, progress, limits).await? {
+        Outcome::Done(remote) => Ok(remote),
+        Outcome::NotStarted => bail!(i18n::t().msg.upload_not_started),
+        // An agent of this version from an older build, one installed by
+        // hand say: sent as before, without a count to show.
+        Outcome::NotCounted => {
+            if let Some(progress) = progress {
+                progress.update(|upload| upload.counted = false);
+            }
+            upload_uncounted(config, host, path, &filename).await
+        }
+    }
+}
+async fn upload_uncounted(
+    config: &Config,
+    host: &str,
+    path: &Path,
+    filename: &str,
+) -> Result<String> {
+    let command = remote_command(config, &["file", "put", "--", filename]);
     let output =
         crate::remote::bootstrap::output(config, host, &command, Some(path.to_owned())).await?;
     if !output.status.success() {
@@ -363,9 +405,13 @@ fn read_clipboard() -> Result<ClipboardContent> {
     crate::platform::x11_clipboard::read()
 }
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub async fn clipboard_paste(config: &Config, host: &str) -> Result<String> {
+pub async fn clipboard_paste(
+    config: &Config,
+    host: &str,
+    progress: Option<&Progress>,
+) -> Result<String> {
     let content = tokio::task::spawn_blocking(read_clipboard).await??;
-    paste_content(config, host, content).await
+    paste_content(config, host, content, progress).await
 }
 #[cfg(all(target_os = "macos", test))]
 async fn clipboard_paste_from(
@@ -373,15 +419,22 @@ async fn clipboard_paste_from(
     host: &str,
     clipboard: &crate::platform::clipboard::Clipboard,
 ) -> Result<String> {
-    paste_content(config, host, clipboard_content(clipboard)?).await
+    paste_content(config, host, clipboard_content(clipboard)?, None).await
 }
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-async fn paste_content(config: &Config, host: &str, content: ClipboardContent) -> Result<String> {
+async fn paste_content(
+    config: &Config,
+    host: &str,
+    content: ClipboardContent,
+    progress: Option<&Progress>,
+) -> Result<String> {
     match content {
         ClipboardContent::Files(files) => {
             let mut paths = Vec::new();
             for file in files {
-                paths.push(shell_words::quote(&upload(config, host, &file).await?).into_owned());
+                paths.push(
+                    shell_words::quote(&upload(config, host, &file, progress).await?).into_owned(),
+                );
             }
             Ok(paths.join(" "))
         }
@@ -390,7 +443,7 @@ async fn paste_content(config: &Config, host: &str, content: ClipboardContent) -
             // paste is cancelled meanwhile, Tokio drops that result, and with
             // it the directory, on the worker's thread.
             let temp = tokio::task::spawn_blocking(move || TempImage::write(&png)).await??;
-            upload(config, host, &temp.file)
+            upload(config, host, &temp.file, progress)
                 .await
                 .map(|p| shell_words::quote(&p).into_owned())
         }
@@ -450,7 +503,11 @@ impl Drop for TempImage {
     }
 }
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub async fn clipboard_paste(_config: &Config, _host: &str) -> Result<String> {
+pub async fn clipboard_paste(
+    _config: &Config,
+    _host: &str,
+    _progress: Option<&Progress>,
+) -> Result<String> {
     bail!(i18n::t().os.clipboard_unsupported)
 }
 
@@ -476,7 +533,7 @@ mod download_tests {
         let config = Config::default();
         // Refused before any connection: nothing here reaches ssh.
         for path in [dir.path().to_owned(), dir.path().join("missing")] {
-            let error = upload(&config, "dev", &path).await.unwrap_err();
+            let error = upload(&config, "dev", &path, None).await.unwrap_err();
             let expected = (i18n::t().msg.select_regular_file)(&path.display().to_string());
             assert_eq!(error.to_string(), expected);
         }

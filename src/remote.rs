@@ -5,3 +5,4 @@ pub mod browse;
 pub mod metrics;
 pub mod ssh;
 pub mod transfer;
+pub mod upload;

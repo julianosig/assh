@@ -642,6 +642,63 @@ impl Footer {
         self.restore(screen, out)?;
         out.flush()
     }
+    /// Draws `lines` over the shell's rows at `rect`, when the shell's
+    /// output is at a point where that is safe; says whether it was drawn.
+    pub fn draw_overlay(
+        &self,
+        screen: &vt100::Screen,
+        rect: crate::terminal::progress::Rect,
+        lines: &[String],
+        out: &mut impl Write,
+    ) -> io::Result<bool> {
+        if !self.safe_boundary() {
+            return Ok(false);
+        }
+        out.write_all(b"\x1b[?25l\x1b[?6l\x1b]8;;\x1b\\\x1b[0;48;5;236;38;5;252m")?;
+        for (row, line) in (rect.top..rect.top.saturating_add(rect.height)).zip(lines) {
+            if row >= self.content_rows() {
+                break;
+            }
+            write!(
+                out,
+                "\x1b[{};{}H{line}",
+                self.header_rows() + row + 1,
+                rect.left + 1
+            )?;
+        }
+        out.write_all(b"\x1b[0m")?;
+        self.restore(screen, out)?;
+        Ok(true)
+    }
+    /// Paints the shell's rows `first..first + count` back from `screen`,
+    /// after something was drawn over them.
+    pub fn paint_rows(
+        &self,
+        screen: &vt100::Screen,
+        first: u16,
+        count: u16,
+        out: &mut impl Write,
+    ) -> io::Result<()> {
+        out.write_all(b"\x1b[?25l\x1b[?6l\x1b]8;;\x1b\\\x1b[0m")?;
+        let end = first.saturating_add(count).min(self.content_rows());
+        for (row, line) in screen
+            .rows_formatted(0, self.cols)
+            .enumerate()
+            .skip(usize::from(first))
+            .take(usize::from(end.saturating_sub(first)))
+        {
+            // Rows are few and short: the index always fits.
+            let row = u16::try_from(row).unwrap_or(u16::MAX);
+            write!(
+                out,
+                "\x1b[{};1H\x1b[0m\x1b[2K",
+                self.header_rows() + row + 1
+            )?;
+            out.write_all(line.as_ref())?;
+        }
+        out.write_all(b"\x1b[0m")?;
+        self.restore(screen, out)
+    }
     fn draw_header(&self, host: &str, out: &mut impl Write) -> io::Result<()> {
         let height = self.header_rows();
         if height == 0 {
@@ -1790,6 +1847,89 @@ mod tests {
             )
             .unwrap();
         physical.process(&output);
+    }
+
+    /// Whether the shell area of `physical` shows what `logical` holds,
+    /// cell by cell, cursor included.
+    fn shows(footer: &Footer, logical: &vt100::Parser, physical: &vt100::Parser) -> bool {
+        let (logical, physical) = (logical.screen(), physical.screen());
+        let top = footer.header_rows();
+        let cell = |screen: &vt100::Screen, row, col| {
+            screen.cell(row, col).map(|cell| {
+                (
+                    cell.contents().to_string(),
+                    cell.fgcolor(),
+                    cell.bgcolor(),
+                    cell.bold(),
+                    cell.inverse(),
+                )
+            })
+        };
+        let (row, col) = logical.cursor_position();
+        (0..footer.content_rows()).all(|row| {
+            (0..footer.cols).all(|col| cell(logical, row, col) == cell(physical, row + top, col))
+        }) && physical.cursor_position() == (row + top, col)
+    }
+
+    #[test]
+    fn the_upload_box_leaves_the_shell_as_it_was_when_it_goes() {
+        let (mut footer, mut logical, mut physical) = framed((60, 20), Lang::En, &["a"], 0);
+        let mut output = vec![];
+        let shell =
+            b"\x1b[1;31mred\x1b[0m line\r\n\x1b[44mblue \xe6\x97\xa5\xe6\x9c\xac\x1b[0m\r\n"
+                .repeat(6);
+        footer.output(&shell, &mut logical, &mut output).unwrap();
+        physical.process(&output);
+        assert!(shows(&footer, &logical, &physical));
+        let rect = crate::terminal::progress::place(footer.content_rows(), 60).unwrap();
+        let upload = crate::remote::upload::Upload {
+            name: "clipboard.png".into(),
+            done: 5,
+            total: 10,
+            counted: true,
+            started: std::time::Instant::now(),
+        };
+        let lines = crate::terminal::progress::lines(Lang::En.text(), &upload, rect.width);
+        let mut output = vec![];
+        assert!(
+            footer
+                .draw_overlay(logical.screen(), rect, &lines, &mut output)
+                .unwrap()
+        );
+        physical.process(&output);
+        assert!(!shows(&footer, &logical, &physical));
+        let row = physical
+            .screen()
+            .rows(0, 60)
+            .nth(usize::from(footer.header_rows() + rect.top + 1));
+        assert!(row.unwrap().contains("50%"));
+        // Shell output while the box shows: painted back first, then the
+        // output, then the box again; once it goes, nothing of it is left.
+        let mut output = vec![];
+        footer
+            .paint_rows(logical.screen(), rect.top, rect.height, &mut output)
+            .unwrap();
+        footer
+            .output(b"more\r\nand \x1b[7mmore\x1b[0m", &mut logical, &mut output)
+            .unwrap();
+        assert!(
+            footer
+                .draw_overlay(logical.screen(), rect, &lines, &mut output)
+                .unwrap()
+        );
+        footer
+            .paint_rows(logical.screen(), rect.top, rect.height, &mut output)
+            .unwrap();
+        physical.process(&output);
+        assert!(shows(&footer, &logical, &physical));
+        // Never inside a sequence the shell has not finished.
+        let mut output = vec![];
+        footer.output(b"\x1b[3", &mut logical, &mut output).unwrap();
+        assert!(
+            !footer
+                .draw_overlay(logical.screen(), rect, &lines, &mut output)
+                .unwrap()
+        );
     }
 
     #[test]

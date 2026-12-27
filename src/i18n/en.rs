@@ -166,6 +166,11 @@ pub static TEXT: Text = Text {
         screen_busy: "the screen is busy drawing; try again",
         transfer_error: |error: &str| format!("transfer error: {error}"),
         transferring_clipboard: "transferring the clipboard… · shortcuts still work",
+        upload_box_title: |name: &str| format!("Sending {name}"),
+        upload_box_amount: |done: &str, total: &str| format!("{done} of {total}"),
+        upload_box_uncounted: |total: &str| {
+            format!("{total} · this server does not report progress")
+        },
         downloading: "downloading the file… · shortcuts still work",
         uploading: "uploading files… · shortcuts still work",
         name_saved: "name saved",
@@ -212,6 +217,7 @@ pub static TEXT: Text = Text {
         agent_response_invalid: "Invalid response from the remote agent",
         ssh_no_stdout: "SSH has no stdout",
         ssh_no_stderr: "SSH has no stderr",
+        ssh_no_stdin: "SSH has no stdin",
         remote_version_mismatch: "The existing remote binary does not match this client's version; use deploy explicitly to update it",
         server_no_os: "The server did not report its system",
         server_no_arch: "The server did not report its architecture",
@@ -224,6 +230,7 @@ pub static TEXT: Text = Text {
         regular_files_only: "Only regular files",
         upload_response_invalid: "Invalid upload response",
         upload_incomplete: "The upload did not arrive whole",
+        upload_not_started: "The server did not start receiving the upload",
         browse_request_invalid: "Invalid file browser request",
         browse_reply_invalid: "Invalid reply from the server's file browser",
         download_failed: "Download failed",
@@ -256,6 +263,9 @@ pub static TEXT: Text = Text {
         auto_install_failed: |a: &str| format!("Automatic installation failed: {a}"),
         select_regular_file: |a: &str| format!("Select a regular file: {a}"),
         upload_failed: |a: &str| format!("Upload failed: {a}"),
+        upload_stalled: |seconds: u64| {
+            format!("The upload stopped: nothing arrived for {seconds} s")
+        },
         vault_damaged: "The vault file is damaged or is not an assh vault; it was kept as it is",
         vault_locked: "The saved state is locked",
         vault_too_large: "The saved state would be larger than assh can read back; nothing was changed",
