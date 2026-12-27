@@ -30,10 +30,13 @@ function run(platform: 'macos' | 'linux', checksum: 0 | 1) {
 		chmodSync(file, 0o755);
 	};
 	for (const d of [bin, temp, start, join(home, '.local/bin')]) mkdirSync(d, { recursive: true });
-	fake(join(bin, 'curl'), 'touch "${2##*/}"');
+	// The manifest lists both assets, so the filter has to pick the right one.
+	const manifest = 'printf "%s  assh-macos-arm64\\n%s  assh-linux-x86_64\\n" aaa bbb';
+	fake(join(bin, 'curl'), `f=\${2##*/}; [ "$f" = SHA256SUMS ] && ${manifest} > "$f" || touch "$f"`);
 	// macOS mktemp ignores TMPDIR; this one makes the cleanup observable.
 	fake(join(bin, 'mktemp'), 'mkdir "$TMPDIR/work" && echo "$TMPDIR/work"');
-	for (const tool of ['shasum', 'sha256sum']) fake(join(bin, tool), `exit ${checksum}`);
+	const verify = `sed 's/^/checked /' >> "${log}"; exit ${checksum}`;
+	for (const tool of ['shasum', 'sha256sum']) fake(join(bin, tool), verify);
 	fake(join(bin, 'install'), '');
 	// An older assh already installed must not run when the new one fails.
 	fake(join(home, '.local/bin/assh'), `echo "assh ran in $(pwd)" >> "${log}"`);
@@ -63,6 +66,9 @@ describe('install commands', () => {
 			expect(status).toBe(0);
 			expect(calls).toMatch(/^install -m 755 assh-[a-z0-9_-]+ .*\/\.local\/bin\/assh$/m);
 			expect(calls).toContain(`assh ran in ${start}`);
+			const asset = platform === 'macos' ? 'aaa  assh-macos-arm64' : 'bbb  assh-linux-x86_64';
+			expect(calls.match(/^checked .*$/gm)).toEqual([`checked ${asset}`]);
+			expect(calls).toMatch(platform === 'macos' ? /^shasum -a 256 -c$/m : /^sha256sum -c$/m);
 			expect(leftovers).toEqual([]);
 		}
 	);
