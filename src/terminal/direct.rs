@@ -474,7 +474,9 @@ async fn run_inner(
                 &mut output,
             )?;
             if let Some(upload) = uploading.as_ref().and_then(|progress| progress.snapshot())
-                && upload.started.elapsed() >= crate::terminal::progress::SHOW_AFTER
+                // Once shown, it moves on to the next file at once.
+                && (overlay.is_some()
+                    || upload.started.elapsed() >= crate::terminal::progress::SHOW_AFTER)
             {
                 show_overlay(
                     &mut overlay,
