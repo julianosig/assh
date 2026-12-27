@@ -69,7 +69,9 @@
 		>
 			<pre class="min-w-0 flex-1 overflow-x-auto font-mono text-[13px] leading-6"><code
 					>{#each lines as line, i (i)}<span class="block"
-							><span class="text-accent select-none" aria-hidden="true">›&nbsp;</span>{line}</span
+							><span class="text-accent select-none" aria-hidden="true"
+								>{i === 0 ? '›' : ' '}&nbsp;</span
+							>{line}</span
 						>{/each}</code
 				></pre>
 			<CopyButton text={lines.join('\n')} labels={t.install} />

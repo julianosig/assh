@@ -1,27 +1,82 @@
+import { spawnSync } from 'node:child_process';
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	readdirSync,
+	realpathSync,
+	writeFileSync
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { commands, platforms } from './install.ts';
 
+/** Runs a platform's commands with fake tools; `checksum` decides the verdict. */
+function run(platform: 'macos' | 'linux', checksum: 0 | 1) {
+	const dir = mkdtempSync(join(tmpdir(), 'assh-install-'));
+	const [bin, home, temp, start] = [
+		join(dir, 'bin'),
+		join(dir, 'home'),
+		join(dir, 'tmp'),
+		join(dir, 'start')
+	];
+	const log = join(dir, 'log');
+	const fake = (file: string, body: string) => {
+		const name = file.split('/').pop();
+		writeFileSync(file, `#!/bin/sh\necho "${name} $*" >> "${log}"\n${body}\n`);
+		chmodSync(file, 0o755);
+	};
+	for (const d of [bin, temp, start, join(home, '.local/bin')]) mkdirSync(d, { recursive: true });
+	fake(join(bin, 'curl'), 'touch "${2##*/}"');
+	// macOS mktemp ignores TMPDIR; this one makes the cleanup observable.
+	fake(join(bin, 'mktemp'), 'mkdir "$TMPDIR/work" && echo "$TMPDIR/work"');
+	for (const tool of ['shasum', 'sha256sum']) fake(join(bin, tool), `exit ${checksum}`);
+	fake(join(bin, 'install'), '');
+	// An older assh already installed must not run when the new one fails.
+	fake(join(home, '.local/bin/assh'), `echo "assh ran in $(pwd)" >> "${log}"`);
+	const env = { PATH: `${bin}:/usr/bin:/bin`, HOME: home, TMPDIR: temp };
+	const result = spawnSync('/bin/sh', ['-c', commands(platform).join('\n')], { cwd: start, env });
+	const calls = existsSync(log) ? readFileSync(log, 'utf8') : '';
+	return { status: result.status, calls, leftovers: readdirSync(temp), start: realpathSync(start) };
+}
+
 describe('install commands', () => {
-	it('verify the release download before installing it', () => {
-		for (const [platform, tool] of [
-			['macos', 'shasum -a 256 -c'],
-			['linux', 'sha256sum -c']
-		] as const) {
-			const lines = commands(platform);
-			const verify = lines.findIndex((line) => line.endsWith(tool));
-			const install = lines.findIndex((line) => line.includes('install -m 755'));
-			expect(verify).toBeGreaterThan(0);
-			expect(install).toBeGreaterThan(verify);
-			expect(lines[install]).toContain('mkdir -p ~/.local/bin');
+	it.each(['macos', 'linux'] as const)(
+		'%s: a bad checksum installs and runs nothing',
+		(platform) => {
+			const { status, calls, leftovers } = run(platform, 1);
+			expect(status).not.toBe(0);
+			expect(calls).toMatch(/^(shasum|sha256sum) /m);
+			expect(calls).not.toMatch(/^install /m);
+			expect(calls).not.toMatch(/assh ran/);
+			expect(leftovers).toEqual([]);
 		}
-	});
+	);
+
+	it.each(['macos', 'linux'] as const)(
+		'%s: a good checksum installs and starts where you were',
+		(platform) => {
+			const { status, calls, leftovers, start } = run(platform, 0);
+			expect(status).toBe(0);
+			expect(calls).toMatch(/^install -m 755 assh-[a-z0-9_-]+ .*\/\.local\/bin\/assh$/m);
+			expect(calls).toContain(`assh ran in ${start}`);
+			expect(leftovers).toEqual([]);
+		}
+	);
 
 	it('download the asset names the packaging script writes', () => {
 		expect(commands('macos').join('\n')).toContain('/releases/latest/download/assh-macos-arm64');
 		expect(commands('linux').join('\n')).toContain('/releases/latest/download/assh-linux-x86_64');
 	});
 
-	it('has commands for every tab', () => {
-		for (const platform of platforms) expect(commands(platform).length).toBeGreaterThan(0);
+	it.each(platforms)('%s: chains every step', (platform) => {
+		expect(
+			commands(platform)
+				.slice(0, -1)
+				.every((line) => line.endsWith('&&'))
+		).toBe(true);
 	});
 });
