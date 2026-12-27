@@ -3,5 +3,5 @@
 	aria-hidden="true"
 	class="pointer-events-none mt-16 pb-[0.12em] text-center text-[clamp(6rem,34vw,22rem)] leading-[0.85] font-bold tracking-tighter text-ink/90 select-none"
 >
-	assh
+	ASSH
 </p>

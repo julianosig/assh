@@ -28,7 +28,7 @@
 			aria-label={t.nav.home}
 		>
 			<Logo />
-			<span>assh</span>
+			<span>ASSH</span>
 		</HomeLink>
 		<nav aria-label={t.nav.primary} class="hidden items-center gap-1 md:flex">
 			{#each nav as item (item.href)}

@@ -10,9 +10,12 @@
 
 <section class="relative isolate overflow-hidden px-5 pt-20 pb-10 text-center sm:pt-28">
 	<div class="absolute inset-x-0 top-0 -z-10 h-96 glow"></div>
-	<h1 class="text-[clamp(3rem,12vw,6.5rem)] leading-none font-semibold tracking-tighter">
+	<h1
+		class="mx-auto max-w-5xl text-[clamp(2.75rem,8vw,5.5rem)] leading-[1.05] font-semibold tracking-tighter text-balance"
+	>
 		<span class="text-muted">{t.hero.before}</span>
 		<span class="border-b-[6px] border-accent">{t.hero.accent}</span>
+		<span class="text-muted">{t.hero.after}</span>
 	</h1>
 	<p class="mx-auto mt-8 max-w-2xl text-lg leading-relaxed text-pretty text-muted sm:text-xl">
 		{t.hero.summary}

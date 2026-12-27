@@ -2,7 +2,7 @@
 const repo = 'https://github.com/julianosig/assh';
 
 export const site = {
-	name: 'assh',
+	name: 'ASSH',
 	url: 'https://assh.space',
 	year: 2026,
 	license: 'MIT'

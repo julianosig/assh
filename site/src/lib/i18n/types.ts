@@ -6,7 +6,7 @@ export interface Badge {
 	rest: string;
 }
 
-/** One everyday task: how plain ssh does it, and how assh does. */
+/** One everyday task: what ssh already gives, and what assh adds on top. */
 export interface Comparison {
 	icon: IconName;
 	title: string;
@@ -38,7 +38,7 @@ export interface Dictionary {
 		docs: string;
 		language: string;
 	};
-	hero: { before: string; accent: string; summary: string; badges: Badge[] };
+	hero: { before: string; accent: string; after: string; summary: string; badges: Badge[] };
 	install: {
 		heading: string;
 		caption: string;

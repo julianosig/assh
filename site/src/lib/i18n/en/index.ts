@@ -5,13 +5,13 @@ export const en: Dictionary = {
 	ogLocale: 'en_US',
 	languageName: 'English',
 	meta: {
-		title: 'assh: ssh, evolved',
+		title: 'ASSH: the missing workspace for SSH',
 		description:
-			'The ssh you already use, evolved: sessions that survive dropped connections, files pasted straight to the server and ports with one key. Runs on your OpenSSH and ~/.ssh/config. No root on servers.'
+			'Built on your SSH, not instead of it: sessions that survive dropped connections, files pasted straight to the server and ports with one key. Same keys, same ~/.ssh/config. No root on servers.'
 	},
 	nav: {
 		skip: 'Skip to content',
-		home: 'assh home',
+		home: 'ASSH home',
 		primary: 'Primary',
 		features: 'Features',
 		install: 'Install',
@@ -19,10 +19,11 @@ export const en: Dictionary = {
 		language: 'Language'
 	},
 	hero: {
-		before: 'ssh,',
-		accent: 'evolved.',
+		before: 'The missing',
+		accent: 'workspace',
+		after: 'for SSH.',
 		summary:
-			'Same OpenSSH, same ~/.ssh/config. Now your sessions survive drops, files paste straight to the server and ports open with one key.',
+			'Built on your SSH, not instead of it. Same keys, same ~/.ssh/config. Plus sessions that survive, files you paste and ports with one key.',
 		badges: [
 			{ icon: 'license', strong: 'Open source', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'Your OpenSSH', rest: '~/.ssh/config' },
@@ -38,46 +39,46 @@ export const en: Dictionary = {
 		failed: 'Copy failed'
 	},
 	compare: {
-		eyebrow: 'ssh vs assh',
-		title: 'Everything you already do, minus the pain',
-		before: 'ssh',
-		after: 'assh',
+		eyebrow: 'SSH + ASSH',
+		title: 'Keep SSH. Add what it never had.',
+		before: 'SSH',
+		after: '+ ASSH',
 		items: [
 			{
 				icon: 'unplug',
 				title: 'Sessions that survive',
-				before: 'Wi-Fi drops and the shell dies with it.',
-				after: 'The shell keeps running; the tab comes back.'
+				before: 'Connects you to the server.',
+				after: 'Keeps the session alive when the connection drops.'
 			},
 			{
 				icon: 'server',
 				title: 'Nothing to set up',
-				before: 'tmux or screen on every server, by hand.',
-				after: 'An agent goes over SSH by itself. No root.'
+				before: 'Opens a shell on any server.',
+				after: 'Makes it last, with no tmux and no root.'
 			},
 			{
 				icon: 'window',
 				title: 'One window, every server',
-				before: 'A terminal window per server.',
-				after: 'Numbered tabs: Ctrl+B and the number.'
+				before: 'One connection per terminal.',
+				after: 'Every server in numbered tabs: Ctrl+B and a number.'
 			},
 			{
 				icon: 'paste',
 				title: 'Paste files and images',
-				before: 'scp in another tab just to send a screenshot.',
-				after: 'Ctrl+B p uploads it and types the path.'
+				before: 'Carries what you type.',
+				after: 'Carries what you copy too: Ctrl+B p uploads it.'
 			},
 			{
 				icon: 'download',
 				title: 'Browse and download',
-				before: 'scp back, guessing the remote path.',
-				after: "Ctrl+B g browses the server's folders."
+				before: 'Runs commands on the server.',
+				after: "Browses the server's folders: Ctrl+B g downloads."
 			},
 			{
 				icon: 'network',
 				title: 'Ports with one key',
-				before: 'ssh -L 5432:localhost:5432 from memory.',
-				after: 'Press t, type the port. Taken? The next free one.'
+				before: 'Forwards ports with -L.',
+				after: 'Press t and type the port; it remembers.'
 			}
 		]
 	},
