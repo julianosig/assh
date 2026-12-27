@@ -18,7 +18,8 @@ export default defineConfig({
 				mode: 'hash',
 				directives: {
 					'default-src': ['none'],
-					'script-src': ['self'],
+					// Cloudflare Web Analytics, which the zone injects: no cookies.
+					'script-src': ['self', 'https://static.cloudflareinsights.com'],
 					// Only the exact style attribute of SvelteKit's route announcer.
 					'style-src': [
 						'self',
@@ -27,7 +28,7 @@ export default defineConfig({
 					],
 					'img-src': ['self', 'data:'],
 					'font-src': ['self'],
-					'connect-src': ['self'],
+					'connect-src': ['self', 'https://cloudflareinsights.com'],
 					'manifest-src': ['self'],
 					'base-uri': ['none'],
 					'form-action': ['none']
