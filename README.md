@@ -24,6 +24,17 @@ For development, `cargo run -- init` creates the TOML file with disabled tunnel 
 assh deploy devbox --binary ./assh-linux-x86_64
 ```
 
+### On a Linux x86_64 computer
+
+`dist/assh-linux-x86_64` is also the client for Linux on x86_64. It is static, so it runs on any distribution without installing libraries. It needs only OpenSSH, and hosts are read from `~/.ssh/config` as on macOS:
+
+```sh
+install -m 755 assh-linux-x86_64 ~/.local/bin/assh
+assh
+```
+
+It sends its own executable to Linux x86_64 servers, so a server of another system or architecture gets the message about a missing agent. Everything works as on macOS except the clipboard: `Ctrl+B`, `p` says it is only available on macOS, and a file downloaded with `Ctrl+B`, `g` is saved without being copied to a clipboard.
+
 The macOS binary does not run on Linux. To build the static server binary from macOS:
 
 ```sh

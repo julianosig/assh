@@ -54,6 +54,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The README says how to use `assh-linux-x86_64` as the client on a Linux
+  x86_64 computer, and what only the macOS client does.
 - Mirroring a port with `t` asks, after the port on the server, for the
   port on this computer, suggesting the same one. If it is taken, the next
   free one above it is used, and asking for it again tries it again. A
