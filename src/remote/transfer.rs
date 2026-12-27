@@ -96,7 +96,8 @@ pub fn send(path: &Path) -> Result<()> {
     Ok(())
 }
 pub async fn upload(config: &Config, host: &str, path: &Path) -> Result<String> {
-    if !path.is_file() {
+    // Asked without blocking: a pasted path may be on a slow network mount.
+    if !tokio::fs::metadata(path).await.is_ok_and(|m| m.is_file()) {
         bail!((i18n::t().msg.select_regular_file)(
             &path.display().to_string()
         ));
@@ -411,6 +412,18 @@ pub fn copy_download(_path: &Path) -> Result<bool> {
 #[cfg(test)]
 mod download_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_a_regular_file_is_uploaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::default();
+        // Refused before any connection: nothing here reaches ssh.
+        for path in [dir.path().to_owned(), dir.path().join("missing")] {
+            let error = upload(&config, "dev", &path).await.unwrap_err();
+            let expected = (i18n::t().msg.select_regular_file)(&path.display().to_string());
+            assert_eq!(error.to_string(), expected);
+        }
+    }
 
     #[test]
     fn a_taken_name_gets_a_number_before_its_extension() {
