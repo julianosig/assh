@@ -19,7 +19,7 @@
 				<h3 class="mt-4 text-lg font-semibold tracking-tight">{item.title}</h3>
 				<dl class="mt-3 space-y-2 text-sm leading-relaxed">
 					<div class="flex gap-3">
-						<dt class="w-9 shrink-0 font-mono text-xs leading-6 text-muted/70">{c.before}</dt>
+						<dt class="w-9 shrink-0 font-mono text-xs leading-6 text-muted">{c.before}</dt>
 						<dd class="text-muted line-through decoration-muted/40">{item.before}</dd>
 					</div>
 					<div class="flex gap-3">
