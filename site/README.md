@@ -54,7 +54,9 @@ kept.
 The tunnel is managed remotely in Cloudflare (Zero Trust → Networks →
 Tunnels) with public hostnames `assh.space` and `www.assh.space` pointing to
 `http://127.0.0.1:4310`, and proxied CNAME records to
-`TUNNEL_ID.cfargotunnel.com`. Its token goes to the server through standard
+`TUNNEL_ID.cfargotunnel.com`. The zone has _Always Use HTTPS_ on and a
+redirect rule sending `www.assh.space/PATH` to `https://assh.space/PATH`
+with a 301. Its token goes to the server through standard
 input, never as an argument:
 
 ```sh
