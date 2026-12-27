@@ -872,6 +872,13 @@ async fn run_inner(
                         }
                     }
                     b'r' => {
+                        // The alias may name another server now: uploads
+                        // must follow the terminal there. Not under an
+                        // upload, which would be cut.
+                        if pending.is_none() {
+                            crate::remote::mux::discard(config, &saved.host);
+                            crate::remote::mux::warm(config, &saved.host);
+                        }
                         session.process = None;
                         session.attached = false;
                         retry_at = Instant::now();
