@@ -128,9 +128,9 @@ fn connect(config: &Config, host: &str, start: bool) -> Option<PathBuf> {
         let mut masters = lock();
         if matches!(masters.get(&key), Some(State::Starting)) {
             masters.insert(key, state);
-        } else if let State::Up { child, .. } = state {
+        } else if let State::Up { child, socket, .. } = state {
             // Forgotten meanwhile: the aliases changed under it.
-            end(&child);
+            end(&child, socket);
         }
     });
     None
@@ -219,9 +219,18 @@ fn socket_path(temp: &Path, uid: u32, pid: u32, number: u64) -> Option<PathBuf> 
     Some(socket)
 }
 
-fn end(child: &tokio::process::Child) {
+/// Ends a shared connection and removes its socket, which a killed ssh
+/// leaves behind.
+fn end(child: &tokio::process::Child, socket: PathBuf) {
     if let Some(pid) = child.id() {
         crate::platform::kill_process_group(pid);
+    }
+    let remove = move || {
+        let _ = std::fs::remove_file(socket);
+    };
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => drop(runtime.spawn_blocking(remove)),
+        Err(_) => remove(),
     }
 }
 
@@ -232,8 +241,8 @@ pub fn discard(config: &Config, host: &str) {
         return;
     };
     let mut masters = lock();
-    if let Some(State::Up { child, .. }) = masters.get(&key) {
-        end(child);
+    if let Some(State::Up { child, socket, .. }) = masters.get(&key) {
+        end(child, socket.clone());
         masters.insert(
             key,
             State::Down {
@@ -248,8 +257,8 @@ pub fn discard(config: &Config, host: &str) {
 /// now name other servers.
 pub fn forget_all() {
     for (_, state) in lock().drain() {
-        if let State::Up { child, .. } = state {
-            end(&child);
+        if let State::Up { child, socket, .. } = state {
+            end(&child, socket);
         }
     }
 }
