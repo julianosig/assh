@@ -258,6 +258,11 @@ pub(crate) async fn send(
     };
     group.0 = None;
     let (reply, diagnostics) = drained(reply, diagnostics).await;
+    // The last count may come in just as ssh exits: once stderr is read
+    // to its end, it is there.
+    if let (Some(progress), Some(done)) = (progress, *counts.borrow()) {
+        progress.update(|upload| upload.done = done);
+    }
     if !status.success() {
         bail!((t.msg.upload_failed)(diagnostics.trim()));
     }
