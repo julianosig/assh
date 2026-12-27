@@ -335,6 +335,28 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn an_ended_connection_takes_its_group_and_socket_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("1-1");
+        std::fs::write(&socket, "").unwrap();
+        let mut command = std::process::Command::new("/bin/sh");
+        command.args(["-c", "sleep 30 & wait"]);
+        crate::platform::detach_session(&mut command);
+        let mut child = tokio::process::Command::from(command).spawn().unwrap();
+        end(&child, socket.clone());
+        let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!status.success());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while socket.exists() {
+            assert!(Instant::now() < deadline, "the socket stayed");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     #[test]
     fn nothing_is_shared_with_a_server_that_was_never_warmed() {
         let config = Config::default();
