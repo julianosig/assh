@@ -267,7 +267,7 @@ pub(crate) async fn send(
     let status = loop {
         // Watched until every byte is both sent and counted: a count that
         // runs ahead of what was sent does not stop the watch.
-        let owed = !written || done < total;
+        let owed = !written || write_error.is_some() || done < total;
         tokio::select! {
             result = &mut writer, if !written => {
                 written = true;
@@ -389,6 +389,20 @@ mod tests {
         assert_eq!(*rx.borrow(), Some(10));
         assert!(diagnostics.starts_with("noise\n"));
         assert!(diagnostics.len() <= DIAGNOSTICS_MAX + 2);
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_never_waits_forever_on_an_agent_that_claims_it_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let payload = file(dir.path(), &vec![b'x'; 4 << 20]);
+        // Counts everything at once, stops reading and stays.
+        let command = fake(
+            dir.path(),
+            "echo 'assh-progress 0' >&2; echo 'assh-progress 4194304' >&2; exec 0<&-; sleep 30",
+        );
+        let started = Instant::now();
+        assert!(send(command, &payload, 4 << 20, None, STALL).await.is_err());
+        assert!(started.elapsed() < Duration::from_secs(15));
     }
 
     #[tokio::test]
