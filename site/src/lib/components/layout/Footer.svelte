@@ -26,7 +26,7 @@
 	]);
 </script>
 
-<footer class="mt-10 overflow-hidden border-t border-line">
+<footer class="mt-10 overflow-hidden">
 	<div class="mx-auto grid w-[min(72rem,calc(100%-2.5rem))] grid-cols-2 gap-8 pt-14 sm:grid-cols-4">
 		{#each columns as column (column.title)}
 			<nav aria-label={column.title}>
