@@ -1,4 +1,5 @@
 import type { Dictionary } from '../types.ts';
+import { features } from './features.ts';
 
 export const en: Dictionary = {
 	htmlLang: 'en',
@@ -39,72 +40,7 @@ export const en: Dictionary = {
 		copied: 'Copied',
 		failed: 'Copy failed'
 	},
-	compare: {
-		eyebrow: 'SSH + ASSH',
-		title: 'Keep SSH. Add what it never had.',
-		before: 'SSH',
-		after: '+ ASSH',
-		items: [
-			{
-				icon: 'unplug',
-				title: 'Sessions that survive',
-				before: 'Connects you to the server.',
-				after: 'Keeps the session alive when the connection drops.'
-			},
-			{
-				icon: 'server',
-				title: 'Nothing to set up',
-				before: 'Opens a shell on any server.',
-				after: 'Makes it last, with no tmux and no root.'
-			},
-			{
-				icon: 'window',
-				title: 'One window, every server',
-				before: 'One connection per terminal.',
-				after: 'Every server in numbered tabs: Ctrl+B and a number.'
-			},
-			{
-				icon: 'paste',
-				title: 'Paste files and images',
-				before: 'Carries what you type.',
-				after: 'Carries what you copy too: Ctrl+B p uploads it.'
-			},
-			{
-				icon: 'download',
-				title: 'Browse and download',
-				before: 'Runs commands on the server.',
-				after: "Browses the server's folders: Ctrl+B g downloads."
-			},
-			{
-				icon: 'network',
-				title: 'Ports with one key',
-				before: 'Forwards ports with -L.',
-				after: 'Press t and type the port; it remembers.'
-			}
-		]
-	},
-	security: {
-		eyebrow: 'Safe by default',
-		title: 'Your secrets stay sealed',
-		items: [
-			{ icon: 'vault', title: 'Encrypted vault', text: 'XChaCha20-Poly1305 with an Argon2id key.' },
-			{
-				icon: 'quantum',
-				title: 'Post-quantum',
-				text: 'With OpenSSH 9+ on both ends, key exchange is post-quantum; the vault uses only 256-bit symmetric keys.'
-			},
-			{
-				icon: 'timer',
-				title: 'Locks itself',
-				text: 'After five idle minutes; sessions keep running.'
-			},
-			{
-				icon: 'backup',
-				title: 'Encrypted backups',
-				text: 'Sealed on your machine before Cloudflare R2.'
-			}
-		]
-	},
+	features,
 	footer: {
 		product: 'Product',
 		developers: 'Developers',

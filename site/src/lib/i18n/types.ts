@@ -1,4 +1,5 @@
 import type { IconName } from '../icons.ts';
+import type { Motif } from './motifs.ts';
 
 export interface Badge {
 	icon: IconName;
@@ -6,18 +7,17 @@ export interface Badge {
 	rest: string;
 }
 
-/** One everyday task: what ssh already gives, and what assh adds on top. */
-export interface Comparison {
-	icon: IconName;
-	title: string;
-	before: string;
-	after: string;
-}
-
-export interface Point {
-	icon: IconName;
+/** A card in the moving rows: an illustration, a title and one sentence. */
+export interface Feature {
+	motif: Motif;
 	title: string;
 	text: string;
+}
+
+/** One moving row of cards; the name is read by screen readers only. */
+export interface FeatureRow {
+	name: string;
+	items: Feature[];
 }
 
 export type FooterLink = 'features' | 'install' | 'docs' | 'releases' | 'changelog' | 'repo';
@@ -55,8 +55,7 @@ export interface Dictionary {
 		copied: string;
 		failed: string;
 	};
-	compare: { eyebrow: string; title: string; before: string; after: string; items: Comparison[] };
-	security: { eyebrow: string; title: string; items: Point[] };
+	features: { eyebrow: string; title: string; pause: string; play: string; rows: FeatureRow[] };
 	footer: {
 		product: string;
 		developers: string;

@@ -16,17 +16,17 @@ npm start         # serves build/ like production, on 127.0.0.1:4310
 
 ## Layout
 
-| Path                                         | What lives there                                                                 |
-| -------------------------------------------- | -------------------------------------------------------------------------------- |
-| `src/lib/config.ts`                          | Every external address and the install command, once                             |
-| `static/install.sh`                          | The installer behind `curl -fsSL https://assh.space/install.sh \| sh`            |
-| `src/lib/i18n/`                              | All visible text: `types.ts` is the contract, one folder per language            |
-| `src/lib/icons.ts`                           | Every icon the page draws (Lucide), by name                                      |
-| `src/lib/brand/mark.svg`, `scripts/icons.sh` | The logo, and the script that makes every favicon and app icon from it           |
-| `src/lib/components/`                        | `layout` (header, footer, SEO, logo), `home` (page sections), `ui` (small parts) |
-| `src/routes/[[lang=lang]]/`                  | The one page; `src/params.ts` accepts `pt-br`                                    |
-| `server.js`, `server/`                       | Production entry: adapter-node's handler plus security headers                   |
-| `deploy/`                                    | Provisioning, setup and release scripts; `remote/` runs on the server            |
+| Path                                         | What lives there                                                                                                                         |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/lib/config.ts`                          | Every external address and the install command, once                                                                                     |
+| `static/install.sh`                          | The installer behind `curl -fsSL https://assh.space/install.sh \| sh`                                                                    |
+| `src/lib/i18n/`                              | All visible text: `types.ts` is the contract, one folder per language                                                                    |
+| `src/lib/icons.ts`                           | Every icon the page draws (Lucide), by name                                                                                              |
+| `src/lib/brand/mark.svg`, `scripts/icons.sh` | The logo, and the script that makes every favicon and app icon from it                                                                   |
+| `src/lib/components/`                        | `layout` (header, footer, SEO, logo), `home` (page sections, the moving feature rows), `motifs` (card illustrations), `ui` (small parts) |
+| `src/routes/[[lang=lang]]/`                  | The one page; `src/params.ts` accepts `pt-br`                                                                                            |
+| `server.js`, `server/`                       | Production entry: adapter-node's handler plus security headers                                                                           |
+| `deploy/`                                    | Provisioning, setup and release scripts; `remote/` runs on the server                                                                    |
 
 Rules: text goes in `src/lib/i18n/` in both languages (a test fails when
 they differ in shape); routes are linked through `resolve()` and outside

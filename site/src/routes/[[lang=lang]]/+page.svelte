@@ -2,10 +2,9 @@
 	import Footer from '#lib/components/layout/Footer.svelte';
 	import Header from '#lib/components/layout/Header.svelte';
 	import Seo from '#lib/components/layout/Seo.svelte';
-	import Compare from '#lib/components/home/Compare.svelte';
+	import Features from '#lib/components/home/Features.svelte';
 	import Hero from '#lib/components/home/Hero.svelte';
 	import Install from '#lib/components/home/Install.svelte';
-	import Security from '#lib/components/home/Security.svelte';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -28,11 +27,10 @@
 
 <Header locale={data.locale} {t} />
 
-<main id="main" tabindex="-1" class="outline-none">
+<main id="main" tabindex="-1" class="overflow-x-clip outline-none">
 	<Hero {t} />
 	<Install {t} />
-	<Compare {t} />
-	<Security {t} />
+	<Features {t} />
 </main>
 
 <Footer locale={data.locale} {t} />

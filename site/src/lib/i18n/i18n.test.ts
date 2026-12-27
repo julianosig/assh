@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { dictionary, homePath, localeFrom, localeOfPath, locales, pageUrl } from './index.ts';
 import { icons } from '../icons.ts';
+import { motifs } from './motifs.ts';
 
 /** Every key path and array length, so languages cannot drift apart. */
 function shape(value: unknown, path = ''): string[] {
@@ -27,11 +28,13 @@ describe('dictionaries', () => {
 		}
 	});
 
-	it('only use icons that exist', () => {
+	it('only use icons and illustrations that exist', () => {
 		for (const locale of locales) {
 			const t = dictionary(locale);
-			const used = [...t.hero.badges, ...t.compare.items, ...t.security.items].map((i) => i.icon);
-			for (const name of used) expect(Object.keys(icons)).toContain(name);
+			for (const badge of t.hero.badges) expect(Object.keys(icons)).toContain(badge.icon);
+			for (const row of t.features.rows) {
+				for (const item of row.items) expect(motifs).toContain(item.motif);
+			}
 		}
 	});
 });
