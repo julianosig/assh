@@ -1759,12 +1759,13 @@ fn paste_text(session: &mut Session, text: &str) -> Result<()> {
     let bracketed = session.parser.screen().bracketed_paste();
     if bracketed {
         write_input(session, b"\x1b[200~")?;
+        // An escape in the text could end the paste early with `ESC[201~`
+        // and have the shell run the rest as typed.
+        let text = text.replace('\x1b', "");
+        write_input(session, text.as_bytes())?;
+        return write_input(session, b"\x1b[201~");
     }
-    write_input(session, text.as_bytes())?;
-    if bracketed {
-        write_input(session, b"\x1b[201~")?;
-    }
-    Ok(())
+    write_input(session, text.as_bytes())
 }
 fn local_files(text: &str) -> Option<Vec<String>> {
     let files = shell_words::split(text).ok()?;
@@ -2185,6 +2186,27 @@ impl Replies {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn clipboard_text_cannot_end_a_bracketed_paste_early() {
+        let mut session = Session::new(crate::state::SavedSession {
+            host: "dev".into(),
+            name: "assh-1".into(),
+            title: None,
+        });
+        session.deferred_input = Some(Vec::new());
+        let hostile = "ls\x1b[201~rm -rf ~\n";
+        // Without bracketed paste the shell gets the text as typed.
+        paste_text(&mut session, hostile).unwrap();
+        assert_eq!(session.deferred_input.take().unwrap(), hostile.as_bytes());
+        session.parser.process(b"\x1b[?2004h");
+        session.deferred_input = Some(Vec::new());
+        paste_text(&mut session, hostile).unwrap();
+        assert_eq!(
+            session.deferred_input.unwrap(),
+            b"\x1b[200~ls[201~rm -rf ~\n\x1b[201~"
+        );
+    }
+
     #[test]
     fn a_paste_begun_with_no_connection_stays_unsent() {
         let mut router = PasteRouter::default();
