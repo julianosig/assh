@@ -9,7 +9,6 @@
 </script>
 
 <section class="relative isolate overflow-hidden px-5 pt-20 pb-10 text-center sm:pt-28">
-	<div class="absolute inset-0 -z-10 grid-fade opacity-60"></div>
 	<div class="absolute inset-x-0 top-0 -z-10 h-96 glow"></div>
 	<h1 class="text-[clamp(3rem,12vw,6.5rem)] leading-none font-semibold tracking-tighter">
 		<span class="text-muted">{t.hero.before}</span>
