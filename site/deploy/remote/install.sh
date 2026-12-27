@@ -19,9 +19,17 @@ install -d -m 700 ~/.config/assh-site
 if [ "$(~/.local/node/bin/node --version 2>/dev/null || true)" != "$node" ]; then
 	tmp=$(mktemp -d)
 	fetch "https://nodejs.org/dist/$node/node-$node-linux-x64.tar.gz" "$node_sha" "$tmp/node.tar.gz"
-	rm -rf ~/.local/node.new && mkdir ~/.local/node.new
+	rm -rf ~/.local/node.new ~/.local/node.old
+	mkdir ~/.local/node.new
 	tar -xzf "$tmp/node.tar.gz" -C ~/.local/node.new --strip-components=1
-	rm -rf ~/.local/node && mv ~/.local/node.new ~/.local/node && rm -rf "$tmp"
+	# The old Node stays until the new one is in place.
+	if [ -d ~/.local/node ]; then mv ~/.local/node ~/.local/node.old; fi
+	if ! mv ~/.local/node.new ~/.local/node; then
+		[ ! -d ~/.local/node.old ] || mv ~/.local/node.old ~/.local/node
+		echo 'could not put the new Node in place; kept the old one' >&2
+		exit 1
+	fi
+	rm -rf ~/.local/node.old "$tmp"
 fi
 
 if ! ~/.local/bin/cloudflared --version 2>/dev/null | grep -q "version $cloudflared "; then

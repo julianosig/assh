@@ -7,10 +7,17 @@ loginctl enable-linger assh
 runuser -u assh -- sh -c '
 	set -eu
 	umask 077
-	[ ! -L ~/.ssh ] && mkdir -p ~/.ssh && chmod 700 ~/.ssh
 	keys=~/.ssh/authorized_keys
-	[ ! -L "$keys" ] || { echo "$keys is a link" >&2; exit 1; }
-	touch "$keys" && chmod 600 "$keys"
+	for path in ~/.ssh "$keys"; do
+		if [ -L "$path" ]; then
+			echo "$path is a link; refusing to follow it" >&2
+			exit 1
+		fi
+	done
+	mkdir -p ~/.ssh
+	chmod 700 ~/.ssh
+	touch "$keys"
+	chmod 600 "$keys"
 	grep -qxF "$1" "$keys" || printf "%s\n" "$1" >>"$keys"
 ' sh "$1"
 echo 'user assh ready'
