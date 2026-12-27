@@ -3,7 +3,7 @@
 // every response have to be added here.
 import { createServer } from 'node:http';
 import { handler } from './build/handler.js';
-import { port, securityHeaders } from './server/headers.js';
+import { extraType, port, securityHeaders } from './server/headers.js';
 
 const host = process.env.HOST || '127.0.0.1';
 const listenPort = port(process.env.PORT, 4310);
@@ -11,6 +11,8 @@ const headers = securityHeaders();
 
 const server = createServer((req, res) => {
 	for (const [name, value] of headers) res.setHeader(name, value);
+	const type = extraType(req.url);
+	if (type) res.setHeader('Content-Type', type);
 	handler(req, res, () => {
 		res.statusCode = 404;
 		res.end('Not found');

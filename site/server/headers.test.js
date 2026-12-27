@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { port, securityHeaders } from './headers.js';
+import { extraType, port, securityHeaders } from './headers.js';
 
 describe('securityHeaders', () => {
 	const headers = new Map(securityHeaders());
@@ -24,4 +24,15 @@ describe('port', () => {
 	it.each(['', 'abc', '0', '70000', '43.1', undefined])('falls back for %s', (value) =>
 		expect(port(value, 4310)).toBe(4310)
 	);
+});
+
+describe('extraType', () => {
+	it('shows shell scripts as text', () => {
+		expect(extraType('/install.sh')).toBe('text/plain; charset=utf-8');
+		expect(extraType('/install.sh?v=1')).toBe('text/plain; charset=utf-8');
+	});
+	it('leaves everything else to the static server', () => {
+		expect(extraType('/')).toBeUndefined();
+		expect(extraType('/favicon.ico')).toBeUndefined();
+	});
 });

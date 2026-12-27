@@ -26,3 +26,12 @@ export function port(value, fallback) {
 	const number = Number(value);
 	return Number.isInteger(number) && number > 0 && number < 65536 ? number : fallback;
 }
+
+/**
+ * Content type for files the static server cannot name, so a browser shows
+ * install.sh as text instead of downloading it.
+ * @param {string | undefined} url
+ */
+export function extraType(url) {
+	return url?.split('?')[0]?.endsWith('.sh') ? 'text/plain; charset=utf-8' : undefined;
+}
