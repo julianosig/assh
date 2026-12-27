@@ -2,15 +2,9 @@
 	let { class: className = 'size-7' }: { class?: string } = $props();
 </script>
 
-<!-- A prompt chevron and cursor: the mark of a terminal that stays. -->
-<svg viewBox="0 0 32 32" class={className} aria-hidden="true">
-	<rect x="1.5" y="3.5" width="29" height="25" rx="6" class="fill-surface stroke-line" />
-	<path
-		d="m8 11 6 5-6 5"
-		class="fill-none stroke-accent"
-		stroke-width="2.6"
-		stroke-linecap="round"
-		stroke-linejoin="round"
-	/>
-	<rect x="16" y="19" width="8" height="2.6" rx="1.3" class="animate-blink fill-session" />
+<!-- The assh mark: a prompt whose cursor loops back, as a session returns.
+     Same paths as src/lib/brand/mark.svg, coloured by the theme. -->
+<svg viewBox="0 0 64 64" class={className} aria-hidden="true">
+	<path class="fill-ink" d="M4 8h12l20 20-20 20H4l20-20Z" />
+	<path class="fill-accent" d="M36 36h12a12 12 0 0 1 0 24H8a4 4 0 0 1 0-8h40a4 4 0 0 0 0-8H36Z" />
 </svg>
