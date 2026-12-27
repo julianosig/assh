@@ -569,9 +569,15 @@ mod tests {
             format!("127.0.0.1:{}:127.0.0.1:{port}", port + 2)
         );
         mirror.saved().unwrap().validate().unwrap();
+        // Once they let go, the ports are free again. Checked without them:
+        // tests running alongside may be given a port just let go of.
         held.clear();
-        assert_eq!(choose_port(port, None, &[]).unwrap(), port);
-        assert_eq!(choose_port(port, Some(port + 2), &[]).unwrap(), port + 2);
+        let free = |_| Ok(());
+        assert_eq!(choose_port_with(port, None, &[], free).unwrap(), port);
+        assert_eq!(
+            choose_port_with(port, Some(port + 2), &[], free).unwrap(),
+            port + 2
+        );
         let restored = ManagedTunnel::mirror(mirror.saved().unwrap());
         assert_eq!(restored.saved().unwrap().local_port, Some(port + 2));
     }
