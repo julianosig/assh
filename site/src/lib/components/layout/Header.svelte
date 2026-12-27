@@ -4,6 +4,7 @@
 	import type { Dictionary } from '#lib/i18n/types.ts';
 	import GitHub from '../ui/GitHub.svelte';
 	import HomeLink from '../ui/HomeLink.svelte';
+	import Icon from '../ui/Icon.svelte';
 	import Link from '../ui/Link.svelte';
 	import LangSwitch from './LangSwitch.svelte';
 	import Logo from './Logo.svelte';
@@ -11,9 +12,9 @@
 	let { locale, t }: { locale: Locale; t: Dictionary } = $props();
 
 	const nav = $derived([
-		{ href: '#servers', label: t.nav.features },
-		{ href: '#install', label: t.nav.install },
-		{ href: links.readme, label: t.nav.docs }
+		{ href: '#features', label: t.nav.features, icon: 'features' },
+		{ href: '#install', label: t.nav.install, icon: 'terminal' },
+		{ href: links.readme, label: t.nav.docs, icon: 'book' }
 	] as const);
 </script>
 
@@ -33,8 +34,9 @@
 			{#each nav as item (item.href)}
 				<Link
 					href={item.href}
-					class="rounded-lg px-3 py-1.5 text-sm text-muted transition-colors hover:bg-wash hover:text-ink"
+					class="flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm text-muted transition-colors hover:bg-wash hover:text-ink"
 				>
+					<Icon name={item.icon} class="size-4 text-accent" />
 					{item.label}
 				</Link>
 			{/each}

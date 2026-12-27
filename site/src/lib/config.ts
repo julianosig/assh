@@ -18,5 +18,5 @@ export const links = {
 	download: `${repo}/releases/latest/download`
 } as const;
 
-/** Tools assh is built on, shown as chips under the install block. */
-export const stack = ['Rust', 'Tokio', 'Ratatui', 'OpenSSH', 'XChaCha20', 'Cloudflare R2'] as const;
+/** The one line visitors paste into a terminal; it runs static/install.sh. */
+export const installCommand = 'curl -fsSL https://assh.space/install.sh | sh';

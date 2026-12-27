@@ -1,14 +1,13 @@
 import type { Dictionary } from '../types.ts';
-import { sections } from './sections.ts';
 
 export const en: Dictionary = {
 	htmlLang: 'en',
 	ogLocale: 'en_US',
 	languageName: 'English',
 	meta: {
-		title: 'assh: SSH terminals that survive a closed laptop',
+		title: 'assh: ssh, evolved',
 		description:
-			'An SSH workspace in one Rust binary: tabs that reattach, files pasted into the remote shell, ports mirrored with one key and a sealed vault. No root, no sudo, no tmux on the server.'
+			'The ssh you already use, evolved: sessions that survive dropped connections, files pasted straight to the server and ports with one key. Runs on your OpenSSH and ~/.ssh/config. No root on servers.'
 	},
 	nav: {
 		skip: 'Skip to content',
@@ -20,39 +19,85 @@ export const en: Dictionary = {
 		language: 'Language'
 	},
 	hero: {
-		before: 'SSH terminals that survive',
-		words: ['a closed laptop', 'dropped Wi-Fi', 'a client restart', 'a new network'],
-		badges: [
-			{ strong: 'Open source', rest: 'MIT' },
-			{ strong: 'No root', rest: 'no sudo, no tmux' },
-			{ strong: 'Sealed vault', rest: 'XChaCha20 + Argon2id' }
-		],
+		before: 'ssh,',
+		accent: 'evolved.',
 		summary:
-			'assh keeps your shells running on the server, reattaches every tab when you come back, pastes files straight into the remote prompt and mirrors ports with one key. One binary is both the client and the agent it installs for you.'
+			'Same OpenSSH, same ~/.ssh/config. Now your sessions survive drops, files paste straight to the server and ports open with one key.',
+		badges: [
+			{ icon: 'license', strong: 'Open source', rest: 'MIT' },
+			{ icon: 'terminal', strong: 'Your OpenSSH', rest: '~/.ssh/config' },
+			{ icon: 'no-root', strong: 'No root', rest: 'on servers' }
+		]
 	},
 	install: {
 		heading: 'Install',
-		targets: 'macOS arm64 · Linux x86_64',
-		tabs: { macos: 'macOS', linux: 'Linux', source: 'Source' },
-		notes: {
-			macos:
-				'The macOS client carries a static Linux agent and installs it on your servers by itself.',
-			linux: 'Static binary: runs on any distribution with OpenSSH. Hosts come from ~/.ssh/config.',
-			source:
-				'Needs Rust. To carry the Linux agent inside a macOS build, use scripts/package-macos.sh (Zig).'
-		},
+		caption: 'macOS (Apple Silicon) and Linux x86_64 · installs to ~/.local/bin, no sudo',
+		source: 'Source on GitHub',
 		copy: 'Copy',
 		copied: 'Copied',
 		failed: 'Copy failed'
 	},
-	requirements: {
-		client: 'Client',
-		server: 'Server',
-		clientItems: ['macOS arm64', 'Linux x86_64', 'OpenSSH'],
-		serverItems: ['Linux x86_64', 'SSH login', 'No root'],
-		builtWith: 'Built with'
+	compare: {
+		eyebrow: 'ssh vs assh',
+		title: 'Everything you already do, minus the pain',
+		before: 'ssh',
+		after: 'assh',
+		items: [
+			{
+				icon: 'unplug',
+				title: 'Sessions that survive',
+				before: 'Wi-Fi drops and the shell dies with it.',
+				after: 'The shell keeps running; the tab comes back.'
+			},
+			{
+				icon: 'server',
+				title: 'Nothing to set up',
+				before: 'tmux or screen on every server, by hand.',
+				after: 'An agent goes over SSH by itself. No root.'
+			},
+			{
+				icon: 'window',
+				title: 'One window, every server',
+				before: 'A terminal window per server.',
+				after: 'Numbered tabs: Ctrl+B and the number.'
+			},
+			{
+				icon: 'paste',
+				title: 'Paste files and images',
+				before: 'scp in another tab just to send a screenshot.',
+				after: 'Ctrl+B p uploads it and types the path.'
+			},
+			{
+				icon: 'download',
+				title: 'Browse and download',
+				before: 'scp back, guessing the remote path.',
+				after: "Ctrl+B g browses the server's folders."
+			},
+			{
+				icon: 'network',
+				title: 'Ports with one key',
+				before: 'ssh -L 5432:localhost:5432 from memory.',
+				after: 'Press t, type the port. Taken? The next free one.'
+			}
+		]
 	},
-	sections,
+	security: {
+		eyebrow: 'Safe by default',
+		title: 'Your secrets stay sealed',
+		items: [
+			{ icon: 'vault', title: 'Encrypted vault', text: 'XChaCha20-Poly1305 with an Argon2id key.' },
+			{
+				icon: 'timer',
+				title: 'Locks itself',
+				text: 'After five idle minutes; sessions keep running.'
+			},
+			{
+				icon: 'backup',
+				title: 'Encrypted backups',
+				text: 'Sealed on your machine before Cloudflare R2.'
+			}
+		]
+	},
 	footer: {
 		product: 'Product',
 		developers: 'Developers',
@@ -67,7 +112,6 @@ export const en: Dictionary = {
 			repo: 'GitHub',
 			license: 'MIT license',
 			issues: 'Issues'
-		},
-		rights: 'Open source under the MIT license.'
+		}
 	}
 };

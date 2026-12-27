@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { links, site } from '#lib/config.ts';
+	import { links } from '#lib/config.ts';
 	import { dictionary, locales, type Locale } from '#lib/i18n/index.ts';
 	import type { Dictionary, FooterExtra, FooterLink } from '#lib/i18n/types.ts';
 	import HomeLink from '../ui/HomeLink.svelte';
@@ -9,7 +9,7 @@
 	let { locale, t }: { locale: Locale; t: Dictionary } = $props();
 
 	const href: Record<FooterLink | FooterExtra, `https://${string}` | `#${string}`> = {
-		features: '#servers',
+		features: '#features',
 		install: '#install',
 		docs: links.readme,
 		releases: links.releases,
@@ -60,11 +60,5 @@
 			</ul>
 		</nav>
 	</div>
-	<p
-		class="mx-auto mt-12 w-[min(72rem,calc(100%-2.5rem))] border-t border-line pt-6 font-mono text-xs text-muted"
-	>
-		© {site.year}
-		{site.name} · {t.footer.rights}
-	</p>
 	<Wordmark />
 </footer>

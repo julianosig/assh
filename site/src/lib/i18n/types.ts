@@ -1,23 +1,23 @@
-import type { Platform } from '../install.ts';
-import type { Motif } from './motifs.ts';
-
-export interface Card {
-	motif: Motif;
-	title: string;
-	text: string;
-}
-
-export interface FeatureSection {
-	id: 'servers' | 'keyboard' | 'security';
-	eyebrow: string;
-	title: string;
-	lead: string;
-	cards: Card[];
-}
+import type { IconName } from '../icons.ts';
 
 export interface Badge {
+	icon: IconName;
 	strong: string;
 	rest: string;
+}
+
+/** One everyday task: how plain ssh does it, and how assh does. */
+export interface Comparison {
+	icon: IconName;
+	title: string;
+	before: string;
+	after: string;
+}
+
+export interface Point {
+	icon: IconName;
+	title: string;
+	text: string;
 }
 
 export type FooterLink = 'features' | 'install' | 'docs' | 'releases' | 'changelog' | 'repo';
@@ -38,30 +38,22 @@ export interface Dictionary {
 		docs: string;
 		language: string;
 	};
-	hero: { before: string; words: string[]; badges: Badge[]; summary: string };
+	hero: { before: string; accent: string; summary: string; badges: Badge[] };
 	install: {
 		heading: string;
-		targets: string;
-		tabs: Record<Platform, string>;
-		notes: Record<Platform, string>;
+		caption: string;
+		source: string;
 		copy: string;
 		copied: string;
 		failed: string;
 	};
-	requirements: {
-		client: string;
-		server: string;
-		clientItems: string[];
-		serverItems: string[];
-		builtWith: string;
-	};
-	sections: FeatureSection[];
+	compare: { eyebrow: string; title: string; before: string; after: string; items: Comparison[] };
+	security: { eyebrow: string; title: string; items: Point[] };
 	footer: {
 		product: string;
 		developers: string;
 		project: string;
 		language: string;
 		labels: Record<FooterLink | FooterExtra, string>;
-		rights: string;
 	};
 }

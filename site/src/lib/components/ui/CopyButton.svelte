@@ -1,4 +1,7 @@
 <script lang="ts">
+	import Check from '@lucide/svelte/icons/check';
+	import Copy from '@lucide/svelte/icons/copy';
+
 	let { text, labels }: { text: string; labels: { copy: string; copied: string; failed: string } } =
 		$props();
 
@@ -22,20 +25,12 @@
 <button
 	type="button"
 	onclick={copy}
-	class="flex shrink-0 items-center gap-1.5 self-end rounded-lg bg-accent px-3 py-1.5 font-mono text-xs font-semibold tracking-wider text-paper uppercase transition hover:brightness-110 sm:self-auto"
+	class="flex shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3 py-2 font-mono text-xs font-semibold tracking-wider text-paper uppercase transition hover:brightness-110"
 >
-	<svg
-		viewBox="0 0 16 16"
-		class="size-3.5 fill-none stroke-current"
-		stroke-width="1.6"
-		aria-hidden="true"
-	>
-		{#if status === 'copied'}
-			<path d="m3 8.5 3 3 7-7" stroke-linecap="round" stroke-linejoin="round" />
-		{:else}
-			<rect x="5" y="5" width="8.5" height="8.5" rx="1.5" />
-			<path d="M3 10.5V4a1.5 1.5 0 0 1 1.5-1.5H11" />
-		{/if}
-	</svg>
+	{#if status === 'copied'}
+		<Check class="size-3.5" aria-hidden="true" />
+	{:else}
+		<Copy class="size-3.5" aria-hidden="true" />
+	{/if}
 	<span aria-live="polite">{label}</span>
 </button>

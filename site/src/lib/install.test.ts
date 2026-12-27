@@ -1,88 +1,98 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
 	chmodSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	readdirSync,
-	realpathSync,
+	symlinkSync,
 	writeFileSync
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { commands, platforms } from './install.ts';
 
-/** Runs a platform's commands with fake tools; `checksum` decides the verdict. */
-function run(platform: 'macos' | 'linux', checksum: 0 | 1) {
-	const dir = mkdtempSync(join(tmpdir(), 'assh-install-'));
-	const [bin, home, temp, start] = [
-		join(dir, 'bin'),
-		join(dir, 'home'),
-		join(dir, 'tmp'),
-		join(dir, 'start')
-	];
-	const log = join(dir, 'log');
-	const fake = (file: string, body: string) => {
-		const name = file.split('/').pop();
-		writeFileSync(file, `#!/bin/sh\necho "${name} $*" >> "${log}"\n${body}\n`);
-		chmodSync(file, 0o755);
-	};
-	for (const d of [bin, temp, start, join(home, '.local/bin')]) mkdirSync(d, { recursive: true });
-	// The manifest lists both assets, so the filter has to pick the right one.
-	const manifest = 'printf "%s  assh-macos-arm64\\n%s  assh-linux-x86_64\\n" aaa bbb';
-	fake(join(bin, 'curl'), `f=\${2##*/}; [ "$f" = SHA256SUMS ] && ${manifest} > "$f" || touch "$f"`);
-	// macOS mktemp ignores TMPDIR; this one makes the cleanup observable.
-	fake(join(bin, 'mktemp'), 'mkdir "$TMPDIR/work" && echo "$TMPDIR/work"');
-	const verify = `sed 's/^/checked /' >> "${log}"; exit ${checksum}`;
-	for (const tool of ['shasum', 'sha256sum']) fake(join(bin, tool), verify);
-	fake(join(bin, 'install'), '');
-	// An older assh already installed must not run when the new one fails.
-	fake(join(home, '.local/bin/assh'), `echo "assh ran in $(pwd)" >> "${log}"`);
-	const env = { PATH: `${bin}:/usr/bin:/bin`, HOME: home, TMPDIR: temp };
-	const result = spawnSync('/bin/sh', ['-c', commands(platform).join('\n')], { cwd: start, env });
-	const calls = existsSync(log) ? readFileSync(log, 'utf8') : '';
-	return { status: result.status, calls, leftovers: readdirSync(temp), start: realpathSync(start) };
+const script = resolve(import.meta.dirname, '../../static/install.sh');
+const assets = ['assh-macos-arm64', 'assh-linux-x86_64'];
+
+interface Setup {
+	system: string;
+	machine: string;
+	corrupt?: boolean;
 }
 
-describe('install commands', () => {
-	it.each(['macos', 'linux'] as const)(
-		'%s: a bad checksum installs and runs nothing',
-		(platform) => {
-			const { status, calls, leftovers } = run(platform, 1);
-			expect(status).not.toBe(0);
-			expect(calls).toMatch(/^(shasum|sha256sum) /m);
-			expect(calls).not.toMatch(/^install /m);
-			expect(calls).not.toMatch(/assh ran/);
-			expect(leftovers).toEqual([]);
-		}
-	);
+/** A release folder, fake uname and curl, and an install folder. */
+function setup({ system, machine, corrupt = false }: Setup) {
+	const dir = mkdtempSync(join(tmpdir(), 'assh-installer-'));
+	const [bin, release, target] = [join(dir, 'bin'), join(dir, 'release'), join(dir, 'install')];
+	for (const d of [bin, release]) mkdirSync(d);
+	const sums = assets.map((asset) => {
+		const body = `#!/bin/sh\necho "assh 9.9.9 (${asset})"\n`;
+		writeFileSync(join(release, asset), corrupt ? `${body}# changed\n` : body);
+		return `${createHash('sha256').update(body).digest('hex')}  ${asset}`;
+	});
+	writeFileSync(join(release, 'SHA256SUMS'), sums.join('\n') + '\n');
+	const fake = (name: string, body: string) => {
+		writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
+		chmodSync(join(bin, name), 0o755);
+	};
+	fake('uname', `[ "$1" = -s ] && echo ${system} || echo ${machine}`);
+	// curl -fsSL -o OUT URL: serve the file named at the end of the URL.
+	fake('curl', `cp "${release}/\${4##*/}" "$3"`);
+	const run = () =>
+		spawnSync('/bin/sh', [script], {
+			env: {
+				PATH: `${bin}:/usr/bin:/bin`,
+				HOME: dir,
+				ASSH_INSTALL_DIR: target,
+				ASSH_DOWNLOAD_URL: 'https://example.test/dl'
+			}
+		});
+	return { dir, target, run };
+}
 
-	it.each(['macos', 'linux'] as const)(
-		'%s: a good checksum installs and starts where you were',
-		(platform) => {
-			const { status, calls, leftovers, start } = run(platform, 0);
-			expect(status).toBe(0);
-			expect(calls).toMatch(/^install -m 755 assh-[a-z0-9_-]+ .*\/\.local\/bin\/assh$/m);
-			expect(calls).toContain(`assh ran in ${start}`);
-			const asset = platform === 'macos' ? 'aaa  assh-macos-arm64' : 'bbb  assh-linux-x86_64';
-			expect(calls.match(/^checked .*$/gm)).toEqual([`checked ${asset}`]);
-			expect(calls).toMatch(platform === 'macos' ? /^shasum -a 256 -c$/m : /^sha256sum -c$/m);
-			expect(leftovers).toEqual([]);
-		}
-	);
-
-	it('download the asset names the packaging script writes', () => {
-		expect(commands('macos').join('\n')).toContain('/releases/latest/download/assh-macos-arm64');
-		expect(commands('linux').join('\n')).toContain('/releases/latest/download/assh-linux-x86_64');
+describe('install.sh', () => {
+	it.each([
+		['Darwin', 'arm64', 'assh-macos-arm64'],
+		['Linux', 'x86_64', 'assh-linux-x86_64']
+	])('installs the %s %s build', (system, machine, asset) => {
+		const { target, run } = setup({ system, machine });
+		const result = run();
+		expect(result.status, result.stderr.toString()).toBe(0);
+		expect(result.stdout.toString()).toContain(`assh 9.9.9 (${asset}) installed`);
+		expect(lstatSync(join(target, 'assh')).mode & 0o777).toBe(0o755);
+		expect(readdirSync(target)).toEqual(['assh']);
 	});
 
-	it.each(platforms)('%s: chains every step', (platform) => {
-		expect(
-			commands(platform)
-				.slice(0, -1)
-				.every((line) => line.endsWith('&&'))
-		).toBe(true);
+	it('refuses a platform it has no build for', () => {
+		const { target, run } = setup({ system: 'Darwin', machine: 'x86_64' });
+		const result = run();
+		expect(result.status).toBe(1);
+		expect(result.stderr.toString()).toContain('no build for Darwin x86_64');
+		expect(existsSync(target)).toBe(false);
+	});
+
+	it('installs nothing when the checksum does not match', () => {
+		const { target, run } = setup({ system: 'Linux', machine: 'x86_64', corrupt: true });
+		mkdirSync(target);
+		writeFileSync(join(target, 'assh'), 'old');
+		const result = run();
+		expect(result.status).toBe(1);
+		expect(result.stderr.toString()).toContain('checksum mismatch');
+		expect(readFileSync(join(target, 'assh'), 'utf8')).toBe('old');
+		expect(readdirSync(target)).toEqual(['assh']);
+	});
+
+	it('replaces a link at the install path instead of writing through it', () => {
+		const { dir, target, run } = setup({ system: 'Darwin', machine: 'arm64' });
+		mkdirSync(target);
+		writeFileSync(join(dir, 'elsewhere'), 'keep');
+		symlinkSync(join(dir, 'elsewhere'), join(target, 'assh'));
+		expect(run().status).toBe(0);
+		expect(lstatSync(join(target, 'assh')).isSymbolicLink()).toBe(false);
+		expect(readFileSync(join(dir, 'elsewhere'), 'utf8')).toBe('keep');
 	});
 });
