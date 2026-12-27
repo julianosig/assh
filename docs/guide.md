@@ -1,8 +1,8 @@
-# assh
+# ASSH guide
 
 An SSH workspace written in Rust: a TUI dashboard, persistent sessions, file transfer and supervised tunnels. The same binary is both the client and the remote agent. **No tmux, no sudo, no system service and no Rust toolchain on the server.**
 
-Website: <https://assh.space>. Its source and deploy scripts are in [`site/`](site/README.md).
+Website: <https://assh.space>. Its source and deploy scripts are in [`site/`](../site/README.md).
 
 ## Getting started
 
@@ -216,7 +216,7 @@ To add a language, add a variant to `Lang` in `src/i18n.rs` and copy `src/i18n/e
 
 ## Configuration and commands
 
-The TOML file is optional and covers advanced options and manual tunnels (including reverse and SOCKS). See [config.example.toml](config.example.toml). Aliases are discovered automatically from `~/.ssh/config`, including multiple names, comments, quotes and `Include` files. Patterns such as `Host *.company` do not become entries. The index does not evaluate `Match` conditions or tokens and environment variables in `Include`; OpenSSH evaluates the real options when connecting.
+The TOML file is optional and covers advanced options and manual tunnels (including reverse and SOCKS). See [config.example.toml](../config.example.toml). Aliases are discovered automatically from `~/.ssh/config`, including multiple names, comments, quotes and `Include` files. Patterns such as `Host *.company` do not become entries. The index does not evaluate `Match` conditions or tokens and environment variables in `Include`; OpenSSH evaluates the real options when connecting.
 
 ```toml
 ssh_config = "~/.ssh/config"
@@ -316,8 +316,8 @@ Next steps: split the local supervisor from the TUI with IPC; split local panes;
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and [AGENTS.md](AGENTS.md) for the rules that coding agents and humans both follow. Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+See [CONTRIBUTING.md](../CONTRIBUTING.md) for the workflow and [AGENTS.md](../AGENTS.md) for the rules that coding agents and humans both follow. Report vulnerabilities as described in [SECURITY.md](../SECURITY.md).
 
 ## License
 
-[MIT](LICENSE)
+[MIT](../LICENSE)

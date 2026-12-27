@@ -32,7 +32,7 @@ and people alike. In short:
   agreed before you write it.
 - One logical change per commit, in Conventional Commits format; every commit
   builds and passes the checks above.
-- Add or update tests with the change, and update `README.md` and
+- Add or update tests with the change, and update `docs/guide.md` and
   `CHANGELOG.md` when users would notice it.
 - Pull requests are merged by rebase, so keep the history clean.
 

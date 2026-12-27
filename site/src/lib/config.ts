@@ -10,7 +10,7 @@ export const site = {
 
 export const links = {
 	repo,
-	readme: `${repo}#readme`,
+	readme: `${repo}/blob/main/docs/guide.md`,
 	releases: `${repo}/releases`,
 	changelog: `${repo}/blob/main/CHANGELOG.md`,
 	license: `${repo}/blob/main/LICENSE`,

@@ -86,6 +86,7 @@ src/terminal/      attached session: PTY/TTY I/O, pass-through stream, footer, s
 src/remote/        everything that runs `ssh`: arguments, quoting, install, transfer
 src/platform/      OS-specific code and the only home for new `unsafe`
 tests/it/          integration tests, one module per area, one binary
+docs/guide.md      the full user manual; README.md is the short introduction
 site/              assh.space website (SvelteKit); see site/README.md
 ```
 
@@ -131,8 +132,9 @@ Integration tests are modules of `tests/it/main.rs` and drive the real binary.
 
 ## Boundaries
 
-- **Always:** update `README.md` and the `Unreleased` section of
-  `CHANGELOG.md` when behaviour visible to users changes.
+- **Always:** update `docs/guide.md` (and `README.md` when the basics
+  change) and the `Unreleased` section of `CHANGELOG.md` when behaviour
+  visible to users changes.
 - **Ask first:** adding a dependency; raising `rust-version`; changing lint,
   CI or `deny.toml` policy; changing the agent wire protocol, the vault file or
   the backup object format, which must stay compatible with installed agents,
