@@ -20,7 +20,7 @@ export const sections: FeatureSection[] = [
 			{
 				motif: 'cycle',
 				title: 'Updates itself',
-				text: "Compares the agent's SHA-256 with its own build and swaps it atomically when they differ."
+				text: 'When the agent is the same version but another build, it is checked by SHA-256 and swapped atomically.'
 			},
 			{
 				motif: 'socket',
@@ -106,7 +106,7 @@ export const sections: FeatureSection[] = [
 			{
 				motif: 'cycle',
 				title: 'Undo a removal',
-				text: 'assh recover brings back tabs and mirrors from the last 20 saved states.'
+				text: 'A removal keeps the state before it. assh recover lists the last 20 and brings one back.'
 			},
 			{
 				motif: 'socket',

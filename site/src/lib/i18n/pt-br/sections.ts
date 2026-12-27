@@ -20,7 +20,7 @@ export const sections: FeatureSection[] = [
 			{
 				motif: 'cycle',
 				title: 'Atualiza sozinho',
-				text: 'Compara o SHA-256 do agente com o próprio build e troca de forma atômica quando diferem.'
+				text: 'Quando o agente é da mesma versão mas de outro build, confere pelo SHA-256 e troca de forma atômica.'
 			},
 			{
 				motif: 'socket',
@@ -106,7 +106,7 @@ export const sections: FeatureSection[] = [
 			{
 				motif: 'cycle',
 				title: 'Desfaça uma remoção',
-				text: 'assh recover traz de volta abas e espelhos dos últimos 20 estados salvos.'
+				text: 'Cada remoção guarda o estado anterior. assh recover lista os últimos 20 e traz um de volta.'
 			},
 			{
 				motif: 'socket',
