@@ -16,16 +16,18 @@ export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 healthy() {
 	i=0
 	while [ "$i" -lt "$tries" ]; do
-		curl -fsS -o /dev/null "$url" 2>/dev/null && return 0
+		curl -fsS --max-time 5 -o /dev/null "$url" 2>/dev/null && return 0
 		i=$((i + 1))
 		sleep "$wait"
 	done
 	return 1
 }
 
+# Called inside conditionals, where set -e does not apply: fail explicitly.
 go_live() {
-	ln -sfn "$1" "$root/current"
-	systemctl --user restart assh-site.service && healthy
+	ln -sfn "$1" "$root/current" || return 1
+	systemctl --user restart assh-site.service || return 1
+	healthy
 }
 
 prune() {

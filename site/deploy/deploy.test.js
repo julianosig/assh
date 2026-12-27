@@ -38,7 +38,8 @@ describe('SSH targets', () => {
 		(script) => {
 			const env = fakes({ ssh: '', npm: '' });
 			for (const target of hostile) {
-				const run = spawnSync('sh', [join(here, script), target], {
+				// Run as documented, so a lost executable bit fails here too.
+				const run = spawnSync(join(here, script), [target], {
 					env: { ...process.env, PATH: env.path }
 				});
 				expect(run.status, target).toBe(2);
@@ -51,7 +52,7 @@ describe('SSH targets', () => {
 		const env = fakes({ ssh: '' });
 		const key = join(env.dir, 'key.pub');
 		writeFileSync(key, "ssh-ed25519 AAAA'$(id)' me@host\n");
-		const run = spawnSync('sh', [join(here, 'provision.sh'), 'root@host', key], {
+		const run = spawnSync(join(here, 'provision.sh'), ['root@host', key], {
 			env: { ...process.env, PATH: env.path }
 		});
 		expect(run.status).toBe(2);
@@ -106,6 +107,19 @@ describe('activate.sh', () => {
 		const { run } = activate(root, '2', { systemctl: answersOnlyFrom(1), curl: 'exit 0' });
 		expect(run.status).toBe(1);
 		expect(readlinkSync(join(root, 'current'))).toBe('releases/1');
+	});
+
+	it('fails when the link cannot be switched', () => {
+		const root = siteRoot(2);
+		const { run } = activate(root, '2', { ln: 'exit 1', systemctl: '', curl: 'exit 0' });
+		expect(run.status).toBe(1);
+		expect(run.stdout.toString()).not.toContain('live');
+	});
+
+	it('bounds each health request', () => {
+		const root = siteRoot(1);
+		const { calls } = activate(root, '1', { systemctl: '', curl: 'exit 0' });
+		expect(calls).toMatch(/^curl .*--max-time 5/m);
 	});
 
 	it('refuses a release name that is not digits', () => {
