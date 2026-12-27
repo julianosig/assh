@@ -15,6 +15,20 @@
   <a href="https://github.com/julianosig/assh/releases/latest">Download</a>
 </p>
 
+<p align="center">
+  English ·
+  <a href="docs/readme/pt-BR.md">Português (Brasil)</a> ·
+  <a href="docs/readme/es.md">Español</a> ·
+  <a href="docs/readme/zh-CN.md">简体中文</a> ·
+  <a href="docs/readme/hi.md">हिन्दी</a> ·
+  <a href="docs/readme/fr.md">Français</a> ·
+  <a href="docs/readme/de.md">Deutsch</a> ·
+  <a href="docs/readme/ja.md">日本語</a> ·
+  <a href="docs/readme/ru.md">Русский</a> ·
+  <a href="docs/readme/id.md">Bahasa Indonesia</a> ·
+  <a href="docs/readme/ko.md">한국어</a>
+</p>
+
 ## Install
 
 ```sh

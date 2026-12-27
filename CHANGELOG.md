@@ -12,6 +12,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   keys. The full manual moved to `docs/guide.md`.
 - Install with one line, `curl -fsSL https://assh.space/install.sh | sh`,
   which picks the build for the computer and checks its SHA-256.
+- The website and the README are available in eleven languages: English,
+  Brazilian Portuguese, Spanish, Simplified Chinese, Hindi, French, German,
+  Japanese, Russian, Indonesian and Korean.
 
 ## [0.1.0] - 2026-12-27
 
