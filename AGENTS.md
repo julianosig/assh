@@ -86,6 +86,7 @@ src/terminal/      attached session: PTY/TTY I/O, pass-through stream, footer, s
 src/remote/        everything that runs `ssh`: arguments, quoting, install, transfer
 src/platform/      OS-specific code and the only home for new `unsafe`
 tests/it/          integration tests, one module per area, one binary
+site/              assh.space website (SvelteKit); see site/README.md
 ```
 
 Put new code where its neighbours are; add a directory only when a second file

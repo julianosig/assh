@@ -2,6 +2,8 @@
 
 An SSH workspace written in Rust: a TUI dashboard, persistent sessions, file transfer and supervised tunnels. The same binary is both the client and the remote agent. **No tmux, no sudo, no system service and no Rust toolchain on the server.**
 
+Website: <https://assh.space>. Its source and deploy scripts are in [`site/`](site/README.md).
+
 ## Getting started
 
 Your computer needs OpenSSH. The distributed macOS client embeds a static Linux x86_64 agent: on the first connection it detects the remote system and architecture, sends the agent over SSH to `~/.local/bin/assh` and starts the session, with no sudo and no manual deploy. For destinations with the same system and architecture as the client, it sends its own executable. The macOS client integrates natively with the clipboard for text, files and images.
@@ -302,6 +304,7 @@ Those scenarios last passed on 2026-11-02 against a Linux x86_64 host (UID 1000)
 | `src/remote/` | `ssh` (OpenSSH arguments, quoting, backoff), `bootstrap` (platform detection and rootless installation), `transfer` (deploy, binary transfer, clipboard paste), `upload` (an upload that follows the server's count), `mux` (the connection uploads share) |
 | `src/platform/` | `clipboard` (native macOS pasteboard), `x11_clipboard` (reading the clipboard on Linux), `share` (delivering uploads to the session user on Linux) |
 | `tests/it/` | Integration tests that drive the real binary |
+| `site/` | The assh.space website (SvelteKit) and its deploy scripts; not part of the Rust build |
 
 Next steps: split the local supervisor from the TUI with IPC; split local panes; graphical replay beyond the history limit; remote file selection from the interface; writing to the clipboard on Linux and configurable health probes.
 

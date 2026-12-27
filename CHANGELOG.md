@@ -8,6 +8,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- A website at <https://assh.space> in English and Brazilian Portuguese,
+  with install commands for the release binaries; its source and deploy
+  scripts live in `site/`.
 - Uploading a pasted or dropped file shows a box in the middle of the
   attached terminal with the file's name, a bar and the percentage the
   server has received.
