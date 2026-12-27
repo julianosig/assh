@@ -268,9 +268,9 @@ pub static TEXT: Text = Text {
         select_regular_file: |a: &str| format!("Selecione um arquivo regular: {a}"),
         upload_failed: |a: &str| format!("Upload falhou: {a}"),
         upload_stalled: |seconds: u64| format!("O envio parou: nada chegou em {seconds} s"),
-        upload_agent_outdated: |host: &str, said: &str| {
+        upload_agent_outdated: |host: &str| {
             format!(
-                "O agente em {host} recusou o envio; pode ser uma versão antiga que o assh não substituiu. Atualize com `assh deploy {host} --binary assh-linux-x86_64` ({said})"
+                "Agente desatualizado no servidor: atualize com `assh deploy {host} --binary ARQUIVO`"
             )
         },
         vault_damaged: "O arquivo do cofre está danificado ou não é um cofre do assh; ele foi mantido como está",

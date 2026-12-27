@@ -264,9 +264,9 @@ pub static TEXT: Text = Text {
         upload_stalled: |seconds: u64| {
             format!("The upload stopped: nothing arrived for {seconds} s")
         },
-        upload_agent_outdated: |host: &str, said: &str| {
+        upload_agent_outdated: |host: &str| {
             format!(
-                "The agent on {host} refused the upload; it may be an older build that assh did not replace. Update it with `assh deploy {host} --binary assh-linux-x86_64` ({said})"
+                "Outdated agent on the server: update it with `assh deploy {host} --binary FILE`"
             )
         },
         vault_damaged: "The vault file is damaged or is not an assh vault; it was kept as it is",

@@ -64,8 +64,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   opened when the tab attaches, instead of logging in again for every
   paste. A shared connection that stops answering is dropped and the file
   goes over a new connection, with nothing sent twice.
-- Uploads need the agent of the client's build. One that assh does not
-  replace on its own refuses them with a message to update it with
+- Uploads need an agent that reports how much has arrived. One that assh
+  cannot replace on its own refuses them with a message to update it with
   `assh deploy`.
 - The README says how to use `assh-linux-x86_64` as the client on a Linux
   x86_64 computer, and what only the macOS client does.

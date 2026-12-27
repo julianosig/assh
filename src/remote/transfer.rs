@@ -216,7 +216,9 @@ pub async fn upload(
         Outcome::Unreachable(said) => bail!((i18n::t().msg.upload_failed)(&said)),
         // An agent of this version from an older build, one put there by
         // hand that assh does not replace: it must be updated.
-        Outcome::Rejected(said) => bail!((i18n::t().msg.upload_agent_outdated)(host, &said)),
+        Outcome::Rejected => bail!((i18n::t().msg.upload_agent_outdated)(&shell_words::quote(
+            host
+        ))),
     }
 }
 /// Downloads remote `path` to `~/Downloads/assh`, in a folder of its own.
@@ -567,6 +569,16 @@ mod download_tests {
             assert!(copy_reporting(input, &mut output, size, &mut report).is_err());
             assert!(output.len() <= 5);
         }
+    }
+
+    #[test]
+    fn the_update_advice_quotes_the_host() {
+        let advice =
+            (i18n::Lang::En.text().msg.upload_agent_outdated)(&shell_words::quote("dev;touch x"));
+        assert!(
+            advice.contains("assh deploy 'dev;touch x' --binary"),
+            "{advice}"
+        );
     }
 
     #[test]

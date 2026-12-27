@@ -260,7 +260,7 @@ pub struct Messages {
     pub select_regular_file: fn(&str) -> String,
     pub upload_failed: fn(&str) -> String,
     pub upload_stalled: fn(u64) -> String,
-    pub upload_agent_outdated: fn(&str, &str) -> String,
+    pub upload_agent_outdated: fn(&str) -> String,
     pub vault_damaged: &'static str,
     pub vault_locked: &'static str,
     pub vault_too_large: &'static str,
