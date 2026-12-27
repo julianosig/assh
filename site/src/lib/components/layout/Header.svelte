@@ -27,7 +27,7 @@
 			class="flex items-center gap-2 text-lg font-semibold"
 			aria-label={t.nav.home}
 		>
-			<Logo />
+			<Logo class="size-8" />
 			<span>ASSH</span>
 		</HomeLink>
 		<nav aria-label={t.nav.primary} class="hidden items-center gap-1 md:flex">

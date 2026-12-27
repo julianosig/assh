@@ -1,5 +1,6 @@
 <script lang="ts">
 	import Icon from '../ui/Icon.svelte';
+	import Logo from '../layout/Logo.svelte';
 	import RotatingWord from './RotatingWord.svelte';
 	import type { Dictionary } from '#lib/i18n/types.ts';
 
@@ -10,6 +11,7 @@
 </script>
 
 <section class="relative isolate overflow-hidden px-5 pt-20 pb-10 text-center sm:pt-28">
+	<Logo class="mx-auto mb-8 block size-16 sm:size-20" />
 	<h1
 		class="mx-auto max-w-6xl text-[clamp(2.5rem,7.5vw,5.25rem)] leading-[1.1] font-semibold tracking-tighter text-balance"
 	>
