@@ -71,6 +71,21 @@ pub(crate) enum Outcome {
     NotCounted,
     /// No count came in time; nothing was sent.
     NotStarted,
+    /// ssh itself failed before any count, with what it said; nothing was
+    /// sent.
+    Unreachable(String),
+}
+
+/// Why sending the file stopped.
+enum WriteFailure {
+    /// The file grew after its size was announced.
+    Changed,
+    Io(std::io::Error),
+}
+impl From<std::io::Error> for WriteFailure {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
 }
 
 /// What a line of the agent's stderr may hold, and what the reply may.
@@ -213,15 +228,34 @@ pub(crate) async fn send(
             if status.code() == Some(2) && reply.is_ok_and(|reply| reply.is_empty()) {
                 return Ok(Outcome::NotCounted);
             }
+            // 255 is ssh's own: the connection or its channel failed.
+            if status.code() == Some(255) {
+                return Ok(Outcome::Unreachable(diagnostics.trim().to_owned()));
+            }
             bail!((t.msg.upload_failed)(diagnostics.trim()));
         }
     }
-    // Exactly what was announced: a file that changed meanwhile is refused
-    // by the agent instead of arriving half old, half new.
-    let mut input = tokio::fs::File::open(file).await?.take(total);
+    // Exactly what was announced. The last byte goes only once the file is
+    // known to end there: one that shrank or grew meanwhile never reaches
+    // the announced size, so the agent refuses it instead of keeping it cut.
+    let mut input = tokio::fs::File::open(file).await?;
     let writer = async move {
-        tokio::io::copy(&mut input, &mut stdin).await?;
-        stdin.shutdown().await
+        let head = total.saturating_sub(1);
+        tokio::io::copy(&mut (&mut input).take(head), &mut stdin).await?;
+        let mut tail = [0u8; 2];
+        let mut read = 0;
+        while read < tail.len() {
+            match input.read(&mut tail[read..]).await? {
+                0 => break,
+                more => read += more,
+            }
+        }
+        if read as u64 != total - head {
+            return Err(WriteFailure::Changed);
+        }
+        stdin.write_all(&tail[..read]).await?;
+        stdin.shutdown().await?;
+        Ok(())
     };
     tokio::pin!(writer);
     let (mut written, mut write_error, mut stderr_open) = (false, None, true);
@@ -237,8 +271,13 @@ pub(crate) async fn send(
         tokio::select! {
             result = &mut writer, if !written => {
                 written = true;
-                // A closed pipe means the agent ended: its status says why.
-                write_error = result.err();
+                match result {
+                    Ok(()) => {}
+                    Err(WriteFailure::Changed) => bail!(t.msg.upload_changed),
+                    // A closed pipe means the agent ended: its status says
+                    // why.
+                    Err(WriteFailure::Io(error)) => write_error = Some(error),
+                }
             }
             changed = counts.changed(), if stderr_open => match changed {
                 Ok(()) => {
@@ -257,6 +296,15 @@ pub(crate) async fn send(
         }
     };
     group.0 = None;
+    // The exit may be seen before the end of the writing that led to it.
+    if !written && let Ok(result) = tokio::time::timeout(DRAIN, &mut writer).await {
+        written = true;
+        match result {
+            Ok(()) => {}
+            Err(WriteFailure::Changed) => bail!(t.msg.upload_changed),
+            Err(WriteFailure::Io(error)) => write_error = Some(error),
+        }
+    }
     let (reply, diagnostics) = drained(reply, diagnostics).await;
     // The last count may come in just as ssh exits: once stderr is read
     // to its end, it is there.
@@ -266,8 +314,9 @@ pub(crate) async fn send(
     if !status.success() {
         bail!((t.msg.upload_failed)(diagnostics.trim()));
     }
-    if let Some(error) = write_error {
-        return Err(error.into());
+    // Success means the whole file went and the agent counted all of it.
+    if !written || write_error.is_some() || *counts.borrow() != Some(total) {
+        bail!(t.msg.upload_incomplete);
     }
     let remote = String::from_utf8(reply?)?.trim_end().to_string();
     if !remote.starts_with('/') || remote.contains(['\n', '\r']) {
@@ -427,6 +476,48 @@ mod tests {
         let command = fake(dir.path(), "echo 'Error: disk full' >&2; exit 1");
         let error = send(command, &payload, 3, None, PATIENT).await.unwrap_err();
         assert!(error.to_string().contains("disk full"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn ssh_failing_before_a_count_is_told_apart_from_the_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let payload = file(dir.path(), b"abc");
+        let command = fake(dir.path(), "echo 'mux: session open refused' >&2; exit 255");
+        let outcome = send(command, &payload, 3, None, PATIENT).await.unwrap();
+        assert!(matches!(outcome, Outcome::Unreachable(said) if said.contains("refused")));
+    }
+
+    #[tokio::test]
+    async fn only_a_whole_file_counted_whole_is_a_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let payload = file(dir.path(), b"hello world");
+        // Claims success without reading the file or counting it.
+        let command = fake(
+            dir.path(),
+            "echo 'assh-progress 0' >&2; echo /srv/up/payload",
+        );
+        let error = send(command, &payload, 11, None, PATIENT)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), i18n::t().msg.upload_incomplete);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_grew_after_its_size_was_announced_is_never_sent_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let payload = file(dir.path(), b"hello world, and more");
+        let received = dir.path().join("received");
+        let command = fake(
+            dir.path(),
+            &format!("echo 'assh-progress 0' >&2; cat > '{}'", received.display()),
+        );
+        let error = send(command, &payload, 11, None, PATIENT)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), i18n::t().msg.upload_changed);
+        // The agent never got the announced size, so it refuses what came.
+        let got = std::fs::read(&received).unwrap_or_default();
+        assert!(got.len() < 11, "{got:?}");
     }
 
     #[tokio::test]

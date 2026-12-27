@@ -206,13 +206,14 @@ pub async fn upload(
     let mut outcome = attempt(socket.clone()).await?;
     // A shared connection that cannot open a channel is dead: nothing was
     // sent, so the upload goes again over a connection of its own.
-    if matches!(outcome, Outcome::NotStarted) && socket.is_some() {
+    if matches!(outcome, Outcome::NotStarted | Outcome::Unreachable(_)) && socket.is_some() {
         crate::remote::mux::discard(config, host);
         outcome = attempt(None).await?;
     }
     match outcome {
         Outcome::Done(remote) => Ok(remote),
         Outcome::NotStarted => bail!(i18n::t().msg.upload_not_started),
+        Outcome::Unreachable(said) => bail!((i18n::t().msg.upload_failed)(&said)),
         // An agent of this version from an older build, one installed by
         // hand say: sent as before, without a count to show.
         Outcome::NotCounted => {
