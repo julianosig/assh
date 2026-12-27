@@ -20,8 +20,11 @@ use x11rb::{
     rust_connection::RustConnection,
 };
 
-/// Most bytes taken from the clipboard, in all.
+/// Most bytes taken from the clipboard in one paste, every target tried
+/// included.
 const MAX_BYTES: usize = 256 << 20;
+/// Most bytes of text pasted: more than any shell line needs.
+const MAX_TEXT: usize = 16 << 20;
 /// Bytes asked for in one read of the property, so that no single reply is
 /// larger than this.
 const PAGE_BYTES: u32 = 1 << 20;
@@ -35,14 +38,22 @@ const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 const URI_LIST: &str = "text/uri-list";
 const GNOME_FILES: &str = "x-special/gnome-copied-files";
 const PNG: &str = "image/png";
-const UTF8_TEXT: [&str; 2] = ["UTF8_STRING", "text/plain;charset=utf-8"];
+/// Text in UTF-8; plain text is taken to be UTF-8, as desktops write it.
+const UTF8_TEXT: [&str; 4] = [
+    "UTF8_STRING",
+    "text/plain;charset=utf-8",
+    "text/plain;charset=UTF-8",
+    "text/plain",
+];
 const LATIN1_TEXT: &str = "STRING";
-const KNOWN: [&str; 6] = [
+const KNOWN: [&str; 8] = [
     URI_LIST,
     GNOME_FILES,
     PNG,
     UTF8_TEXT[0],
     UTF8_TEXT[1],
+    UTF8_TEXT[2],
+    UTF8_TEXT[3],
     LATIN1_TEXT,
 ];
 
@@ -91,12 +102,17 @@ struct Page {
 }
 
 fn choose(wire: &mut impl Wire) -> Result<ClipboardContent> {
-    let list = fetch(wire, "TARGETS")?.unwrap_or_default();
+    choose_within(wire, MAX_BYTES)
+}
+/// What is on the clipboard, reading at most `budget` bytes in all.
+fn choose_within(wire: &mut impl Wire, mut budget: usize) -> Result<ClipboardContent> {
+    let budget = &mut budget;
+    let list = fetch(wire, "TARGETS", budget)?.unwrap_or_default();
     let targets = wire.known_targets(&list)?;
     let offered = |name: &str| targets.contains(&name);
     for (target, header) in [(URI_LIST, false), (GNOME_FILES, true)] {
         if offered(target)
-            && let Some(list) = fetch(wire, target)?
+            && let Some(list) = fetch(wire, target, budget)?
         {
             let files = local_files(&list, header);
             if !files.is_empty() {
@@ -105,14 +121,15 @@ fn choose(wire: &mut impl Wire) -> Result<ClipboardContent> {
         }
     }
     if offered(PNG)
-        && let Some(png) = fetch(wire, PNG)?
+        && let Some(png) = fetch(wire, PNG, budget)?
         && png.starts_with(PNG_SIGNATURE)
     {
         return Ok(ClipboardContent::Image(png));
     }
+    let text_budget = &mut (*budget).min(MAX_TEXT);
     for target in UTF8_TEXT {
         if offered(target)
-            && let Some(text) = fetch(wire, target)?
+            && let Some(text) = fetch(wire, target, text_budget)?
         {
             return Ok(ClipboardContent::Text(
                 String::from_utf8_lossy(&text).into_owned(),
@@ -120,7 +137,7 @@ fn choose(wire: &mut impl Wire) -> Result<ClipboardContent> {
         }
     }
     if offered(LATIN1_TEXT)
-        && let Some(text) = fetch(wire, LATIN1_TEXT)?
+        && let Some(text) = fetch(wire, LATIN1_TEXT, text_budget)?
     {
         return Ok(ClipboardContent::Text(
             text.iter().map(|&byte| char::from(byte)).collect(),
@@ -129,8 +146,9 @@ fn choose(wire: &mut impl Wire) -> Result<ClipboardContent> {
     bail!(i18n::t().os.clipboard_empty)
 }
 
-/// The clipboard as `target`, or none when it is refused.
-fn fetch(wire: &mut impl Wire, target: &str) -> Result<Option<Vec<u8>>> {
+/// The clipboard as `target`, or none when it is refused. What is read
+/// comes off `budget`.
+fn fetch(wire: &mut impl Wire, target: &str, budget: &mut usize) -> Result<Option<Vec<u8>>> {
     wire.request(target)?;
     loop {
         match wire.next_event()? {
@@ -139,24 +157,24 @@ fn fetch(wire: &mut impl Wire, target: &str) -> Result<Option<Vec<u8>>> {
             Wait::NewValue | Wait::Other => {}
         }
     }
-    let (kind, bytes) = take(wire, MAX_BYTES)?;
+    let (kind, bytes) = take(wire, budget)?;
     match kind {
         Kind::Missing => Ok(None),
         Kind::Data => Ok(Some(bytes)),
-        Kind::Incremental => incremental(wire).map(Some),
+        Kind::Incremental => incremental(wire, budget).map(Some),
     }
 }
 
-/// The whole property, at most `limit` bytes, then deleted: for an
-/// incremental transfer the deletion asks for the next piece.
-fn take(wire: &mut impl Wire, limit: usize) -> Result<(Kind, Vec<u8>)> {
+/// The whole property, then deleted: for an incremental transfer the
+/// deletion asks for the next piece. What is read comes off `budget`.
+fn take(wire: &mut impl Wire, budget: &mut usize) -> Result<(Kind, Vec<u8>)> {
     let mut bytes = Vec::new();
     let kind = loop {
         let offset = u32::try_from(bytes.len()).context(i18n::t().os.clipboard_too_large)?;
         let page = wire.page(offset)?;
-        if page.bytes.len() > limit.saturating_sub(bytes.len()) {
-            bail!(i18n::t().os.clipboard_too_large);
-        }
+        *budget = budget
+            .checked_sub(page.bytes.len())
+            .context(i18n::t().os.clipboard_too_large)?;
         bytes.extend_from_slice(&page.bytes);
         // A page that ends early would make the next offset wrong.
         if page.after == 0 || page.bytes.is_empty() || page.bytes.len() % 4 != 0 {
@@ -167,13 +185,13 @@ fn take(wire: &mut impl Wire, limit: usize) -> Result<(Kind, Vec<u8>)> {
     Ok((kind, bytes))
 }
 
-fn incremental(wire: &mut impl Wire) -> Result<Vec<u8>> {
+fn incremental(wire: &mut impl Wire, budget: &mut usize) -> Result<Vec<u8>> {
     let mut data = Vec::new();
     loop {
         if wire.next_event()? != Wait::NewValue {
             continue;
         }
-        let (kind, piece) = take(wire, MAX_BYTES - data.len())?;
+        let (kind, piece) = take(wire, budget)?;
         match kind {
             // Left from before the transfer began, or deleted meanwhile.
             Kind::Missing | Kind::Incremental => {}
@@ -230,8 +248,32 @@ struct X11 {
     clipboard: u32,
     property: u32,
     incremental: u32,
+    deadlines: Deadlines,
+}
+/// When a read of the clipboard is given up.
+struct Deadlines {
     started: Instant,
+    /// When the program that holds it last did something for this read.
     heard: Instant,
+}
+impl Deadlines {
+    fn new(now: Instant) -> Self {
+        Self {
+            started: now,
+            heard: now,
+        }
+    }
+    fn heard(&mut self, now: Instant) {
+        self.heard = now;
+    }
+    fn check(&self, now: Instant) -> Result<()> {
+        if now.saturating_duration_since(self.heard) > QUIET
+            || now.saturating_duration_since(self.started) > TOTAL
+        {
+            bail!(i18n::t().os.clipboard_timeout);
+        }
+        Ok(())
+    }
 }
 impl X11 {
     fn connect() -> Result<Self> {
@@ -271,7 +313,6 @@ impl X11 {
         for name in KNOWN.into_iter().chain(["TARGETS"]) {
             atoms.insert(name, intern(name)?);
         }
-        let now = Instant::now();
         Ok(Self {
             conn,
             window,
@@ -279,8 +320,7 @@ impl X11 {
             clipboard,
             property,
             incremental,
-            started: now,
-            heard: now,
+            deadlines: Deadlines::new(Instant::now()),
         })
     }
 }
@@ -299,14 +339,16 @@ impl Wire for X11 {
             x11rb::CURRENT_TIME,
         )?;
         self.conn.flush()?;
-        self.heard = Instant::now();
+        self.deadlines.heard(Instant::now());
         Ok(())
     }
     fn next_event(&mut self) -> Result<Wait> {
         loop {
+            // Checked before every event too: a stream of unrelated ones
+            // must not keep the read going.
+            self.deadlines.check(Instant::now())?;
             if let Some(event) = self.conn.poll_for_event()? {
-                self.heard = Instant::now();
-                return Ok(match event {
+                let wait = match event {
                     Event::SelectionNotify(notify) if notify.requestor == self.window => {
                         Wait::Converted(notify.property != x11rb::NONE)
                     }
@@ -318,16 +360,18 @@ impl Wire for X11 {
                         Wait::NewValue
                     }
                     _ => Wait::Other,
-                });
-            }
-            if self.heard.elapsed() > QUIET || self.started.elapsed() > TOTAL {
-                bail!(i18n::t().os.clipboard_timeout);
+                };
+                if wait != Wait::Other {
+                    self.deadlines.heard(Instant::now());
+                }
+                return Ok(wait);
             }
             // Off the runtime: this whole read runs in `spawn_blocking`.
             std::thread::sleep(Duration::from_millis(5));
         }
     }
     fn page(&mut self, offset: u32) -> Result<Page> {
+        self.deadlines.check(Instant::now())?;
         let reply = self
             .conn
             .get_property(
@@ -537,6 +581,14 @@ mod tests {
             choose(&mut board).unwrap(),
             ClipboardContent::Text("olá".into())
         );
+        for target in &UTF8_TEXT[2..] {
+            let mut board = fake(vec![(*target, Answer::Whole(b"plain".to_vec()))]);
+            assert_eq!(
+                choose(&mut board).unwrap(),
+                ClipboardContent::Text("plain".into()),
+                "{target}"
+            );
+        }
         let mut board = fake(vec![(LATIN1_TEXT, Answer::Whole(b"caf\xe9".to_vec()))]);
         assert_eq!(
             choose(&mut board).unwrap(),
@@ -569,6 +621,44 @@ mod tests {
     }
 
     #[test]
+    fn a_read_ends_when_the_holder_is_silent_or_takes_too_long() {
+        let start = Instant::now();
+        let mut deadlines = Deadlines::new(start);
+        let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
+        assert!(deadlines.check(at(2.9)).is_ok());
+        assert!(deadlines.check(at(3.1)).is_err());
+        // Each answer gives it more time, but never more than the total.
+        for second in (2..TOTAL.as_secs()).step_by(2) {
+            deadlines.heard(at(second as f64));
+            assert!(deadlines.check(at(second as f64 + 1.0)).is_ok(), "{second}");
+        }
+        assert!(deadlines.check(at(TOTAL.as_secs_f64() + 0.1)).is_err());
+    }
+
+    #[test]
+    fn the_size_limit_counts_every_target_tried() {
+        // Each target fits in the budget, but not all three together.
+        let mut board = fake(vec![
+            (URI_LIST, Answer::Whole(vec![b'x'; 60])),
+            (PNG, Answer::Whole(vec![b'y'; 60])),
+            (UTF8_TEXT[3], Answer::Whole(vec![b'z'; 60])),
+        ]);
+        assert_eq!(
+            choose_within(&mut board, 170).unwrap_err().to_string(),
+            i18n::t().os.clipboard_too_large
+        );
+        // Text has a smaller limit of its own.
+        let mut board = fake(vec![(
+            UTF8_TEXT[0],
+            Answer::Whole(vec![b'a'; MAX_TEXT + 1]),
+        )]);
+        assert_eq!(
+            choose(&mut board).unwrap_err().to_string(),
+            i18n::t().os.clipboard_too_large
+        );
+    }
+
+    #[test]
     fn a_silent_or_oversized_clipboard_is_given_up() {
         let pieces = vec![png(100), vec![1; 100], vec![2; 100]];
         let mut board = fake(vec![(PNG, Answer::Pieces(pieces))]);
@@ -581,7 +671,7 @@ mod tests {
         board.request(PNG).unwrap();
         assert_eq!(board.next_event().unwrap(), Wait::Converted(true));
         assert_eq!(
-            take(&mut board, 50).unwrap_err().to_string(),
+            take(&mut board, &mut 50).unwrap_err().to_string(),
             i18n::t().os.clipboard_too_large
         );
     }
