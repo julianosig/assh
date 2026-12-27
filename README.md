@@ -6,6 +6,12 @@ Website: <https://assh.space>. Its source and deploy scripts are in [`site/`](si
 
 ## Getting started
 
+Install the latest release for macOS (Apple Silicon) or Linux x86_64 into `~/.local/bin`, without sudo. The script checks the download against the release's `SHA256SUMS` before putting it in place:
+
+```sh
+curl -fsSL https://assh.space/install.sh | sh
+```
+
 Your computer needs OpenSSH. The distributed macOS client embeds a static Linux x86_64 agent: on the first connection it detects the remote system and architecture, sends the agent over SSH to `~/.local/bin/assh` and starts the session, with no sudo and no manual deploy. For destinations with the same system and architecture as the client, it sends its own executable. The macOS client integrates natively with the clipboard for text, files and images.
 
 ```sh
