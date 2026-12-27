@@ -1,0 +1,15 @@
+[Unit]
+Description=assh.space website
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/site/current
+ExecStart=%h/.local/node/bin/node server.js
+Environment=NODE_ENV=production HOST=127.0.0.1 PORT=4310 ORIGIN=https://assh.space
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

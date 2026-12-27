@@ -1,0 +1,13 @@
+[Unit]
+Description=Cloudflare Tunnel for assh.space
+After=network-online.target assh-site.service
+
+[Service]
+# The token is read from a 0600 file, never from an argument or the environment.
+ExecStart=%h/.local/bin/cloudflared tunnel --no-autoupdate run --token-file %h/.config/assh-site/tunnel-token
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
