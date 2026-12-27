@@ -8,6 +8,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Uploading a pasted or dropped file shows a box in the middle of the
+  attached terminal with the file's name, a bar and the percentage the
+  server has received.
 - `Ctrl+B`, `p` works in the Linux client: it reads the X11 clipboard,
   shared with Wayland desktops through XWayland, and uploads copied files
   and PNG images or pastes text.
@@ -57,6 +60,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Uploads from the attached terminal share one SSH connection per server,
+  opened when the tab attaches, instead of logging in again for every
+  paste. A shared connection that stops answering is dropped and the file
+  goes over a new connection, with nothing sent twice.
 - The README says how to use `assh-linux-x86_64` as the client on a Linux
   x86_64 computer, and what only the macOS client does.
 - Mirroring a port with `t` asks, after the port on the server, for the
@@ -98,6 +105,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- An upload cut short by a lost connection is refused and removed by the
+  server instead of being kept, truncated, as if it had succeeded.
 - Text pasted with `Ctrl+B`, `p` can no longer end the shell's bracketed
   paste early and have the rest run as typed.
 - `←` on the first tunnel selects the last one, as `→` on the last one
