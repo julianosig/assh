@@ -214,31 +214,10 @@ pub async fn upload(
         Outcome::Done(remote) => Ok(remote),
         Outcome::NotStarted => bail!(i18n::t().msg.upload_not_started),
         Outcome::Unreachable(said) => bail!((i18n::t().msg.upload_failed)(&said)),
-        // An agent of this version from an older build, one installed by
-        // hand say: sent as before, without a count to show.
-        Outcome::NotCounted => {
-            if let Some(progress) = progress {
-                progress.update(|upload| upload.counted = false);
-            }
-            upload_uncounted(config, host, path, &filename).await
-        }
+        // An agent of this version from an older build, one put there by
+        // hand that assh does not replace: it must be updated.
+        Outcome::Rejected(said) => bail!((i18n::t().msg.upload_agent_outdated)(host, &said)),
     }
-}
-async fn upload_uncounted(
-    config: &Config,
-    host: &str,
-    path: &Path,
-    filename: &str,
-) -> Result<String> {
-    let command = remote_command(config, &["file", "put", "--", filename]);
-    let output =
-        crate::remote::bootstrap::output(config, host, &command, Some(path.to_owned())).await?;
-    if !output.status.success() {
-        bail!((i18n::t().msg.upload_failed)(&String::from_utf8_lossy(
-            &output.stderr
-        )));
-    }
-    crate::remote::upload::reply_path(output.stdout)
 }
 /// Downloads remote `path` to `~/Downloads/assh`, in a folder of its own.
 pub async fn download(config: &Config, host: &str, path: &str) -> Result<PathBuf> {

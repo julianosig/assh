@@ -168,9 +168,6 @@ pub static TEXT: Text = Text {
         transferring_clipboard: "transferring the clipboard… · shortcuts still work",
         upload_box_title: |name: &str| format!("Sending {name}"),
         upload_box_amount: |done: &str, total: &str| format!("{done} of {total}"),
-        upload_box_uncounted: |total: &str| {
-            format!("{total} · this server does not report progress")
-        },
         downloading: "downloading the file… · shortcuts still work",
         uploading: "uploading files… · shortcuts still work",
         name_saved: "name saved",
@@ -266,6 +263,11 @@ pub static TEXT: Text = Text {
         upload_failed: |a: &str| format!("Upload failed: {a}"),
         upload_stalled: |seconds: u64| {
             format!("The upload stopped: nothing arrived for {seconds} s")
+        },
+        upload_agent_outdated: |host: &str, said: &str| {
+            format!(
+                "The agent on {host} refused the upload; it may be an older build that assh did not replace. Update it with `assh deploy {host} --binary assh-linux-x86_64` ({said})"
+            )
         },
         vault_damaged: "The vault file is damaged or is not an assh vault; it was kept as it is",
         vault_locked: "The saved state is locked",

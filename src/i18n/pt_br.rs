@@ -172,9 +172,6 @@ pub static TEXT: Text = Text {
         transferring_clipboard: "transferindo clipboard… · atalhos disponíveis",
         upload_box_title: |name: &str| format!("Enviando {name}"),
         upload_box_amount: |done: &str, total: &str| format!("{done} de {total}"),
-        upload_box_uncounted: |total: &str| {
-            format!("{total} · este servidor não informa o progresso")
-        },
         downloading: "baixando arquivo… · atalhos disponíveis",
         uploading: "enviando arquivos… · atalhos disponíveis",
         name_saved: "nome salvo",
@@ -271,6 +268,11 @@ pub static TEXT: Text = Text {
         select_regular_file: |a: &str| format!("Selecione um arquivo regular: {a}"),
         upload_failed: |a: &str| format!("Upload falhou: {a}"),
         upload_stalled: |seconds: u64| format!("O envio parou: nada chegou em {seconds} s"),
+        upload_agent_outdated: |host: &str, said: &str| {
+            format!(
+                "O agente em {host} recusou o envio; pode ser uma versão antiga que o assh não substituiu. Atualize com `assh deploy {host} --binary assh-linux-x86_64` ({said})"
+            )
+        },
         vault_damaged: "O arquivo do cofre está danificado ou não é um cofre do assh; ele foi mantido como está",
         vault_locked: "O estado salvo está bloqueado",
         vault_too_large: "O estado salvo ficaria maior do que o assh consegue ler de volta; nada foi alterado",

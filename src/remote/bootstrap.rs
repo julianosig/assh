@@ -184,15 +184,6 @@ async fn run_ssh(mut command: Command, payload: Option<Payload>) -> Result<Outpu
     })
 }
 
-pub async fn output(
-    config: &Config,
-    host: &str,
-    command: &str,
-    file: Option<PathBuf>,
-) -> Result<Output> {
-    run_ssh(ssh_command(config, host, command)?, file.map(Payload::File)).await
-}
-
 /// The `--version` line of this build; a server's agent that prints it
 /// speaks the same protocol with its daemon and with this client.
 const VERSION_LINE: &str = concat!("assh ", env!("CARGO_PKG_VERSION"));

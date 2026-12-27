@@ -1886,7 +1886,6 @@ mod tests {
             name: "clipboard.png".into(),
             done: 5,
             total: 10,
-            counted: true,
             started: std::time::Instant::now(),
         };
         let lines = crate::terminal::progress::lines(Lang::En.text(), &upload, rect.width);

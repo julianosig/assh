@@ -57,7 +57,7 @@ pub fn lines(text: &Text, upload: &Upload, width: u16) -> Vec<String> {
     let name = fit_end(&upload.name, room.saturating_sub(10));
     let title = fit(&format!(" {} ", (t.upload_box_title)(&name)), room);
     let top = format!("┌{title}{}┐", "─".repeat(inner - text_width(&title)));
-    let (bar, amount) = if upload.counted {
+    let (bar, amount) = {
         let total = upload.total.max(1);
         let done = upload.done.min(upload.total);
         let percent = if upload.total == 0 {
@@ -75,11 +75,6 @@ pub fn lines(text: &Text, upload: &Upload, width: u16) -> Vec<String> {
                 "░".repeat(cells - filled)
             ),
             (t.upload_box_amount)(&human_bytes(done), &human_bytes(upload.total)),
-        )
-    } else {
-        (
-            String::new(),
-            (t.upload_box_uncounted)(&human_bytes(upload.total)),
         )
     };
     vec![
@@ -100,7 +95,6 @@ mod tests {
             name: name.into(),
             done,
             total,
-            counted: true,
             started: std::time::Instant::now(),
         }
     }
@@ -144,11 +138,6 @@ mod tests {
                             assert_eq!(text_width(row), usize::from(width), "{lang:?} {row:?}");
                             assert!(!row.chars().any(char::is_control), "{row:?}");
                         }
-                    }
-                    let mut uncounted = upload(name, 0, 10);
-                    uncounted.counted = false;
-                    for row in lines(text, &uncounted, width) {
-                        assert_eq!(text_width(&row), usize::from(width), "{row:?}");
                     }
                 }
             }

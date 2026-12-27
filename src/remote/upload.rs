@@ -17,9 +17,6 @@ pub struct Upload {
     pub name: String,
     pub done: u64,
     pub total: u64,
-    /// False when the agent does not count (an older build): only the name
-    /// can be shown.
-    pub counted: bool,
     pub started: Instant,
 }
 
@@ -39,7 +36,6 @@ impl Progress {
             name: name.to_owned(),
             done: 0,
             total,
-            counted: true,
             started: Instant::now(),
         });
     }
@@ -67,8 +63,9 @@ pub(crate) struct Limits {
 pub(crate) enum Outcome {
     /// The agent's reply: where the file is.
     Done(String),
-    /// The agent does not know `--size`; nothing was sent.
-    NotCounted,
+    /// The agent refused the command line, as one of an older build that
+    /// does not know `--size` would, with what it said; nothing was sent.
+    Rejected(String),
     /// No count came in time; nothing was sent.
     NotStarted,
     /// ssh itself failed before any count, with what it said; nothing was
@@ -226,7 +223,7 @@ pub(crate) async fn send(
             group.0 = None;
             let (reply, diagnostics) = drained(reply, diagnostics).await;
             if status.code() == Some(2) && reply.is_ok_and(|reply| reply.is_empty()) {
-                return Ok(Outcome::NotCounted);
+                return Ok(Outcome::Rejected(diagnostics.trim().to_owned()));
             }
             // 255 is ssh's own: the connection or its channel failed.
             if status.code() == Some(255) {
@@ -501,7 +498,7 @@ mod tests {
             "echo \"error: unexpected argument '--size' found\" >&2; exit 2",
         );
         let outcome = send(command, &payload, 3, None, PATIENT).await.unwrap();
-        assert!(matches!(outcome, Outcome::NotCounted));
+        assert!(matches!(outcome, Outcome::Rejected(said) if said.contains("--size")));
         // Any other failure is reported with what the agent said.
         let command = fake(dir.path(), "echo 'Error: disk full' >&2; exit 1");
         let error = send(command, &payload, 3, None, PATIENT).await.unwrap_err();
