@@ -10,6 +10,11 @@
 
 	let { data }: PageProps = $props();
 	let t = $derived(data.t);
+
+	// The server sets <html lang>; keep it right after client-side navigation.
+	$effect(() => {
+		document.documentElement.lang = t.htmlLang;
+	});
 </script>
 
 <Seo locale={data.locale} {t} />
