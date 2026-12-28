@@ -110,9 +110,13 @@ session).
   computer shows the title it had then, from the saved states that
   `assh recover` keeps, and opens as a tab with it; any other is
   `unnamed`. Choosing one opens it as a tab: you both see the
-  same screen and both type into it. The shell takes the size of the
-  terminal typing into it, so its lines fit whoever is typing; what was
-  already printed stays as it was drawn. `Ctrl+B` `x` closes only your tab, and the
+  same screen and both type into it. The shell takes the fewest rows
+  and the fewest columns of the terminals on it, as zellij does, so each
+  of you sees all of it and typing never resizes it; a larger window
+  leaves the rest empty. When that size changes, every terminal is drawn
+  again. This needs the agent on the server to be 0.1.4 or later: one
+  that was already running keeps its old behaviour until it restarts,
+  which ends its sessions. `Ctrl+B` `x` closes only your tab, and the
   shell goes on for the other; `exit` or `Ctrl+D` ends it for both. A
   shell that ended between the list and the choice is not started again.
   While the server is asked, a box in the middle of the screen turns to

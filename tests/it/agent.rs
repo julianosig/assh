@@ -481,6 +481,16 @@ impl Terminal {
             _master: pair.master,
         }
     }
+    fn resize(&self, rows: u16, cols: u16) {
+        self._master
+            .resize(portable_pty::PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+    }
     fn wait_for(&self, needle: &str) {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -515,52 +525,65 @@ impl Terminal {
     }
 }
 
-/// One shell on two terminals of different sizes takes the size of the one
-/// typing into it: its lines are never broken at the other one's width.
-#[test]
-fn a_shared_shell_takes_the_size_of_the_terminal_typing_into_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let runtime = dir.path().join("agent");
+fn serve(runtime: &Path, home: &Path) -> Agent {
     let child = Command::new(env!("CARGO_BIN_EXE_assh"))
         .args(["agent", "--runtime", runtime.to_str().unwrap(), "serve"])
-        .env("HOME", dir.path())
+        .env("HOME", home)
         .env("SHELL", "/bin/sh")
         .env("ASSH_LANG", "en")
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .spawn()
         .unwrap();
-    let _agent = Agent(child);
-    connect(&runtime);
-    let mut small = Terminal::attach(&runtime, dir.path(), 24, 80);
-    assert_eq!(small.size("A0"), "24 80");
-    let mut large = Terminal::attach(&runtime, dir.path(), 40, 120);
-    large.wait_for("A0=:");
-    assert_eq!(large.size("B0"), "40 120");
-    // Turns of any speed: each answer is its own terminal's size.
-    for round in 1..=3 {
-        assert_eq!(small.size(&format!("A{round}")), "24 80", "round {round}");
-        assert_eq!(large.size(&format!("B{round}")), "40 120", "round {round}");
-    }
+    let agent = Agent(child);
+    connect(runtime);
+    agent
 }
 
-/// The daemon itself gives the shell the size of the connection typing,
-/// with its keys and in one step, even when that connection sends no size
-/// with them.
+/// How many terminals the agent at `runtime` has on `name`.
+fn clients(runtime: &Path, name: &str) -> u64 {
+    query(runtime)
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|shell| shell["name"] == name)
+        .map_or(0, |shell| shell["clients"].as_u64().unwrap())
+}
+
+/// One shell on two terminals of different sizes takes the fewest rows and
+/// the fewest columns of the two, as tmux does: each shows all of it, and
+/// typing on either never resizes it. It grows back when one leaves.
 #[test]
-fn the_daemon_applies_the_typing_connections_size_with_its_keys() {
+fn a_shared_shell_takes_the_smallest_size_of_its_terminals() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = dir.path().join("agent");
-    let child = Command::new(env!("CARGO_BIN_EXE_assh"))
-        .args(["agent", "--runtime", runtime.to_str().unwrap(), "serve"])
-        .env("HOME", dir.path())
-        .env("SHELL", "/bin/sh")
-        .env("ASSH_LANG", "en")
-        .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .unwrap();
-    let _agent = Agent(child);
+    let _agent = serve(&runtime, dir.path());
+    // Crossed: neither terminal is the smaller in both directions.
+    let mut tall = Terminal::attach(&runtime, dir.path(), 40, 100);
+    assert_eq!(tall.size("A0"), "40 100");
+    let mut wide = Terminal::attach(&runtime, dir.path(), 30, 120);
+    wide.wait_for("A0=:");
+    assert_eq!(wide.size("B0"), "30 100");
+    for round in 1..=3 {
+        assert_eq!(tall.size(&format!("A{round}")), "30 100", "round {round}");
+        assert_eq!(wide.size(&format!("B{round}")), "30 100", "round {round}");
+    }
+    drop(wide);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while clients(&runtime, "shared") != 1 {
+        assert!(Instant::now() < deadline, "the second terminal never left");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(tall.size("A9"), "40 100");
+}
+
+/// The daemon itself keeps each connection's size: keys alone change
+/// nothing, and a new size from one counts at once.
+#[test]
+fn the_daemon_sizes_a_shell_to_the_smallest_of_its_connections() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
     let open = |rows: u16, cols: u16| {
         let mut socket = connect(&runtime);
         let spec = serde_json::json!({ "name": "sized", "rows": rows, "cols": cols });
@@ -571,17 +594,79 @@ fn the_daemon_applies_the_typing_connections_size_with_its_keys() {
             .unwrap();
         socket
     };
-    let mut small = open(24, 80);
-    frame(&mut small, b'i', b"echo \"S0\"'=:'\"$(stty size)\":\n");
-    read_until(&mut small, b"S0=:24 80:");
-    let mut large = open(40, 120);
-    frame(&mut large, b'i', b"echo \"L0\"'=:'\"$(stty size)\":\n");
-    read_until(&mut large, b"L0=:40 120:");
-    // Keys alone, no size frame: still this connection's size.
-    frame(&mut small, b'i', b"echo \"S1\"'=:'\"$(stty size)\":\n");
-    read_until(&mut small, b"S1=:24 80:");
-    // A size frame changes the connection's own size for its next keys.
-    frame(&mut large, b'r', &[0, 30, 0, 100]);
-    frame(&mut large, b'i', b"echo \"L1\"'=:'\"$(stty size)\":\n");
-    read_until(&mut large, b"L1=:30 100:");
+    let ask = |socket: &mut UnixStream, tag: &str, expected: &str| {
+        frame(
+            socket,
+            b'i',
+            format!("echo \"{tag}\"'=:'\"$(stty size)\":\n").as_bytes(),
+        );
+        read_until(socket, format!("{tag}=:{expected}:").as_bytes());
+    };
+    let mut tall = open(40, 100);
+    ask(&mut tall, "T0", "40 100");
+    let mut wide = open(30, 120);
+    ask(&mut wide, "W0", "30 100");
+    // The size changed: the one already on it is drawn again from scratch.
+    read_until(&mut tall, b"\x1b[2J\x1b[H");
+    ask(&mut tall, "T1", "30 100");
+    // A size from one, smaller in rows and larger in columns.
+    frame(&mut wide, b'r', &[0, 20, 0, 150]);
+    ask(&mut tall, "T2", "20 100");
+    frame(&mut tall, b'r', &[0, 50, 0, 90]);
+    ask(&mut wide, "W1", "20 90");
+    drop(wide);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while clients(&runtime, "sized") != 1 {
+        assert!(
+            Instant::now() < deadline,
+            "the second connection never left"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    ask(&mut tall, "T3", "50 90");
+}
+
+/// `assh agent attach` sends a size only when its terminal changed, and
+/// then ahead of the keys typed after it: a daemon that started before
+/// 0.1.2 resizes on every size it gets.
+#[test]
+fn attach_sends_a_size_only_when_it_changed_and_before_the_next_keys() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    fs::create_dir(&runtime).unwrap();
+    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    // A daemon of our own that records the frames it gets.
+    let listener = std::os::unix::net::UnixListener::bind(runtime.join("agent.sock")).unwrap();
+    let mut terminal = Terminal::attach(&runtime, dir.path(), 24, 80);
+    let (mut socket, _) = listener.accept().unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut next = || {
+        let mut header = [0; 5];
+        socket.read_exact(&mut header).unwrap();
+        let mut bytes = vec![0; u32::from_be_bytes(header[1..].try_into().unwrap()) as usize];
+        socket.read_exact(&mut bytes).unwrap();
+        (header[0], bytes)
+    };
+    assert_eq!(next().0, b'a');
+    assert_eq!(next(), (b'r', vec![0, 24, 0, 80]));
+    // Keys one after another, with time between them: no size with them.
+    for key in [b"a", b"b", b"c"] {
+        terminal.writer.write_all(key).unwrap();
+        terminal.writer.flush().unwrap();
+        assert_eq!(next(), (b'i', key.to_vec()));
+        thread::sleep(Duration::from_millis(150));
+    }
+    // Resized, then a key at once: the new size first, once.
+    terminal.resize(30, 100);
+    terminal.writer.write_all(b"d").unwrap();
+    terminal.writer.flush().unwrap();
+    assert_eq!(next(), (b'r', vec![0, 30, 0, 100]));
+    assert_eq!(next(), (b'i', b"d".to_vec()));
+    thread::sleep(Duration::from_millis(250));
+    terminal.writer.write_all(b"e").unwrap();
+    terminal.writer.flush().unwrap();
+    assert_eq!(next(), (b'i', b"e".to_vec()));
 }

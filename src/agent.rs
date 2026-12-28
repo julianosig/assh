@@ -100,10 +100,16 @@ struct RemoteSession {
     parser: vt100::Parser,
     history: Vec<u8>,
     truncated: bool,
-    clients: Vec<(u64, SyncSender<Vec<u8>>)>,
+    clients: Vec<Client>,
     ended: bool,
-    /// The PTY's size now, as rows and columns: that of whoever typed or
-    /// resized last.
+    /// The PTY's size now, as rows and columns: see [`RemoteSession::fit`].
+    size: (u16, u16),
+}
+/// A terminal attached to a shell.
+struct Client {
+    id: u64,
+    output: SyncSender<Vec<u8>>,
+    /// Its size, as rows and columns.
     size: (u16, u16),
 }
 impl RemoteSession {
@@ -119,6 +125,34 @@ impl RemoteSession {
             .set_size(rows.try_into()?, cols.try_into()?);
         self.size = (rows, cols);
         Ok(())
+    }
+    /// Gives the PTY the fewest rows and the fewest columns of the
+    /// terminals attached, as zellij does, so that each of them shows all
+    /// of it and typing on one never resizes it. With none attached it
+    /// keeps its size; a resize that fails keeps the old one until the next
+    /// change. After a change every terminal is drawn again from the screen
+    /// as it is now, as each was drawing the old size its own way.
+    fn fit(&mut self) {
+        let Some(rows) = self.clients.iter().map(|client| client.size.0).min() else {
+            return;
+        };
+        let cols = self
+            .clients
+            .iter()
+            .map(|client| client.size.1)
+            .min()
+            .unwrap_or(self.size.1);
+        if (rows, cols) == self.size || self.resize((rows, cols)).is_err() {
+            return;
+        }
+        // Sent under the lock the shell's output takes, so it comes before
+        // whatever the shell draws at the new size.
+        let mut screen = b"\x1b[2J\x1b[H".to_vec();
+        screen.extend(self.parser.screen().state_formatted().as_bytes());
+        for client in &self.clients {
+            // One that cannot take it is dropped by the next output.
+            let _ = client.output.try_send(screen.clone());
+        }
     }
 }
 impl Drop for RemoteSession {
@@ -185,9 +219,14 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
                 }
             }
             // A stalled client is disconnected instead of blocking every PTY or losing bytes.
+            let before = state.clients.len();
             state
                 .clients
-                .retain(|(_, client)| client.try_send(buf[..n].to_vec()).is_ok());
+                .retain(|client| client.output.try_send(buf[..n].to_vec()).is_ok());
+            // Its size no longer holds the others back.
+            if state.clients.len() != before {
+                state.fit();
+            }
         }
         let child = if let Ok(mut state) = output.lock() {
             state.ended = true;
@@ -208,7 +247,7 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
     let (tag, bytes) = read_frame(&mut socket)?;
     if tag == b'l' {
         let states = sessions.lock().unwrap();
-        let list: Vec<_>=states.iter().map(|(name,s)| {let s=s.lock().unwrap(); serde_json::json!({"name":name,"pid":s.pid,"ended":s.ended,"clients":s.clients.len(),"connections":s.clients.iter().map(|(id,_)|*id).collect::<Vec<_>>()})}).collect();
+        let list: Vec<_>=states.iter().map(|(name,s)| {let s=s.lock().unwrap(); serde_json::json!({"name":name,"pid":s.pid,"ended":s.ended,"clients":s.clients.len(),"connections":s.clients.iter().map(|client|client.id).collect::<Vec<_>>()})}).collect();
         socket.write_all(&serde_json::to_vec(&list)?)?;
         return Ok(());
     }
@@ -246,15 +285,13 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (tx, rx) = mpsc::sync_channel(256);
-    // This terminal's size. A shell on several terminals takes the size of
-    // the one typing into it, applied with the keys in one step.
-    let mut own = (spec.rows.clamp(1, 500), spec.cols.clamp(1, 1000));
+    // This terminal's size, which the shell's size takes into account.
+    let own = (spec.rows.clamp(1, 500), spec.cols.clamp(1, 1000));
     {
         let mut state = session.lock().unwrap();
         if state.ended {
             return Ok(());
         }
-        state.resize(own)?;
         let mut snapshot = b"\x1b[2J\x1b[H".to_vec();
         if state.truncated {
             snapshot.extend(state.parser.screen().state_formatted().as_bytes());
@@ -262,7 +299,12 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
             snapshot.extend(&state.history);
         }
         tx.send(snapshot)?;
-        state.clients.push((id, tx));
+        state.clients.push(Client {
+            id,
+            output: tx,
+            size: own,
+        });
+        state.fit();
     }
     struct Subscription {
         session: Arc<Mutex<RemoteSession>>,
@@ -271,7 +313,9 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
     impl Drop for Subscription {
         fn drop(&mut self) {
             if let Ok(mut session) = self.session.lock() {
-                session.clients.retain(|(id, _)| *id != self.id);
+                session.clients.retain(|client| client.id != self.id);
+                // The shell grows back when a smaller terminal leaves.
+                session.fit();
             }
         }
     }
@@ -294,17 +338,17 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
         let mut state = session.lock().unwrap();
         match tag {
             b'i' => {
-                if state.size != own {
-                    state.resize(own)?;
-                }
                 state.input.write_all(&bytes)?;
                 state.input.flush()?;
             }
             b'r' if bytes.len() == 4 => {
                 let rows = u16::from_be_bytes(bytes[..2].try_into()?).clamp(1, 500);
                 let cols = u16::from_be_bytes(bytes[2..].try_into()?).clamp(1, 1000);
-                own = (rows, cols);
-                state.resize(own)?;
+                // One that was disconnected for stalling counts no more.
+                if let Some(client) = state.clients.iter_mut().find(|client| client.id == id) {
+                    client.size = (rows, cols);
+                }
+                state.fit();
             }
             _ => bail!(i18n::t().msg.input_frame_invalid),
         }
@@ -474,15 +518,19 @@ pub fn attach(dir: &Path, name: String) -> Result<()> {
             if n == 0 {
                 break;
             }
-            // The size goes with the keys: a shell on several terminals
-            // takes the size of the one typing, also for a daemon that
-            // started before it learnt to keep each terminal's size.
+            // A new size goes ahead of the keys typed after it. Sent only
+            // when it changed: a daemon that started before 0.1.2 resizes
+            // on every size it gets, and two terminals sharing a shell
+            // would take turns resizing it with each key.
             let mut link = input.lock().unwrap();
             let now = crossterm::terminal::size().unwrap_or(link.1);
-            link.1 = now;
-            if write_frame(&mut link.0, b'r', &size_frame(now)).is_err()
-                || write_frame(&mut link.0, b'i', &buf[..n]).is_err()
-            {
+            if now != link.1 {
+                link.1 = now;
+                if write_frame(&mut link.0, b'r', &size_frame(now)).is_err() {
+                    break;
+                }
+            }
+            if write_frame(&mut link.0, b'i', &buf[..n]).is_err() {
                 break;
             }
         }

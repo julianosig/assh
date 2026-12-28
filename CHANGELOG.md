@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A session open on two terminals of different sizes flickered and, in a
+  full-screen program such as Claude Code, drew its last lines out of
+  view on one of them: it took the size of whichever terminal typed, and
+  every key sent the size again. It now takes the fewest rows and the
+  fewest columns of the terminals on it, the size is sent only when a
+  window changes, and every terminal is drawn again when the size
+  changes. An agent already running on a server keeps the old way until
+  it restarts.
+
 ## [0.1.3] - 2026-12-28
 
 ### Added
