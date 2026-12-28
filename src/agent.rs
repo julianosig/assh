@@ -172,12 +172,18 @@ struct Frame {
 struct Queue {
     /// The frames in it.
     queued: AtomicUsize,
+    /// Taken together, as a frame the writer takes must count in `written`
+    /// before a recovery reads it.
+    taken: Mutex<Taken>,
+}
+#[derive(Default)]
+struct Taken {
     /// The terminal's generation: frames of an earlier one, sent before it
     /// fell behind, are dropped unwritten, as it is drawn whole anyway.
-    current: AtomicU64,
+    current: u64,
     /// Up to which line of the history the frames written, or being
     /// written, take it.
-    written: AtomicU64,
+    written: u64,
 }
 impl Client {
     /// Sends it `bytes`, which take it up to line `lines` of the history,
@@ -203,7 +209,9 @@ impl Client {
         self.queue.queued.fetch_sub(1, Ordering::Relaxed);
         self.stale = true;
         self.generation += 1;
-        self.queue.current.store(self.generation, Ordering::Relaxed);
+        if let Ok(mut taken) = self.queue.taken.lock() {
+            taken.current = self.generation;
+        }
     }
 }
 impl RemoteSession {
@@ -330,11 +338,11 @@ impl RemoteSession {
                 if client.queue.queued.load(Ordering::Relaxed) >= OUTPUT_FRAMES {
                     continue;
                 }
-                lines = since(
-                    history,
-                    scrolled,
-                    client.queue.written.load(Ordering::Relaxed),
-                );
+                let Some(written) = client.queue.taken.lock().ok().map(|taken| taken.written)
+                else {
+                    continue;
+                };
+                lines = since(history, scrolled, written);
                 let how = Whole {
                     shown: None,
                     rows: client.size.0,
@@ -1013,10 +1021,15 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
     thread::spawn(move || {
         for frame in rx {
             queue.queued.fetch_sub(1, Ordering::Relaxed);
-            if frame.generation < queue.current.load(Ordering::Relaxed) {
-                continue;
+            {
+                let Ok(mut taken) = queue.taken.lock() else {
+                    break;
+                };
+                if frame.generation < taken.current {
+                    continue;
+                }
+                taken.written = frame.lines;
             }
-            queue.written.store(frame.lines, Ordering::Relaxed);
             if writer.write_all(&frame.bytes).is_err() {
                 break;
             }
