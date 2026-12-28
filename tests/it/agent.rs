@@ -908,6 +908,12 @@ fn queries_reach_one_terminal_when_none_is_the_shell_size() {
         thread::sleep(Duration::from_millis(20));
     }
     let mut second = Shown::open(&runtime, "queried", 40, 100);
+    // Both on it before anything is asked: neither gets the output as it
+    // comes.
+    while clients(&runtime, "queried") != 2 {
+        assert!(Instant::now() < deadline, "the second never attached");
+        thread::sleep(Duration::from_millis(20));
+    }
     frame(
         &mut first.socket,
         b'i',
@@ -1003,4 +1009,45 @@ fn a_terminal_that_shrinks_to_the_shell_size_keeps_showing_its_screen() {
         shell.iter().any(|row| row.starts_with("ORIGIN"))
     });
     assert!(shell[4].starts_with("ORIGIN"), "{shell:?}");
+}
+
+/// A terminal drawn from the screen changes screens with the shell's, so
+/// that once it takes the output as it comes again, a program leaving the
+/// alternate screen leaves nothing of it behind.
+#[test]
+fn a_drawn_terminal_follows_the_alternate_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let small = Shown::open(&runtime, "alternate", 30, 100);
+    let mut large = Shown::open(&runtime, "alternate", 40, 120);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while clients(&runtime, "alternate") != 2 {
+        assert!(Instant::now() < deadline, "the second never attached");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let mut small = small;
+    frame(
+        &mut small.socket,
+        b'i',
+        b"clear; echo BEFORE; printf '\\033[?1049h\\033[HIN''-ALTERNATE'; sleep 2; printf '\\033[?1049lBACK''-MAIN'; sleep 5\n",
+    );
+    let shows = |shown: &Shown, text: &str| shown.parser.screen().contents().contains(text);
+    while !shows(&large, "IN-ALTERNATE") {
+        assert!(Instant::now() < deadline, "the program never started");
+        large.read();
+    }
+    // The smaller one leaves: the shell takes the larger's size, and the
+    // larger the output as it comes.
+    drop(small);
+    while !shows(&large, "BACK-MAIN") {
+        assert!(Instant::now() < deadline, "the program never left");
+        large.read();
+    }
+    let shown = large.parser.screen().contents();
+    assert!(!large.parser.screen().alternate_screen(), "{shown}");
+    assert!(
+        shown.contains("BEFORE") && !shown.contains("IN-ALTERNATE"),
+        "{shown}"
+    );
 }

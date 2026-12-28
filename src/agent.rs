@@ -171,18 +171,22 @@ impl RemoteSession {
             }
             // A terminal is drawn whole when the size changed, each having
             // drawn the old one its own way, and when it starts being drawn
-            // from the screen. It takes the output as it comes again only
-            // with a new size, which the shell's programs draw anew, margins
-            // and all: the redraw cannot set those. One that cannot take it
-            // is dropped, as for output; the size may then change again.
+            // from the screen. It takes the output as it comes again with a
+            // new size, which the shell's programs draw anew, margins and
+            // all, as the redraw cannot set those; on the alternate screen,
+            // only once the program leaves it (see `draw`), as the main one
+            // it would go back to was never drawn on it. One that cannot
+            // take it is dropped, as for output; the size may then change
+            // again.
             let before = self.clients.len();
             let (size, screen) = (self.size, self.parser.screen());
             self.clients.retain_mut(|client| {
-                let larger = client.size != size;
-                if !resized && (!larger || client.drawn.is_some()) {
+                let drawn = client.size != size
+                    || client.drawn.is_some() && (!resized || screen.alternate_screen());
+                if !resized && drawn == client.drawn.is_some() {
                     return true;
                 }
-                client.drawn = larger.then(|| screen.clone());
+                client.drawn = drawn.then(|| screen.clone());
                 client.output.try_send(redraw.clone()).is_ok()
             });
             if self.clients.len() == before {
@@ -200,7 +204,7 @@ impl RemoteSession {
         if self.clients.iter().all(|client| client.drawn.is_none()) {
             return;
         }
-        let screen = self.parser.screen();
+        let (size, screen) = (self.size, self.parser.screen());
         let before = self.clients.len();
         self.clients.retain_mut(|client| {
             let Some(drawn) = &mut client.drawn else {
@@ -214,7 +218,10 @@ impl RemoteSession {
             if client.output.try_send(diff).is_err() {
                 return false;
             }
-            *drawn = screen.clone();
+            // One of the shell's size that waited for the program to leave
+            // the alternate screen has just had the main one drawn whole.
+            let left = drawn.alternate_screen() && !screen.alternate_screen();
+            client.drawn = (client.size != size || !left).then(|| screen.clone());
             true
         });
         if self.clients.len() != before {
@@ -390,6 +397,19 @@ fn keep(list: &mut Vec<u8>, sequence: &[u8]) {
 /// terminal. Empty when nothing changed.
 fn render(screen: &vt100::Screen, before: Option<&vt100::Screen>) -> Vec<u8> {
     use std::fmt::Write as _;
+    if let Some(before) = before
+        && before.alternate_screen() != screen.alternate_screen()
+    {
+        // The terminal changes screens with the shell's, so that one taking
+        // the output as it comes again is on the screen the program leaves.
+        let mut out = if screen.alternate_screen() {
+            b"\x1b[?1049h".to_vec()
+        } else {
+            b"\x1b[?1049l".to_vec()
+        };
+        out.extend(render(screen, None));
+        return out;
+    }
     let (rows, cols) = screen.size();
     let blank;
     let (before, modes, mut out) = match before {
@@ -423,8 +443,11 @@ fn render(screen: &vt100::Screen, before: Option<&vt100::Screen>) -> Vec<u8> {
         return vec![];
     }
     out.push_str(&modes);
-    out.push_str(&attributes);
+    // The cursor's state may draw the last column again, with no
+    // attributes; the screen's own come after it.
+    out.push_str("\x1b[0m");
     out.push_str(&screen.cursor_state_formatted());
+    out.push_str(&attributes);
     out.into_bytes()
 }
 impl Drop for RemoteSession {
