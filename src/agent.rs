@@ -113,6 +113,9 @@ struct RemoteSession {
     /// terminal that attaches: see [`RemoteSession::collect`].
     history: VecDeque<String>,
     history_bytes: usize,
+    /// Those of them gone since the terminals drawn from the screen were
+    /// last drawn, for their scrollback: see [`RemoteSession::draw`].
+    pending: Vec<String>,
     /// What the screen does not tell of the output: see [`Stream`].
     stream: Stream,
     clients: Vec<Client>,
@@ -209,6 +212,9 @@ impl RemoteSession {
     /// moves relative to the bottom lands elsewhere.
     fn draw(&mut self) {
         self.changed = false;
+        // The lines gone off the screen meanwhile go to their scrollback
+        // first, with the screen then drawn whole.
+        let pending = std::mem::take(&mut self.pending);
         if self.clients.iter().all(|client| client.drawn.is_none()) {
             return;
         }
@@ -218,7 +224,18 @@ impl RemoteSession {
             let Some(drawn) = &mut client.drawn else {
                 return true;
             };
-            let diff = render(screen, Some(drawn));
+            let diff = if pending.is_empty() {
+                render(screen, Some(drawn))
+            } else {
+                let how = Whole {
+                    shown: Some(drawn),
+                    rows: client.size.0,
+                    lines: &pending,
+                    modes: None,
+                    margins: None,
+                };
+                whole(screen, how)
+            };
             if diff.is_empty() {
                 return true;
             }
@@ -287,6 +304,11 @@ impl RemoteSession {
     /// is returned to be passed on.
     fn collect(&mut self) -> Events {
         let mut events = std::mem::take(&mut self.parser.callbacks_mut().events);
+        if self.clients.iter().any(|client| client.drawn.is_some()) {
+            self.pending.extend(events.scrolled.iter().cloned());
+            let over = self.pending.len().saturating_sub(HISTORY_LINES);
+            self.pending.drain(..over);
+        }
         for line in events.scrolled.drain(..) {
             self.history_bytes += line.len();
             self.history.push_back(line);
@@ -875,6 +897,7 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
         ),
         history: VecDeque::new(),
         history_bytes: 0,
+        pending: vec![],
         stream: Stream::default(),
         clients: vec![],
         ended: false,

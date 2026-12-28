@@ -15,6 +15,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   run again. The history no longer stops for good after 16 MiB: the
   newest lines are kept. Margins, the kitty keyboard's flags and focus
   reports a program set come back too.
+- In a shared session, the larger window keeps the lines that scroll by
+  in its history, as the smaller one does.
 
 ### Fixed
 

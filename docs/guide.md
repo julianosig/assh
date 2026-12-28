@@ -119,8 +119,9 @@ asked the terminal or copied to the clipboard back then happens again.
   The terminal of the shell's size gets its output as it comes; a larger
   one is drawn from the shell's screen, as tmux and zellij do, with what
   changed at most every 20 ms, so what a full-screen program draws lands
-  in the same place on both. Your scrollback in a larger window keeps
-  only what was there before. When no window is the shell's size, a
+  in the same place on both. What scrolls off the shell's screen goes
+  to the larger window's history too, so both scroll back through the
+  same lines. When no window is the shell's size, a
   program's questions to the terminal (which terminal, its colours) go
   to the one on the shell longest, so that one answer comes back, and
   the server answers where the cursor is itself. Keyboard and focus

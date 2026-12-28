@@ -1221,3 +1221,34 @@ fn a_terminal_that_attaches_gets_the_margins_a_program_set() {
     });
     assert!(shell[4].starts_with("ORIGIN"), "{shell:?}");
 }
+
+/// A terminal larger than the shell gets the lines that scroll off the
+/// shell's screen in its own scrollback, in order, also those scrolled on
+/// the main screen between two spells of the alternate one.
+#[test]
+fn a_larger_terminal_keeps_the_lines_that_scroll_by() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let mut small = Shown::open(&runtime, "scrolled", 30, 100);
+    let mut large = Shown::open(&runtime, "scrolled", 40, 120);
+    frame(
+        &mut small.socket,
+        b'i',
+        b"clear; i=0; while [ $i -lt 100 ]; do i=$((i+1)); echo L$i; done; printf '\\033[?1049hFIRST'; sleep 1; printf '\\033[?1049l'; while [ $i -lt 150 ]; do i=$((i+1)); echo L$i; done; printf '\\033[?1049hSECOND'; sleep 2; printf '\\033[?1049l'; echo LEFT''-ALTERNATE; sleep 5\n",
+    );
+    large.wait_for("SECOND");
+    same_screen(&mut small, &mut large, |shell| {
+        shell[0].starts_with("SECOND")
+    });
+    assert!(large.parser.screen().alternate_screen());
+    // Back on the main screen, what it keeps is the lines, in order.
+    large.wait_for("LEFT-ALTERNATE");
+    assert!(!large.parser.screen().alternate_screen());
+    let numbered: Vec<u32> = large
+        .lines()
+        .iter()
+        .filter_map(|line| line.strip_prefix('L')?.parse().ok())
+        .collect();
+    assert_eq!(numbered, (1..=150).collect::<Vec<_>>());
+}
