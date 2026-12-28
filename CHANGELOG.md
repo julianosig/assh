@@ -12,7 +12,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   among your tabs, so someone with the same login on that server can open
   yours and you both see and type in one terminal. With none, Enter opens
   a new session as before; `n` always does. If the server cannot be
-  asked, the notice says why instead of starting a shell.
+  asked, the list says why and offers only a new session.
 
 ### Changed
 

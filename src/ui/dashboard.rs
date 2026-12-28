@@ -1006,10 +1006,10 @@ fn distinct_tail(name: &str, all: &[&str]) -> usize {
 
 /// What of `name` fits in `room` columns and still tells it apart from the
 /// other names in `all`: its end when the end differs, or else from where
-/// it parts from the closest of them.
+/// it first parts from any of them, as far as room allows.
 fn distinct_part(name: &str, all: &[&str], room: usize) -> String {
     let chars: Vec<char> = name.chars().collect();
-    let room = room.max(2);
+    let room = room.max(3);
     if chars.len() <= room {
         return name.to_string();
     }
@@ -1017,6 +1017,8 @@ fn distinct_part(name: &str, all: &[&str], room: usize) -> String {
         let end: String = chars[chars.len() - (room - 1)..].iter().collect();
         return format!("…{end}");
     }
+    // The earliest place where it differs from one of the others: from
+    // there on it differs from each whose difference falls in the window.
     let parts = all
         .iter()
         .filter(|other| **other != name)
@@ -1027,7 +1029,7 @@ fn distinct_part(name: &str, all: &[&str], room: usize) -> String {
                 .take_while(|(a, b)| a == *b)
                 .count()
         })
-        .max()
+        .min()
         .unwrap_or(0)
         .min(chars.len() - 1);
     let mut part = String::new();
@@ -1075,8 +1077,25 @@ fn picker_modal(picker: &Picker, text: &Text, frame: &mut Frame) {
     let (t, k) = (&text.ui, &text.keys);
     let screen = frame.area();
     let width = screen.width.saturating_sub(4).min(76);
-    // Borders, the host, the note, the keys and the rows between them.
-    let wanted = 9 + picker.shells.len() as u16;
+    let inner_width = (screen.width.saturating_sub(4).min(76)).saturating_sub(2) as usize;
+    // What the list says above its rows: why the server could not be
+    // asked, or what joining means.
+    let notes: Vec<Line> = match &picker.error {
+        Some(error) => {
+            let width = inner_width.saturating_sub(4);
+            let said = wrap(t.shells_failed, width).into_iter().take(2);
+            let why = wrap(&safe_text(error), width).into_iter().take(3);
+            said.map(|line| Line::from(span(format!("  {line}"), TEXT)))
+                .chain(why.map(|line| Line::from(span(format!("  {line}"), RED))))
+                .collect()
+        }
+        None => vec![Line::from(span(
+            format!("  {}", fit(t.shells_note, inner_width.saturating_sub(3))),
+            MUTED,
+        ))],
+    };
+    // Borders, blank rows, the host, the notes, the keys and the rows.
+    let wanted = 8 + notes.len() as u16 + picker.shells.len() as u16;
     let height = wanted.min(screen.height);
     let area = Rect::new(
         screen.x + (screen.width - width) / 2,
@@ -1111,13 +1130,33 @@ fn picker_modal(picker: &Picker, text: &Text, frame: &mut Frame) {
         rows.push(Line::from(line));
     }
     // The rows that fit, around the selected one; the rest of the box is
-    // the host, the note and the keys, as room allows.
+    // the keys, the host, the notes and blank rows, as room allows, in that
+    // order, with a failure's reason before the host.
     let spare = (inner.height as usize).saturating_sub(rows.len());
+    let mut left = spare;
+    let mut fits = |need: usize| {
+        let fits = left >= need;
+        if fits {
+            left -= need;
+        }
+        fits
+    };
+    let keys = fits(2);
+    let (notes_on, gap, host) = if picker.error.is_some() {
+        let notes_on = fits(notes.len());
+        let gap = fits(1);
+        (notes_on, gap, fits(1))
+    } else {
+        let gap = fits(1);
+        let host = fits(1);
+        (fits(notes.len()), gap, host)
+    };
+    let top = fits(1);
     let mut lines = Vec::new();
-    if spare >= 6 {
+    if top {
         lines.push(Line::from(""));
     }
-    if spare >= 4 {
+    if host {
         lines.push(Line::from(vec![
             span("  Host  ", MUTED),
             bold(
@@ -1126,26 +1165,20 @@ fn picker_modal(picker: &Picker, text: &Text, frame: &mut Frame) {
             ),
         ]));
     }
-    if spare >= 5 {
-        lines.push(Line::from(span(
-            format!(
-                "  {}",
-                fit(t.shells_note, inner.width.saturating_sub(3) as usize)
-            ),
-            MUTED,
-        )));
+    if notes_on {
+        lines.extend(notes);
     }
-    if spare >= 3 {
+    if gap {
         lines.push(Line::from(""));
     }
-    let room = (inner.height as usize).saturating_sub(lines.len() + usize::from(spare >= 2) * 2);
+    let room = (inner.height as usize).saturating_sub(lines.len() + usize::from(keys) * 2);
     let room = room.max(1);
     let first = picker
         .selected
         .saturating_sub(room - 1)
         .min(rows.len().saturating_sub(room));
     lines.extend(rows.into_iter().skip(first).take(room));
-    if spare >= 2 {
+    if keys {
         lines.push(Line::from(""));
         lines.push(Line::from(
             [
@@ -1475,20 +1508,24 @@ mod tests {
             .map(|(s, keep)| s.name[s.name.len() - keep..].to_string())
             .collect();
         assert_ne!(tails[0], tails[1]);
-        // Two long names that differ only at the start, and two only at the
-        // end: each row still shows what tells it apart.
+        // Long names that differ only at the start, only at the end, or
+        // one at the first character and two at the second: each row still
+        // shows what tells it apart.
         let long = |head: &str, tail: &str| format!("{head}{}{tail}", "x".repeat(97));
+        let short = |head: &str| format!("{head}{}", "x".repeat(40));
         for pair in [
-            [long("a-", "1"), long("b-", "1")],
-            [long("s-", "1"), long("s-", "2")],
+            vec![long("a-", "1"), long("b-", "1")],
+            vec![long("s-", "1"), long("s-", "2")],
+            vec![short("a1"), short("b1"), short("b2")],
         ] {
             let names: Vec<&str> = pair.iter().map(String::as_str).collect();
-            for width in [12, 30, 60] {
+            for width in [12, 30, 33, 60] {
                 let parts: Vec<String> = names
                     .iter()
                     .map(|n| distinct_part(n, &names, width))
                     .collect();
-                assert_ne!(parts[0], parts[1], "{width}");
+                let unique: std::collections::HashSet<&String> = parts.iter().collect();
+                assert_eq!(unique.len(), parts.len(), "{width}: {parts:?}");
                 assert!(
                     parts.iter().all(|p| p.chars().count() <= width),
                     "{parts:?}"
@@ -1503,11 +1540,15 @@ mod tests {
                     })
                     .collect(),
                 selected: 0,
+                error: None,
             });
             let rows = screen(&mut app, 120, 40);
-            let shown: Vec<&String> = rows.iter().filter(|row| row.contains("xxxx")).collect();
-            assert_eq!(shown.len(), 2, "{rows:#?}");
-            assert_ne!(shown[0].trim(), shown[1].trim());
+            let shown: std::collections::HashSet<&str> = rows
+                .iter()
+                .filter(|row| row.contains("xxxx"))
+                .map(|row| row.trim())
+                .collect();
+            assert_eq!(shown.len(), pair.len(), "{rows:#?}");
         }
         for lang in Lang::ALL {
             app.text = lang.text();
@@ -1518,6 +1559,7 @@ mod tests {
                         host: "dev".into(),
                         shells: shells.clone(),
                         selected,
+                        error: None,
                     });
                     let rows = screen(&mut app, width, height);
                     let all = rows.join("\n");
@@ -1551,6 +1593,39 @@ mod tests {
                             !footer.contains("←→") && !footer.contains(" l "),
                             "{footer}"
                         );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_server_that_could_not_be_asked_says_why_in_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = tabs_app(dir.path());
+        app.active = None;
+        let reason = "ssh: connect to host dev port 22: Connection refused";
+        app.picker = Some(Picker {
+            host: "dev".into(),
+            shells: vec![],
+            selected: 0,
+            error: Some(reason.into()),
+        });
+        for lang in Lang::ALL {
+            app.text = lang.text();
+            let t = &app.text.ui;
+            for (width, height) in [(120, 40), (80, 24), (60, 20), (40, 14)] {
+                let rows = screen(&mut app, width, height);
+                let all = rows.join("\n");
+                let at = format!("{lang:?} {width}x{height}");
+                // The reason whole, wrapped, and the one way on.
+                for word in reason.split_whitespace() {
+                    assert!(all.contains(word), "{at}: {word}\n{all}");
+                }
+                assert!(all.contains(t.shells_new), "{at}\n{all}");
+                if width >= 60 {
+                    for word in t.shells_failed.split_whitespace() {
+                        assert!(all.contains(word), "{at}: {word}\n{all}");
                     }
                 }
             }

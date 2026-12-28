@@ -59,6 +59,8 @@ pub(crate) struct Picker {
     pub(crate) host: String,
     pub(crate) shells: Vec<Shell>,
     pub(crate) selected: usize,
+    /// Why the server could not be asked: then only row 0 is offered.
+    pub(crate) error: Option<String>,
 }
 
 /// The most shells the list offers: more than anyone keeps open by hand.
@@ -447,8 +449,8 @@ impl App {
         Ok(())
     }
     /// The server's answer, once it came. A failed question opens nothing:
-    /// a shell may be open there all the same, so it says what went wrong
-    /// and leaves `n` to start a new one.
+    /// a shell may be open there all the same, so the list says what went
+    /// wrong and offers only a new one.
     fn poll_lookup(&mut self) -> Result<()> {
         let Some(lookup) = &mut self.lookup else {
             return Ok(());
@@ -463,13 +465,16 @@ impl App {
         let Some(Lookup { host, .. }) = self.lookup.take() else {
             return Ok(());
         };
+        self.message.clear();
         match result {
-            Ok(shells) => {
-                self.message.clear();
-                self.found_shells(host, shells)
-            }
+            Ok(shells) => self.found_shells(host, shells),
             Err(error) => {
-                self.message = (self.text.ui.shells_failed)(&host, &format!("{error:#}"));
+                self.picker = Some(Picker {
+                    host,
+                    shells: vec![],
+                    selected: 0,
+                    error: Some(format!("{error:#}")),
+                });
                 Ok(())
             }
         }
@@ -477,14 +482,15 @@ impl App {
     /// Offers the shells on `host` that are not among the tabs, newest
     /// first; with none, a new tab opens.
     fn found_shells(&mut self, host: String, shells: Vec<Shell>) -> Result<()> {
+        let tabs: std::collections::HashSet<&str> = self
+            .sessions
+            .iter()
+            .filter(|tab| tab.saved.host == host)
+            .map(|tab| tab.saved.name.as_str())
+            .collect();
         let mut shells: Vec<Shell> = shells
             .into_iter()
-            .filter(|shell| {
-                !self
-                    .sessions
-                    .iter()
-                    .any(|tab| tab.saved.host == host && tab.saved.name == shell.name)
-            })
+            .filter(|shell| !tabs.contains(shell.name.as_str()))
             .collect();
         if shells.is_empty() {
             return self.new_tab(host);
@@ -496,6 +502,7 @@ impl App {
             host,
             shells,
             selected: 0,
+            error: None,
         });
         Ok(())
     }
@@ -525,6 +532,7 @@ impl App {
                     host,
                     shells,
                     selected,
+                    ..
                 } = self.picker.take()?;
                 let shell = (code == KeyCode::Enter)
                     .then(|| selected.checked_sub(1).and_then(|i| shells.get(i)))
@@ -3032,7 +3040,7 @@ mod tests {
         type_keys(&mut app, &[KeyCode::Esc]);
         assert!(app.lookup.is_none());
         // A failed question opens nothing, since a shell may be open there
-        // all the same: it says why, and n still opens a new one.
+        // all the same: the list says why and offers only a new one.
         let (tx2, result) = tokio::sync::oneshot::channel();
         app.lookup = Some(Lookup {
             host: "dev".into(),
@@ -3042,13 +3050,13 @@ mod tests {
         tx2.send(Err(anyhow::anyhow!("connection refused")))
             .unwrap();
         app.poll_lookup().unwrap();
-        assert!(app.lookup.is_none() && app.picker.is_none());
+        assert!(app.lookup.is_none());
         assert_eq!(app.sessions.len(), 2);
-        assert_eq!(
-            app.message,
-            (app.text.ui.shells_failed)("dev", "connection refused")
-        );
-        type_keys(&mut app, &[KeyCode::Char('n')]);
+        let picker = app.picker.as_ref().unwrap();
+        assert!(picker.shells.is_empty());
+        assert_eq!(picker.error.as_deref(), Some("connection refused"));
+        type_keys(&mut app, &[KeyCode::Down, KeyCode::Enter]);
+        assert!(app.picker.is_none());
         assert_eq!(app.sessions.len(), 3);
         drop(tx);
     }

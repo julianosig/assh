@@ -110,8 +110,8 @@ session).
   connected or resized last. `Ctrl+B` `x` closes only your tab, and the
   shell goes on for the other; `exit` or `Ctrl+D` ends it for both. A
   shell that ended between the list and the choice is not started again.
-  If the server cannot be asked, the notice says why and nothing opens;
-  `n` on the dashboard always starts a new session without asking.
+  If the server cannot be asked, the list says why and offers only a new
+  session; `n` on the dashboard always starts one without asking.
 - Tabs gone by mistake? `assh recover` lists the last 20 saved states and
   `assh recover NUMBER` adds back the tabs and ports missing now. A tab gets
   its shell back only if that shell still runs. `assh password` deletes these

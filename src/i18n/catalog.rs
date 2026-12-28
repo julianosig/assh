@@ -102,7 +102,7 @@ pub struct Ui {
     /// Title of the list of shells open on a server.
     pub shells_title: &'static str,
     pub shells_looking: fn(&str) -> String,
-    pub shells_failed: fn(&str, &str) -> String,
+    pub shells_failed: &'static str,
     pub shells_new: &'static str,
     pub shells_note: &'static str,
     /// How long ago a shell started, from its minutes; `None` when unknown.
