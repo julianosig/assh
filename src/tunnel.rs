@@ -461,11 +461,13 @@ pub fn sort(tunnels: &mut [ManagedTunnel]) {
 pub fn sort_saved(saved: &mut [SavedTunnel]) {
     saved.sort_by(|a, b| (&a.host, a.remote_port).cmp(&(&b.host, b.remote_port)));
 }
+/// By server first, whatever a configured forward is called; on one server
+/// its configured forwards come first, in their own order, then its mirrors.
 fn order(tunnel: &ManagedTunnel) -> (&str, u16) {
-    match &tunnel.mirror {
-        Some(m) => (&m.host, m.remote_port),
-        None => (&tunnel.spec.name, 0),
-    }
+    (
+        &tunnel.spec.host,
+        tunnel.mirror.as_ref().map_or(0, |m| m.remote_port),
+    )
 }
 pub fn saved(tunnels: &[ManagedTunnel]) -> Vec<SavedTunnel> {
     tunnels.iter().filter_map(ManagedTunnel::saved).collect()
@@ -493,6 +495,38 @@ impl Drop for ManagedTunnel {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tunnels_sort_by_server_with_its_forwards_first_in_their_own_order() {
+        let forward = |name: &str, host: &str| {
+            ManagedTunnel::new(Tunnel {
+                name: name.into(),
+                host: host.into(),
+                kind: TunnelKind::Local,
+                forward: "127.0.0.1:1:localhost:1".into(),
+                enabled: true,
+            })
+        };
+        let mirror = |host: &str, port| {
+            ManagedTunnel::mirror(SavedTunnel {
+                host: host.into(),
+                remote_port: port,
+                local_port: None,
+                first_local_port: None,
+                enabled: true,
+            })
+        };
+        let mut tunnels = vec![
+            mirror("prod", 9000),
+            forward("zeta", "dev"),
+            mirror("dev", 80),
+            forward("db", "prod"),
+            forward("alpha", "prod"),
+        ];
+        sort(&mut tunnels);
+        let names: Vec<_> = tunnels.iter().map(|t| t.spec.name.as_str()).collect();
+        assert_eq!(names, ["zeta", "dev:80", "db", "alpha", "prod:9000"]);
+    }
+
     use super::*;
     use crate::config::TunnelKind;
     fn choose_port(remote: u16, previous: Option<u16>, skip: &[u16]) -> Result<u16, String> {
