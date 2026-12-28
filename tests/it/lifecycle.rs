@@ -1435,6 +1435,9 @@ fn with_the_password_from_a_pipe_an_unfinished_paste_does_not_hold_up_the_dashbo
     lock_after(dir.path(), 2);
     let mut workspace = Workspace::start_password_piped(dir.path());
     workspace.wait_text("SERVERS");
+    // A piped password gets no name above its prompt.
+    let seen = String::from_utf8_lossy(&workspace.seen).into_owned();
+    assert!(!seen.contains("\x1b[1;38;5;39m▄▀▀█\x1b[0;1m"), "{seen}");
     workspace.send(b"\x1b[200~half a paste");
     workspace.wait_text("LOCKED");
     // The paste may have stopped for good by now; if not, it ends here.
