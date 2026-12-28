@@ -425,11 +425,17 @@ fn the_file_browser_starts_where_the_inner_shell_is() {
 /// `assh agent attach` in a terminal of its own size, with what it prints
 /// collected as it comes.
 struct Terminal {
-    _child: Box<dyn portable_pty::Child + Send + Sync>,
+    child: Box<dyn portable_pty::Child + Send + Sync>,
     writer: Box<dyn Write + Send>,
     output: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
     /// Held so that the terminal stays open.
     _master: Box<dyn portable_pty::MasterPty + Send>,
+}
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 impl Terminal {
     fn attach(runtime: &Path, home: &Path, rows: u16, cols: u16) -> Self {
@@ -469,7 +475,7 @@ impl Terminal {
         });
         let writer = pair.master.take_writer().unwrap();
         Self {
-            _child: child,
+            child,
             writer,
             output,
             _master: pair.master,
@@ -536,4 +542,42 @@ fn a_shared_shell_takes_the_size_of_the_terminal_typing_into_it() {
         assert_eq!(small.size(&format!("A{round}")), "24 80", "round {round}");
         assert_eq!(large.size(&format!("B{round}")), "40 120", "round {round}");
     }
+}
+
+/// The daemon itself gives the shell the size of the connection typing,
+/// with its keys and in one step, even when that connection sends no size
+/// with them.
+#[test]
+fn the_daemon_applies_the_typing_connections_size_with_its_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let child = Command::new(env!("CARGO_BIN_EXE_assh"))
+        .args(["agent", "--runtime", runtime.to_str().unwrap(), "serve"])
+        .env("HOME", dir.path())
+        .env("SHELL", "/bin/sh")
+        .env("ASSH_LANG", "en")
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let _agent = Agent(child);
+    let open = |rows: u16, cols: u16| {
+        let mut socket = connect(&runtime);
+        let spec = serde_json::json!({ "name": "sized", "rows": rows, "cols": cols });
+        frame(&mut socket, b'a', spec.to_string().as_bytes());
+        socket
+    };
+    let mut small = open(24, 80);
+    frame(&mut small, b'i', b"echo \"S0\"'=:'\"$(stty size)\":\n");
+    read_until(&mut small, b"S0=:24 80:");
+    let mut large = open(40, 120);
+    frame(&mut large, b'i', b"echo \"L0\"'=:'\"$(stty size)\":\n");
+    read_until(&mut large, b"L0=:40 120:");
+    // Keys alone, no size frame: still this connection's size.
+    frame(&mut small, b'i', b"echo \"S1\"'=:'\"$(stty size)\":\n");
+    read_until(&mut small, b"S1=:24 80:");
+    // A size frame changes the connection's own size for its next keys.
+    frame(&mut large, b'r', &[0, 30, 0, 100]);
+    frame(&mut large, b'i', b"echo \"L1\"'=:'\"$(stty size)\":\n");
+    read_until(&mut large, b"L1=:30 100:");
 }

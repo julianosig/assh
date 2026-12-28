@@ -81,6 +81,30 @@ fn operation(future: impl Future<Output = Result<OperationResult>> + Send + 'sta
 }
 
 /// The upload box as last drawn: where, and what it said.
+/// Follows the terminal's size: the footer, the shell and the view take
+/// it, and what the footer reserves is laid out again.
+fn follow_size(
+    footer: &mut crate::terminal::footer::Footer,
+    session: &mut Session,
+    viewport: &mut crate::terminal::scroll::View,
+    overlay: &mut Option<Overlay>,
+    output: &mut Vec<u8>,
+) -> Result<()> {
+    let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
+    let resized = footer.resize(cols, rows);
+    session.resize(footer.content_rows(), cols);
+    if resized {
+        viewport.resize(footer.content_rows(), cols);
+        footer.reserve(session.parser.screen(), output)?;
+        // The box was laid out for the old size: the whole shell area is
+        // painted back, and the box drawn again where it now goes.
+        if overlay.take().is_some() && !viewport.active() {
+            footer.paint_view(session.parser.screen(), output)?;
+        }
+    }
+    Ok(())
+}
+
 struct Overlay {
     rect: crate::terminal::progress::Rect,
     lines: Vec<String>,
@@ -340,18 +364,13 @@ async fn run_inner(
             }
             footer.invalidate();
         }
-        let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
-        let resized = footer.resize(cols, rows);
-        session.resize(footer.content_rows(), cols);
-        if resized {
-            viewport.resize(footer.content_rows(), cols);
-            footer.reserve(session.parser.screen(), &mut output)?;
-            // The box was laid out for the old size: the whole shell area
-            // is painted back, and the box drawn again where it now goes.
-            if overlay.take().is_some() && !viewport.active() {
-                footer.paint_view(session.parser.screen(), &mut output)?;
-            }
-        }
+        follow_size(
+            &mut footer,
+            session,
+            &mut viewport,
+            &mut overlay,
+            &mut output,
+        )?;
         // The gauges follow every sample. Under a frozen view only their row
         // is drawn again; otherwise the footer draws it with the rest.
         if let Some(slot) = &gauges
@@ -617,6 +636,15 @@ async fn run_inner(
         if n == 0 {
             return Ok(Exit::Dashboard);
         }
+        // Keys typed right after the window changed size, or its font, go
+        // to a shell of the new size: what they run is laid out for it.
+        follow_size(
+            &mut footer,
+            session,
+            &mut viewport,
+            &mut overlay,
+            &mut output,
+        )?;
         // A queue rather than the read itself, so that a paste opener the
         // number skipped can be handed back to the paste handling below.
         // What was handed over is read whole, in one go: a tab that stopped

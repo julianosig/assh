@@ -16,10 +16,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A command typed right after the window was resized, or its font
+  changed, ran in a shell of the old size, so its lines came out broken
+  at the wrong width: the new size reached the server only after the
+  keys. The size now goes ahead of them.
 - A shell attached from two terminals of different sizes, such as the
   same tab open on two computers, was drawn at the size of whichever
-  attached or resized last, so the other one saw its lines broken at the
-  wrong width. It now takes the size of the terminal typing into it.
+  attached or resized last. It now takes the size of the terminal typing
+  into it.
 
 ### Changed
 

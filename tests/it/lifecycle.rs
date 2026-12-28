@@ -317,6 +317,18 @@ impl Workspace {
         self.input.write_all(bytes).unwrap();
         self.input.flush().unwrap();
     }
+    /// Gives the terminal another size, as a window resized or a font
+    /// changed does.
+    fn resize(&mut self, rows: u16, cols: u16) {
+        self._master
+            .resize(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+    }
     pub(crate) fn quit(&mut self) {
         self.send(b"\0q");
         wait_until(|| self.child.try_wait().unwrap().is_some());
@@ -2029,4 +2041,66 @@ fn a_listed_shell_that_ended_before_it_was_chosen_is_not_started() {
     workspace.wait_text("ended");
     workspace.quit();
     assert!(!dir.path().join("starts").exists());
+}
+
+/// The shell in a tab follows the window at once: a command typed right
+/// after the window narrows, or a font grows, is laid out for the new
+/// width, not the old one. Runs the real agent behind a fake ssh that runs
+/// the command where it is.
+#[test]
+fn a_command_typed_right_after_a_resize_sees_the_new_size() {
+    let dir = fixture(
+        "#!/bin/sh\nfor a; do last=$a; done\nSHELL=/bin/sh exec /bin/sh -c \"$last\"\n",
+        false,
+    );
+    let bin = dir.path().join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_assh"), bin.join("assh")).unwrap();
+    // The daemon the first attachment starts ends with the test.
+    struct Daemon(std::path::PathBuf);
+    impl Drop for Daemon {
+        fn drop(&mut self) {
+            let _ = Command::new(env!("CARGO_BIN_EXE_assh"))
+                .args(["agent", "--runtime"])
+                .arg(&self.0)
+                .args(["kill", "x"])
+                .output();
+            if let Ok(pid) = fs::read_to_string(self.0.join("agent.pid")) {
+                let _ = Command::new("/bin/kill").arg(pid.trim()).status();
+            }
+        }
+    }
+    let uid = String::from_utf8(Command::new("id").arg("-u").output().unwrap().stdout).unwrap();
+    let _daemon = Daemon(dir.path().join(format!("assh-{}", uid.trim())));
+    let mut workspace = Workspace::start(dir.path());
+    workspace.wait_text("SERVERS");
+    workspace.send(b"\r");
+    workspace.wait_text(&open_tab(0));
+    let ask = |workspace: &mut Workspace, tag: &str| -> String {
+        // The tag is split in the command so that its echo never matches.
+        workspace.send(format!("echo \"{tag}\"'=:'\"$(stty size)\":\r").as_bytes());
+        let needle = format!("{tag}=:");
+        workspace.wait_text(&needle);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Ok(bytes) = workspace._output.recv_timeout(Duration::from_millis(50)) {
+                workspace.seen.extend(bytes);
+            }
+            let text = String::from_utf8_lossy(&workspace.seen).to_string();
+            if let Some(at) = text.rfind(&needle)
+                && let Some(end) = text[at + needle.len()..].find(':')
+            {
+                return text[at + needle.len()..at + needle.len() + end].to_string();
+            }
+            assert!(Instant::now() < deadline, "no {needle}");
+        }
+    };
+    let wide = ask(&mut workspace, "W0");
+    assert!(wide.ends_with(" 120"), "{wide}");
+    for (round, cols) in [(1, 80), (2, 100), (3, 70), (4, 120)] {
+        workspace.resize(30, cols);
+        let size = ask(&mut workspace, &format!("R{round}"));
+        assert!(size.ends_with(&format!(" {cols}")), "round {round}: {size}");
+    }
+    workspace.quit();
 }

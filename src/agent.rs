@@ -421,6 +421,14 @@ fn shell_in_list(reply: &[u8], name: &str) -> Option<u32> {
         .pid
 }
 
+/// An `r` frame's body: rows, then columns, from crossterm's (columns,
+/// rows).
+fn size_frame((cols, rows): (u16, u16)) -> Vec<u8> {
+    let mut data = rows.to_be_bytes().to_vec();
+    data.extend(cols.to_be_bytes());
+    data
+}
+
 pub fn attach(dir: &Path, name: String) -> Result<()> {
     let mut socket = connect(dir)?;
     let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
@@ -430,9 +438,7 @@ pub fn attach(dir: &Path, name: String) -> Result<()> {
         &serde_json::to_vec(&Attach { name, rows, cols })?,
     )?;
     // Also apply the initial dimensions when attaching to an older running daemon.
-    let mut initial_size = rows.to_be_bytes().to_vec();
-    initial_size.extend(cols.to_be_bytes());
-    write_frame(&mut socket, b'r', &initial_size)?;
+    write_frame(&mut socket, b'r', &size_frame((cols, rows)))?;
     crossterm::terminal::enable_raw_mode()?;
     struct Guard;
     impl Drop for Guard {
@@ -441,24 +447,26 @@ pub fn attach(dir: &Path, name: String) -> Result<()> {
         }
     }
     let _guard = Guard;
-    let input = Arc::new(Mutex::new(socket.try_clone()?));
-    let resize = input.clone();
+    // The socket and the size last sent on it. A size is read and sent
+    // under one lock, so an older reading never follows a newer one.
+    let link = Arc::new(Mutex::new((socket.try_clone()?, (cols, rows))));
+    let resize = link.clone();
     thread::spawn(move || {
-        let mut size = (cols, rows);
         loop {
             thread::sleep(Duration::from_millis(100));
-            if let Ok(next) = crossterm::terminal::size()
-                && next != size
-            {
-                size = next;
-                let mut data = next.1.to_be_bytes().to_vec();
-                data.extend(next.0.to_be_bytes());
-                if write_frame(&mut *resize.lock().unwrap(), b'r', &data).is_err() {
+            let mut link = resize.lock().unwrap();
+            let Ok(now) = crossterm::terminal::size() else {
+                continue;
+            };
+            if now != link.1 {
+                link.1 = now;
+                if write_frame(&mut link.0, b'r', &size_frame(now)).is_err() {
                     break;
                 }
             }
         }
     });
+    let input = link;
     thread::spawn(move || {
         let mut buf = [0; 8192];
         let mut stdin = std::io::stdin().lock();
@@ -469,17 +477,16 @@ pub fn attach(dir: &Path, name: String) -> Result<()> {
             // The size goes with the keys: a shell on several terminals
             // takes the size of the one typing, also for a daemon that
             // started before it learnt to keep each terminal's size.
-            let (cols, rows) = crossterm::terminal::size().unwrap_or((cols, rows));
-            let mut size = rows.to_be_bytes().to_vec();
-            size.extend(cols.to_be_bytes());
-            let mut socket = input.lock().unwrap();
-            if write_frame(&mut *socket, b'r', &size).is_err()
-                || write_frame(&mut *socket, b'i', &buf[..n]).is_err()
+            let mut link = input.lock().unwrap();
+            let now = crossterm::terminal::size().unwrap_or(link.1);
+            link.1 = now;
+            if write_frame(&mut link.0, b'r', &size_frame(now)).is_err()
+                || write_frame(&mut link.0, b'i', &buf[..n]).is_err()
             {
                 break;
             }
         }
-        let _ = input.lock().unwrap().shutdown(std::net::Shutdown::Both);
+        let _ = input.lock().unwrap().0.shutdown(std::net::Shutdown::Both);
     });
     let mut stdout = std::io::stdout().lock();
     let mut buf = [0; 8192];
