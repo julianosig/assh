@@ -1503,8 +1503,19 @@ fn a_terminal_that_falls_behind_skips_what_it_missed_but_no_line() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = dir.path().join("agent");
     let _agent = serve(&runtime, dir.path());
-    let mut fast = Shown::open(&runtime, "skipped", 24, 80);
+    // First on it, the slow one takes the output as it comes: the other,
+    // of the same size, is drawn.
     let mut slow = Shown::open(&runtime, "skipped", 24, 80);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while clients(&runtime, "skipped") != 1 {
+        assert!(Instant::now() < deadline, "the slow one never attached");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let mut fast = Shown::open(&runtime, "skipped", 24, 80);
+    while clients(&runtime, "skipped") != 2 {
+        assert!(Instant::now() < deadline, "the fast one never attached");
+        thread::sleep(Duration::from_millis(20));
+    }
     frame(
         &mut fast.socket,
         b'i',
@@ -1552,4 +1563,39 @@ fn a_drawn_terminal_gets_the_keyboard_flags_of_the_screen_it_shows() {
     let set = text.rfind("\x1b[<99u").expect(&text);
     assert!(text[set..].starts_with("\x1b[<99u\x1b[>1u"), "{text:?}");
     assert!(!text.contains("\x1b[<u"), "{text:?}");
+}
+
+/// Of two terminals of the shell's size, one takes the output as it comes
+/// and answers what a program asks the terminal; the other is drawn, so
+/// the program never gets two answers.
+#[test]
+fn queries_reach_one_of_two_terminals_of_the_shell_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let mut first = Shown::open(&runtime, "twins", 24, 80);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while clients(&runtime, "twins") != 1 {
+        assert!(Instant::now() < deadline, "the first never attached");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let mut second = Shown::open(&runtime, "twins", 24, 80);
+    while clients(&runtime, "twins") != 2 {
+        assert!(Instant::now() < deadline, "the second never attached");
+        thread::sleep(Duration::from_millis(20));
+    }
+    frame(
+        &mut second.socket,
+        b'i',
+        b"printf '\\033[>cASKED''-DONE'; sleep 5\n",
+    );
+    first.wait_for("ASKED-DONE");
+    second.wait_for("ASKED-DONE");
+    let asked = |shown: &Shown| shown.raw.windows(4).any(|window| window == b"\x1b[>c");
+    assert!(asked(&first), "{:?}", String::from_utf8_lossy(&first.raw));
+    assert!(
+        !asked(&second),
+        "{:?}",
+        String::from_utf8_lossy(&second.raw)
+    );
 }

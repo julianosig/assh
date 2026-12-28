@@ -36,6 +36,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Neovim does in terminals that have it: Ctrl+B, the key after it and a
   tab's number are read in that encoding too, and the keys let go in
   between are ignored, also those let go once another tab opened.
+- In a shared session, of two windows the shell's size only one answers
+  what a program asks the terminal, so it no longer gets two answers,
+  the second typed into it; the other window is drawn from the screen.
 - A shell that ended on the server no longer keeps its terminal, its
   screen and up to 1 MiB of history in the agent until it restarts: only
   its place in the list stays.

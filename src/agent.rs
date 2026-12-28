@@ -294,8 +294,10 @@ impl RemoteSession {
         // Nor while the shell's output so far ends inside a sequence or a
         // character, which the rest of would come apart from it.
         let rest = self.stream.at_rest();
+        let first = first_of_size(&self.clients, size);
         for client in self.clients.iter_mut().filter(|client| !client.stale) {
             let drawn = client.size != size
+                || Some(client.id) != first
                 || !rest
                 || client.drawn.is_some() && (!resized || screen.alternate_screen());
             if !resized && drawn == client.drawn.is_some() {
@@ -350,11 +352,12 @@ impl RemoteSession {
         } = self;
         let (size, screen, scrolled) = (*size, parser.screen(), *scrolled);
         let history = history.make_contiguous();
+        let first = first_of_size(clients, size);
         for client in clients.iter_mut() {
             // The lines gone off the screen since it was last drawn go to
             // its scrollback first, with the screen then drawn whole.
             let mut lines = since(history, scrolled, client.lines);
-            let raw = takes_raw(client.size, size, screen, stream);
+            let raw = Some(client.id) == first && takes_raw(client.size, size, screen, stream);
             let frame = if client.stale {
                 // Drawn once its queue has room, from what was written, as
                 // the frames it held are dropped.
@@ -662,6 +665,15 @@ fn add(list: &mut Vec<u8>, sequence: &[u8]) {
 /// screen.
 fn takes_raw(own: (u16, u16), size: (u16, u16), screen: &vt100::Screen, stream: &Stream) -> bool {
     own == size && !screen.alternate_screen() && stream.at_rest()
+}
+/// The terminal on the shell longest of those of its size: the one that
+/// may take the output as it comes, so that one terminal answers what the
+/// shell's programs ask it, as tmux has it. The others are drawn.
+fn first_of_size(clients: &[Client], size: (u16, u16)) -> Option<u64> {
+    clients
+        .iter()
+        .find(|client| client.size == size)
+        .map(|client| client.id)
 }
 /// The lines of `history`, which ends with the `scrolled`th, after the
 /// `seen`th: those still kept.
