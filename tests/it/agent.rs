@@ -847,7 +847,7 @@ fn a_terminal_larger_than_its_shell_shows_the_shell_screen() {
         &mut small.socket,
         b'i',
         // Line 45 is longer than the shell is wide, and wraps.
-        b"clear; i=0; while [ $i -lt 50 ]; do i=$((i+1)); echo line$i; [ $i = 45 ] && printf '%0150d\\n' 0; done; printf '\\033[1;1HTOP\\033[30;1HBOT'; sleep 5\n",
+        b"clear; i=0; while [ $i -lt 50 ]; do i=$((i+1)); echo line$i; [ $i = 45 ] && printf '%0150d\\n' 0; done; printf '\\033[1;1HTOP\\033[30;1HBOT\\033[5;20r\\033[?6h'; sleep 5\n",
     );
     let shell = same_screen(&mut small, &mut large, |shell| {
         shell[0].starts_with("TOP") && shell[29].starts_with("BOT")
@@ -859,7 +859,8 @@ fn a_terminal_larger_than_its_shell_shows_the_shell_screen() {
         shown[30..].iter().all(|row| row.trim().is_empty()),
         "{shown:?}"
     );
-    // One that comes later is drawn whole the same way.
+    // One that comes later is drawn whole the same way, whatever origin
+    // mode and margins the history it replays left.
     let mut late = Shown::open(&runtime, "mirror", 40, 120);
     same_screen(&mut small, &mut late, |shell| shell[0].starts_with("TOP"));
 }
@@ -890,8 +891,9 @@ fn same_screen(
 }
 
 /// With no terminal the shell's size, a program's questions to the
-/// terminal (where the cursor is, which terminal it is) still reach one,
-/// and one only, so that one answer comes back.
+/// terminal (which terminal it is, its colours) still reach one, and one
+/// only, so that one answer comes back; where the cursor is is answered
+/// by the agent. The terminal's own modes reach both.
 #[test]
 fn queries_reach_one_terminal_when_none_is_the_shell_size() {
     let dir = tempfile::tempdir().unwrap();
@@ -909,34 +911,40 @@ fn queries_reach_one_terminal_when_none_is_the_shell_size() {
     frame(
         &mut first.socket,
         b'i',
-        br"printf '\033[6n\033[>c\033]11;?\033\\\033[?2026$p'; echo QUERIED''-DONE
-",
+        br#"printf '\033[>c\033]11;?\033\\\033[?2026$p\033[>1u\033[?1004h'; stty raw -echo; printf '\033[5;10H\033[6n'; r=$(dd bs=1 count=7 2>/dev/null); stty sane; echo; echo QUERIED-"$r" | tr -d '\033'
+"#,
     );
-    let has = |shown: &Shown, query: &[u8]| shown.raw.windows(query.len()).any(|w| w == query);
-    let queries = [
-        &b"\x1b[6n"[..],
-        b"\x1b[>c",
-        b"\x1b]11;?\x1b\\",
-        b"\x1b[?2026$p",
-    ];
-    // The queries come once the screen before them was drawn, and the
-    // command's end after them: both have it drawn once all are passed.
+    let has = |shown: &Shown, sequence: &[u8]| {
+        shown
+            .raw
+            .windows(sequence.len())
+            .any(|window| window == sequence)
+    };
+    let queries = [&b"\x1b[>c"[..], b"\x1b]11;?\x1b\\", b"\x1b[?2026$p"];
+    let modes = [&b"\x1b[>1u"[..], b"\x1b[?1004h"];
+    // The cursor's place is the shell's, whatever the terminal shows.
+    let answered = |shown: &Shown| shown.parser.screen().contents().contains("QUERIED-[5;10R");
     let deadline = Instant::now() + Duration::from_secs(10);
-    let done = |shown: &Shown| shown.parser.screen().contents().contains("QUERIED-DONE");
-    while !(done(&first) && done(&second) && queries.iter().all(|query| has(&first, query))) {
+    while !(answered(&first)
+        && answered(&second)
+        && queries.iter().chain(&modes).all(|query| has(&first, query))
+        && modes.iter().all(|mode| has(&second, mode)))
+    {
         let text = String::from_utf8_lossy(&first.raw).into_owned();
-        assert!(
-            Instant::now() < deadline,
-            "the queries never reached the first: {text:?}"
-        );
+        assert!(Instant::now() < deadline, "not all passed on: {text:?}");
         first.read();
         second.read();
     }
-    // The other one gets the screen alone, the command's end included.
     second.read();
     for query in queries {
         let text = String::from_utf8_lossy(query);
         assert!(!has(&second, query), "{text:?} reached both");
+    }
+    for shown in [&first, &second] {
+        assert!(
+            !has(shown, b"\x1b[6n"),
+            "a terminal was asked for the cursor"
+        );
     }
 }
 
