@@ -404,10 +404,7 @@ async fn run_inner(
             }
             if let Some(exit_status) = process.child.try_wait()? {
                 erase(&mut overlay, &footer, session.parser.screen(), &mut output)?;
-                for _ in 0..128 {
-                    let Ok(bytes) = process.output.try_recv() else {
-                        break;
-                    };
+                for bytes in process.final_output().await {
                     footer.output(&bytes, &mut session.parser, &mut output)?;
                 }
                 output.flush()?;

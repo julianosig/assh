@@ -25,6 +25,31 @@ pub(crate) struct Process {
     _reader: Task<()>,
     _writer: Task<()>,
 }
+/// How long the last output of an ssh that exited is waited for: what it
+/// printed may still be on its way from the terminal, and a process it
+/// left behind may keep the terminal open.
+const FINAL_OUTPUT_WAIT: Duration = Duration::from_millis(300);
+/// The most pieces of it kept: enough for any error, bounded for one that
+/// left something printing.
+const FINAL_OUTPUT_PIECES: usize = 256;
+impl Process {
+    /// What the process printed after it exited, up to its terminal's end
+    /// or [`FINAL_OUTPUT_WAIT`], whichever comes first.
+    pub(crate) async fn final_output(&mut self) -> Vec<Vec<u8>> {
+        drain(&mut self.output, FINAL_OUTPUT_WAIT).await
+    }
+}
+/// The pieces `output` still brings until it closes or `wait` passes.
+async fn drain(output: &mut mpsc::Receiver<Vec<u8>>, wait: Duration) -> Vec<Vec<u8>> {
+    let deadline = tokio::time::Instant::now() + wait;
+    let mut pieces = Vec::new();
+    while pieces.len() < FINAL_OUTPUT_PIECES
+        && let Ok(Some(bytes)) = tokio::time::timeout_at(deadline, output.recv()).await
+    {
+        pieces.push(bytes);
+    }
+    pieces
+}
 impl Drop for Process {
     fn drop(&mut self) {
         if let Some(pid) = self.child.id() {
@@ -242,10 +267,7 @@ impl Session {
                 }
                 Ok(Some(status)) => {
                     // Drain final diagnostics before removing the PTY.
-                    for _ in 0..128 {
-                        let Ok(output) = process.output.try_recv() else {
-                            break;
-                        };
+                    for output in process.final_output().await {
                         self.parser.process(&output);
                     }
                     self.status = SessionStatus::Exited(status.to_string());
@@ -393,6 +415,31 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What ssh prints a moment after it exited (from a process it left
+    /// with the terminal open) is still taken, and a terminal that never
+    /// closes holds nothing up past the wait.
+    #[tokio::test]
+    async fn the_last_output_is_waited_for_but_not_forever() {
+        let (tx, mut rx) = mpsc::channel(4);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            tx.send(b"late".to_vec()).await.unwrap();
+        });
+        assert_eq!(
+            drain(&mut rx, Duration::from_secs(5)).await,
+            [b"late".to_vec()]
+        );
+        let (tx, mut rx) = mpsc::channel(4);
+        tx.send(b"early".to_vec()).await.unwrap();
+        let started = Instant::now();
+        assert_eq!(
+            drain(&mut rx, Duration::from_millis(200)).await,
+            [b"early".to_vec()]
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+        drop(tx);
+    }
     fn saved() -> SavedSession {
         SavedSession {
             host: "prod".into(),
