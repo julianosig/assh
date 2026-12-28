@@ -1144,13 +1144,7 @@ async fn run_inner(
                         let replacement = match std::str::from_utf8(&bytes) {
                             Ok(text) => {
                                 let text = text.to_owned();
-                                let lookup =
-                                    tokio::task::spawn_blocking(move || local_files(&text));
-                                tokio::time::timeout(PATH_LOOKUP, lookup)
-                                    .await
-                                    .ok()
-                                    .and_then(Result::ok)
-                                    .flatten()
+                                look_up(move || local_files(&text), PATH_LOOKUP).await
                             }
                             Err(_) => None,
                         };
@@ -1997,6 +1991,23 @@ fn paste_text(session: &mut Session, text: &str) -> Result<()> {
     }
     write_input(session, text.as_bytes())
 }
+/// Runs `lookup` on a thread of its own and waits `wait` at most for it:
+/// `None` once that is up. The thread is left behind, and nothing waits
+/// for it, not even the runtime as the program ends, should a stalled disk
+/// never answer it.
+async fn look_up<T: Send + 'static>(
+    lookup: impl FnOnce() -> Option<T> + Send + 'static,
+    wait: std::time::Duration,
+) -> Option<T> {
+    let (found, answer) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("assh-paths".into())
+        .spawn(move || {
+            let _ = found.send(lookup());
+        })
+        .ok()?;
+    tokio::time::timeout(wait, answer).await.ok()?.ok()?
+}
 fn local_files(text: &str) -> Option<Vec<String>> {
     let files = shell_words::split(text).ok()?;
     if files.is_empty()
@@ -2707,6 +2718,30 @@ mod tests {
             .filter_map(|&b| router.push(b))
             .collect();
         assert!(matches!(&events[..], [PasteEvent::Paste(text)] if text == b"ab"));
+    }
+
+    #[test]
+    fn a_lookup_that_never_answers_holds_up_neither_the_paste_nor_the_end() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let wait = std::time::Duration::from_millis(50);
+        assert_eq!(runtime.block_on(look_up(|| Some(1), wait)), Some(1));
+        let (release, stalled) = std::sync::mpsc::channel::<()>();
+        let started = Instant::now();
+        let found = runtime.block_on(look_up(
+            move || {
+                let _ = stalled.recv();
+                Some(2)
+            },
+            wait,
+        ));
+        assert_eq!(found, None);
+        // The runtime ends while the lookup is still stalled.
+        drop(runtime);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        drop(release);
     }
 
     #[test]
