@@ -115,7 +115,7 @@ struct RemoteSession {
     parser: vt100::Parser<Passed>,
     /// The lines gone off the top of the main screen, formatted, for a
     /// terminal that attaches: see [`RemoteSession::collect`].
-    history: VecDeque<String>,
+    history: VecDeque<Line>,
     history_bytes: usize,
     /// How many lines ever went to the history: each terminal knows up to
     /// which of them it has (see [`Client::lines`]).
@@ -373,13 +373,13 @@ impl RemoteSession {
         let mut events = std::mem::take(&mut self.parser.callbacks_mut().events);
         for line in events.scrolled.drain(..) {
             self.scrolled += 1;
-            self.history_bytes += line.len();
+            self.history_bytes += line.text.len();
             self.history.push_back(line);
             while self.history.len() > HISTORY_LINES || self.history_bytes > HISTORY_BYTES {
                 let Some(old) = self.history.pop_front() else {
                     break;
                 };
-                self.history_bytes -= old.len();
+                self.history_bytes -= old.text.len();
             }
         }
         events
@@ -391,6 +391,15 @@ impl RemoteSession {
 struct Passed {
     /// What it collected since it was last asked.
     events: Events,
+    /// Where a row is written to learn whether it wrapped.
+    scratch: String,
+}
+/// A row gone off the top of the main screen.
+struct Line {
+    /// Formatted, its colours ended.
+    text: String,
+    /// Whether the line goes on in the next row.
+    wrapped: bool,
 }
 /// What the shell's programs send the terminal that its screen keeps no
 /// trace of, collected while its output is read.
@@ -407,8 +416,8 @@ struct Events {
     answers: Vec<u8>,
     /// Text a program copies to the clipboard (OSC 52), up to [`LIMIT`].
     copies: Vec<u8>,
-    /// The rows gone off the top of the main screen, formatted.
-    scrolled: Vec<String>,
+    /// The rows gone off the top of the main screen.
+    scrolled: Vec<Line>,
 }
 /// The most bytes kept of each from one read of the output.
 const PASSED_LIMIT: usize = 4096;
@@ -418,12 +427,19 @@ impl vt100::Callbacks for Passed {
         if alternate {
             return;
         }
-        let mut line = String::new();
+        let mut text = String::new();
         let mut state = vt100::capture::BasicFormattedCaptureState::new();
-        if row.write_formatted_basic(&mut line, &mut state).is_ok() {
-            line.push_str("\x1b[0m");
-            self.events.scrolled.push(line);
+        if row.write_formatted_basic(&mut text, &mut state).is_err() {
+            return;
         }
+        text.push_str("\x1b[0m");
+        // Written again with the same state, a row begins on a new line
+        // only if the one before it did not wrap into it.
+        self.scratch.clear();
+        let wrapped = row
+            .write_formatted_basic(&mut self.scratch, &mut state)
+            .is_ok_and(|()| !self.scratch.starts_with('\n'));
+        self.events.scrolled.push(Line { text, wrapped });
     }
     fn copy_to_clipboard(&mut self, _: &mut vt100::Screen, kind: &[u8], data: &[u8]) {
         // Both checked by the parser: selection letters and base64.
@@ -538,7 +554,7 @@ fn takes_raw(own: (u16, u16), size: (u16, u16), screen: &vt100::Screen, stream: 
 }
 /// The lines of `history`, which ends with the `scrolled`th, after the
 /// `seen`th: those still kept.
-fn since(history: &[String], scrolled: u64, seen: u64) -> &[String] {
+fn since(history: &[Line], scrolled: u64, seen: u64) -> &[Line] {
     let first = scrolled - history.len() as u64;
     let skip = usize::try_from(seen.saturating_sub(first)).unwrap_or(usize::MAX);
     history.get(skip..).unwrap_or_default()
@@ -558,7 +574,7 @@ struct Whole<'a> {
     /// Its rows.
     rows: u16,
     /// Lines for its scrollback first, oldest first.
-    lines: &'a [String],
+    lines: &'a [Line],
     /// The terminal's modes a program set, for one whose own are not
     /// known.
     modes: Option<&'a Stream>,
@@ -592,12 +608,15 @@ fn whole(screen: &vt100::Screen, how: Whole<'_>) -> Vec<u8> {
         }
         out.extend(b"\x1b[?6l\x1b[r\x1b[0m\x1b[2J\x1b[H");
         // Written as they came, a line wider than this terminal wraps as
-        // its own would; then each is scrolled into its scrollback.
-        for (index, line) in how.lines.iter().enumerate() {
-            if index > 0 {
+        // its own would, a wrapped one going on in the next row as it did;
+        // then each is scrolled into its scrollback.
+        let mut wrapped = true;
+        for line in how.lines {
+            if !wrapped {
                 out.extend(b"\r\n");
             }
-            out.extend(line.as_bytes());
+            out.extend(line.text.as_bytes());
+            wrapped = line.wrapped;
         }
         out.extend("\r\n".repeat(usize::from(how.rows)).as_bytes());
     }

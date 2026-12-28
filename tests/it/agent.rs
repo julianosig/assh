@@ -1474,3 +1474,25 @@ fn attaching_sets_the_keyboard_flags_of_each_screen() {
     let alternate = text.find("\x1b[?1049h\x1b[<99u\x1b[>3u\x1b[").expect(&text);
     assert!(main < alternate, "{text:?}");
 }
+
+/// A line longer than the shell's width that scrolled off is given back
+/// as one line, so a wider terminal that attaches shows it in rows of its
+/// own width instead of the shell's.
+#[test]
+fn a_long_line_in_the_history_comes_back_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let mut first = Shown::open(&runtime, "long", 24, 80);
+    frame(
+        &mut first.socket,
+        b'i',
+        b"clear; head -c 200 /dev/zero | tr '\\0' A; echo; i=0; while [ $i -lt 40 ]; do i=$((i+1)); echo N$i; done; echo LONG''-DONE\n",
+    );
+    first.wait_for("LONG-DONE");
+    let mut late = Shown::open(&runtime, "long", 30, 120);
+    late.wait_for("LONG-DONE");
+    let lines = late.lines();
+    let long: Vec<&String> = lines.iter().filter(|line| line.starts_with('A')).collect();
+    assert_eq!(long, [&"A".repeat(120), &"A".repeat(80)], "{lines:?}");
+}
