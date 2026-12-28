@@ -6,9 +6,9 @@ export const ptBr = {
 	ogLocale: 'pt_BR',
 	languageName: 'Português',
 	meta: {
-		title: 'ASSH: o workspace SSH que faltava',
+		title: 'ASSH: o workspace SSH que faltava para você e seus agentes',
 		description:
-			'Feito sobre o seu SSH, não no lugar dele: sessões que sobrevivem a quedas de conexão, arquivos colados direto no servidor e portas com uma tecla. As mesmas chaves, o mesmo ~/.ssh/config. Sem root nos servidores.'
+			'Seus terminais e agentes continuam rodando quando a conexão cai. Uma aba por servidor, prints colados no servidor, portas abertas com uma tecla. Feito sobre o seu SSH. Sem root nos servidores.'
 	},
 	nav: {
 		skip: 'Pular para o conteúdo',
@@ -20,12 +20,11 @@ export const ptBr = {
 		language: 'Idioma'
 	},
 	hero: {
-		before: 'O',
-		accent: 'workspace SSH',
-		lead: 'que faltava:',
-		words: ['seguro.', 'persistente.', 'pós-quântico.', 'open source.', 'gratuito.'],
+		title: 'O workspace SSH que faltava',
+		lead: 'para ',
+		emphasis: 'você e seus agentes.',
 		summary:
-			'Feito sobre o seu SSH, não no lugar dele. As mesmas chaves, o mesmo ~/.ssh/config. E mais: sessões que sobrevivem, arquivos colados e portas com uma tecla.',
+			'O Wi-Fi caiu, o notebook dormiu: seus terminais e agentes continuam rodando no servidor. Feito sobre o seu SSH, não no lugar dele.',
 		badges: [
 			{ icon: 'license', strong: 'Código aberto', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'Seu OpenSSH', rest: '~/.ssh/config' },

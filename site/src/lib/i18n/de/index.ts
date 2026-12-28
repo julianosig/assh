@@ -6,9 +6,9 @@ export const de: Dictionary = {
 	ogLocale: 'de_DE',
 	languageName: 'Deutsch',
 	meta: {
-		title: 'ASSH: der SSH-Workspace, der noch fehlte',
+		title: 'ASSH: der SSH-Workspace, der dir und deinen Agenten noch fehlte',
 		description:
-			'Baut auf deinem SSH auf, statt es zu ersetzen: Sessions, die Verbindungsabbrüche überstehen, Dateien, die du direkt auf den Server einfügst, und Ports mit einer Taste. Dieselben Schlüssel, dieselbe ~/.ssh/config. Kein root auf den Servern.'
+			'Deine Shells und Agenten laufen weiter, wenn die Verbindung abbricht. Ein Tab pro Server, Screenshots direkt auf den Server eingefügt, Ports mit einer Taste geöffnet. Baut auf deinem SSH auf. Kein root auf den Servern.'
 	},
 	nav: {
 		skip: 'Zum Inhalt springen',
@@ -20,12 +20,11 @@ export const de: Dictionary = {
 		language: 'Sprache'
 	},
 	hero: {
-		before: 'Der',
-		accent: 'SSH-Workspace',
-		lead: 'der noch fehlte:',
-		words: ['sicher.', 'persistent.', 'Post-Quantum.', 'Open Source.', 'kostenlos.'],
+		title: 'Der SSH-Workspace, der noch fehlte',
+		lead: 'für ',
+		emphasis: 'dich und deine Agenten.',
 		summary:
-			'Baut auf deinem SSH auf, statt es zu ersetzen. Dieselben Schlüssel, dieselbe ~/.ssh/config. Dazu: Sessions, die überleben, Dateien per Einfügen und Ports mit einer Taste.',
+			'Das WLAN bricht ab, der Laptop schläft ein: Deine Shells und Agenten laufen auf dem Server weiter. Baut auf deinem SSH auf, statt es zu ersetzen.',
 		badges: [
 			{ icon: 'license', strong: 'Open Source', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'Dein OpenSSH', rest: '~/.ssh/config' },

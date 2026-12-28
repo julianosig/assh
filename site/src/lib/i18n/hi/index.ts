@@ -6,9 +6,9 @@ export const hi: Dictionary = {
 	ogLocale: 'hi_IN',
 	languageName: 'हिन्दी',
 	meta: {
-		title: 'ASSH: वो SSH workspace जिसकी कमी थी',
+		title: 'ASSH: आपके और आपके एजेंट्स के लिए वो SSH workspace जिसकी कमी थी',
 		description:
-			'आपके SSH के ऊपर बना, उसकी जगह नहीं: कनेक्शन टूटने पर भी चलते सेशन, सीधे सर्वर पर पेस्ट होती फ़ाइलें और एक key दबाकर पोर्ट। वही keys, वही ~/.ssh/config। सर्वर पर root की ज़रूरत नहीं।'
+			'कनेक्शन टूटने पर भी आपके shell और एजेंट्स चलते रहते हैं। हर सर्वर का अपना टैब, सर्वर पर सीधे पेस्ट होते स्क्रीनशॉट और एक key से खुलते पोर्ट। आपके SSH के ऊपर बना। सर्वर पर root की ज़रूरत नहीं।'
 	},
 	nav: {
 		skip: 'सीधे कंटेंट पर जाएँ',
@@ -20,12 +20,11 @@ export const hi: Dictionary = {
 		language: 'भाषा'
 	},
 	hero: {
-		before: 'वो',
-		accent: 'SSH workspace',
-		lead: 'जिसकी कमी थी:',
-		words: ['सुरक्षित।', 'हमेशा चालू।', 'पोस्ट-क्वांटम।', 'open source।', 'मुफ़्त।'],
+		title: 'वो SSH workspace जिसकी कमी थी',
+		lead: 'आपके और ',
+		emphasis: 'आपके एजेंट्स के लिए।',
 		summary:
-			'आपके SSH के ऊपर बना, उसकी जगह नहीं। वही keys, वही ~/.ssh/config। साथ में टिकाऊ सेशन, पेस्ट होती फ़ाइलें और एक key दबाकर पोर्ट।',
+			'Wi-Fi चला जाए, लैपटॉप स्लीप में जाए: आपके shell और एजेंट्स सर्वर पर चलते रहते हैं। आपके SSH के ऊपर बना, उसकी जगह नहीं।',
 		badges: [
 			{ icon: 'license', strong: 'Open source', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'आपका OpenSSH', rest: '~/.ssh/config' },

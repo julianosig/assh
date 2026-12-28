@@ -6,9 +6,9 @@ export const zhCn: Dictionary = {
 	ogLocale: 'zh_CN',
 	languageName: '简体中文',
 	meta: {
-		title: 'ASSH：一直缺少的 SSH 工作区',
+		title: 'ASSH：你和你的智能体一直缺少的 SSH 工作区',
 		description:
-			'构建在你的 SSH 之上，而不是取而代之：断线也不丢的会话、直接粘贴到服务器的文件、一键开启的端口。同样的密钥，同样的 ~/.ssh/config。服务器上无需 root。'
+			'连接断了，你的 shell 和智能体照常运行。每台服务器一个标签页，截图直接粘贴到服务器，一键开启端口。构建在你的 SSH 之上。服务器上无需 root。'
 	},
 	nav: {
 		skip: '跳到正文',
@@ -20,12 +20,11 @@ export const zhCn: Dictionary = {
 		language: '语言'
 	},
 	hero: {
-		before: '一直缺少的',
-		accent: 'SSH 工作区',
-		lead: '真正',
-		words: ['安全。', '持久。', '抗量子。', '开源。', '免费。'],
+		title: '一直缺少的 SSH 工作区',
+		lead: '献给',
+		emphasis: '你和你的智能体。',
 		summary:
-			'构建在你的 SSH 之上，而不是取而代之。同样的密钥，同样的 ~/.ssh/config。再加上：不会断的会话、粘贴即传的文件、一键开启的端口。',
+			'Wi-Fi 断了，笔记本休眠了：你的 shell 和智能体仍在服务器上运行。构建在你的 SSH 之上，而不是取而代之。',
 		badges: [
 			{ icon: 'license', strong: '开源', rest: 'MIT' },
 			{ icon: 'terminal', strong: '你的 OpenSSH', rest: '~/.ssh/config' },

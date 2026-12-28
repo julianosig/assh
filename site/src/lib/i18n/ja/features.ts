@@ -1,69 +1,34 @@
 import type { Dictionary } from '../types.ts';
 
-/** The moving rows of feature cards, in Japanese. */
+/** The moving rows of feature cards, in Japanese: each one a pain it removes. */
 export const features: Dictionary['features'] = {
-	eyebrow: 'SSH + ASSH',
+	eyebrow: '解決すること',
 	title: 'SSH はそのまま。足りなかったものを足す。',
 	pause: '一時停止',
 	play: '再生',
 	rows: [
 		{
-			name: 'セッションとサーバー',
+			name: '接続が切れても',
 			items: [
 				{
 					motif: 'cycle',
-					title: '生き残るセッション',
-					text: 'Wi-Fi が切れると SSH も切れる。ASSH はシェルを動かし続け、タブを元に戻します。'
+					title: 'Wi-Fi が切れても、作業は続く。',
+					text: 'シェルもエージェントもサーバーで動き続け、タブは元の場所に戻ります。'
+				},
+				{
+					motif: 'tabs',
+					title: 'エージェントごとにタブ',
+					text: 'すべてのサーバーとエージェントをひとつのウィンドウに。Ctrl+B と数字で切り替え。'
+				},
+				{
+					motif: 'gauge',
+					title: '何がサーバーを食っているか',
+					text: 'CPU・メモリ・ディスクをフッターにリアルタイム表示。'
 				},
 				{
 					motif: 'install',
 					title: 'セットアップ不要',
-					text: 'SSH 経由でサーバーに自動でインストール。tmux も root も不要です。'
-				},
-				{
-					motif: 'tabs',
-					title: '全サーバーをタブで',
-					text: 'ウィンドウひとつに番号付きのタブ。Ctrl+B と数字で切り替え。'
-				},
-				{
-					motif: 'gauge',
-					title: 'サーバー負荷をライブで',
-					text: 'Linux サーバーの CPU・メモリ・ディスクをフッターにリアルタイム表示。'
-				},
-				{
-					motif: 'language',
-					title: '英語とポルトガル語',
-					text: 'l で切り替え。選んだ言語は保存されます。'
-				}
-			]
-		},
-		{
-			name: 'ファイルとポート',
-			items: [
-				{
-					motif: 'upload',
-					title: 'ファイルを貼り付け',
-					text: 'ファイルをコピーして Ctrl+B p。サーバーに届き、パスも入力済み。'
-				},
-				{
-					motif: 'image',
-					title: 'スクリーンショットも',
-					text: 'クリップボードの画像は PNG でアップロード。'
-				},
-				{
-					motif: 'progress',
-					title: '届くまで見える',
-					text: 'サーバーが受け取った量をバーで表示します。'
-				},
-				{
-					motif: 'folder',
-					title: '見て選んでダウンロード',
-					text: 'Ctrl+B g でサーバーのフォルダーをたどり、ファイルを保存。'
-				},
-				{
-					motif: 'port',
-					title: 'キーひとつでポート',
-					text: 't を押してポートを入力。使用中なら次の番号へ。'
+					text: 'tmux も root も不要。ASSH が SSH 経由で自分をインストールします。'
 				},
 				{
 					motif: 'terminal',
@@ -73,32 +38,57 @@ export const features: Dictionary['features'] = {
 			]
 		},
 		{
+			name: 'ファイルとポート',
+			items: [
+				{
+					motif: 'image',
+					title: 'エージェントに画面を見せる',
+					text: 'スクリーンショットをコピーして Ctrl+B p。パスがプロンプトに入ります。'
+				},
+				{
+					motif: 'upload',
+					title: '貼り付けるだけ、scp 不要',
+					text: 'コピーしたファイルがサーバーへ届き、パスも入力済み。'
+				},
+				{
+					motif: 'folder',
+					title: 'ファイルを手元へ',
+					text: 'Ctrl+B g でサーバーをたどってダウンロード。'
+				},
+				{
+					motif: 'port',
+					title: 'エージェントが起動したものを開く',
+					text: 't を押してポートを入力。あなたのコンピューターで開きます。'
+				}
+			]
+		},
+		{
 			name: '最初から安全',
 			items: [
 				{
 					motif: 'vault',
-					title: '暗号化された保管庫',
-					text: 'タブと秘密情報を XChaCha20-Poly1305 と Argon2id で封印。'
+					title: '鍵は保管庫に',
+					text: 'タブと秘密情報をあなたのパスワードで封印。'
 				},
 				{
 					motif: 'shield',
 					title: '耐量子',
-					text: 'OpenSSH 9+ の鍵交換と、対称鍵だけの保管庫。'
+					text: '保管庫とバックアップは耐量子暗号で守られます。'
 				},
 				{
 					motif: 'lock',
-					title: '自動でロック',
-					text: '操作がなければ 5 分でロック。セッションは動き続けます。'
+					title: '離席するとロック',
+					text: '操作がなければ 5 分でロック。エージェントは動き続けます。'
 				},
 				{
 					motif: 'cloud',
-					title: '暗号化バックアップ',
-					text: 'Cloudflare R2 に送る前に、手元のマシンで封印します。'
+					title: 'ノート PC をなくしても大丈夫',
+					text: '鍵とタブを暗号化して、あなたの R2 バケットにバックアップ。'
 				},
 				{
 					motif: 'socket',
 					title: '開いたポートなし',
-					text: 'エージェントはあなたのユーザーとして、プライベートなソケットだけで待ち受けます。'
+					text: 'あなたのユーザーとして、プライベートなソケットで動きます。'
 				}
 			]
 		}

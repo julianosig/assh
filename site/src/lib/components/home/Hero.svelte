@@ -1,7 +1,6 @@
 <script lang="ts">
 	import Icon from '../ui/Icon.svelte';
 	import Logo from '../layout/Logo.svelte';
-	import RotatingWord from './RotatingWord.svelte';
 	import type { Dictionary } from '#lib/i18n/types.ts';
 
 	let { t }: { t: Dictionary } = $props();
@@ -13,15 +12,14 @@
 <section class="relative isolate overflow-hidden px-5 pt-20 pb-10 text-center sm:pt-28">
 	<Logo class="mx-auto mb-8 block size-16 sm:size-20" />
 	<h1
-		class="mx-auto max-w-6xl text-[clamp(2.5rem,7.5vw,5.25rem)] leading-[1.1] font-semibold tracking-tighter text-balance"
+		class="mx-auto max-w-6xl text-[clamp(2.5rem,7.5vw,5.25rem)] leading-[1.1] font-semibold tracking-tighter text-balance [word-break:auto-phrase]"
 	>
-		<span class="block">
-			<span class="text-muted">{t.hero.before}</span>
-			{t.hero.accent}
-		</span>
+		<span class="block">{t.hero.title}</span>
 		<span class="mt-2 block">
-			<span class="text-muted">{t.hero.lead}</span>
-			<span class="block xl:inline"><RotatingWord words={t.hero.words} /></span>
+			<!-- No space between the two: languages that need one end the lead with it. -->
+			<span class="text-muted">{t.hero.lead}</span><span class="border-b-[6px] border-accent">
+				{t.hero.emphasis}
+			</span>
 		</span>
 	</h1>
 	<p class="mx-auto mt-8 max-w-2xl text-lg leading-relaxed text-pretty text-muted sm:text-xl">

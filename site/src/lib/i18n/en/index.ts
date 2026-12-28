@@ -6,9 +6,9 @@ export const en: Dictionary = {
 	ogLocale: 'en_US',
 	languageName: 'English',
 	meta: {
-		title: 'ASSH: the missing SSH workspace',
+		title: 'ASSH: the missing SSH workspace for you and your agents',
 		description:
-			'Built on your SSH, not instead of it: sessions that survive dropped connections, files pasted straight to the server and ports with one key. Same keys, same ~/.ssh/config. No root on servers.'
+			'Your shells and agents keep running when the connection drops. One tab per server, screenshots pasted to the server, ports opened with one key. Built on your SSH. No root on servers.'
 	},
 	nav: {
 		skip: 'Skip to content',
@@ -20,12 +20,11 @@ export const en: Dictionary = {
 		language: 'Language'
 	},
 	hero: {
-		before: 'The missing',
-		accent: 'SSH workspace',
-		lead: "that's",
-		words: ['secure.', 'persistent.', 'post-quantum.', 'open source.', 'free.'],
+		title: 'The missing SSH workspace',
+		lead: 'for ',
+		emphasis: 'you and your agents.',
 		summary:
-			'Built on your SSH, not instead of it. Same keys, same ~/.ssh/config. Plus sessions that survive, files you paste and ports with one key.',
+			'Wi-Fi drops, the laptop sleeps: your shells and agents keep running on the server. Built on your SSH, not instead of it.',
 		badges: [
 			{ icon: 'license', strong: 'Open source', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'Your OpenSSH', rest: '~/.ssh/config' },

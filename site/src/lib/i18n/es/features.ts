@@ -1,69 +1,34 @@
 import type { Dictionary } from '../types.ts';
 
-/** The moving rows of feature cards, in Spanish. */
+/** The moving rows of feature cards, in Spanish: each one a pain it removes. */
 export const features: Dictionary['features'] = {
-	eyebrow: 'SSH + ASSH',
+	eyebrow: 'Qué resuelve',
 	title: 'Quédate con SSH. Suma lo que nunca tuvo.',
 	pause: 'Pausar',
 	play: 'Reproducir',
 	rows: [
 		{
-			name: 'Sesiones y servidores',
+			name: 'Cuando se cae la conexión',
 			items: [
 				{
 					motif: 'cycle',
-					title: 'Sesiones que sobreviven',
-					text: 'SSH se cae con el Wi-Fi. ASSH mantiene la shell en marcha y te devuelve la pestaña.'
+					title: 'Se cae el Wi-Fi. El trabajo sigue.',
+					text: 'Shells y agentes siguen en marcha en el servidor. La pestaña vuelve donde estaba.'
+				},
+				{
+					motif: 'tabs',
+					title: 'Una pestaña por agente',
+					text: 'Todos los servidores y agentes en una sola ventana. Ctrl+B y un número.'
+				},
+				{
+					motif: 'gauge',
+					title: 'Mira qué consume el servidor',
+					text: 'CPU, memoria y disco en vivo en la barra inferior.'
 				},
 				{
 					motif: 'install',
 					title: 'Nada que configurar',
-					text: 'Se instala solo en el servidor por SSH. Sin tmux, sin root.'
-				},
-				{
-					motif: 'tabs',
-					title: 'Todos tus servidores en pestañas',
-					text: 'Una ventana, pestañas numeradas: Ctrl+B y un número.'
-				},
-				{
-					motif: 'gauge',
-					title: 'Carga del servidor en vivo',
-					text: 'CPU, memoria y disco de servidores Linux, en vivo en la barra inferior.'
-				},
-				{
-					motif: 'language',
-					title: 'Inglés y portugués',
-					text: 'Pulsa l para cambiar; la elección se guarda.'
-				}
-			]
-		},
-		{
-			name: 'Archivos y puertos',
-			items: [
-				{
-					motif: 'upload',
-					title: 'Pega archivos',
-					text: 'Copia un archivo y pulsa Ctrl+B p: llega al servidor con la ruta ya escrita.'
-				},
-				{
-					motif: 'image',
-					title: 'Pega capturas',
-					text: 'Las imágenes del portapapeles suben como PNG.'
-				},
-				{
-					motif: 'progress',
-					title: 'Míralo llegar',
-					text: 'Una barra muestra cuánto ha recibido el servidor.'
-				},
-				{
-					motif: 'folder',
-					title: 'Explora y descarga',
-					text: 'Ctrl+B g recorre las carpetas del servidor y guarda el archivo.'
-				},
-				{
-					motif: 'port',
-					title: 'Puertos con una tecla',
-					text: 'Pulsa t y escribe el puerto; si está ocupado, pasa al siguiente.'
+					text: 'Sin tmux, sin root. ASSH se instala solo por SSH.'
 				},
 				{
 					motif: 'terminal',
@@ -73,32 +38,57 @@ export const features: Dictionary['features'] = {
 			]
 		},
 		{
+			name: 'Archivos y puertos',
+			items: [
+				{
+					motif: 'image',
+					title: 'Enséñale una captura a tu agente',
+					text: 'Cópiala y pulsa Ctrl+B p. La ruta aparece en el prompt.'
+				},
+				{
+					motif: 'upload',
+					title: 'Pega archivos, olvídate de scp',
+					text: 'Los archivos copiados van al servidor, con la ruta ya escrita.'
+				},
+				{
+					motif: 'folder',
+					title: 'Recupera tus archivos',
+					text: 'Ctrl+B g: explora el servidor y descarga.'
+				},
+				{
+					motif: 'port',
+					title: 'Abre lo que lanzó tu agente',
+					text: 'Pulsa t y escribe el puerto: se abre en tu equipo.'
+				}
+			]
+		},
+		{
 			name: 'Seguro por defecto',
 			items: [
 				{
 					motif: 'vault',
-					title: 'Bóveda cifrada',
-					text: 'Pestañas y secretos sellados con XChaCha20-Poly1305 y Argon2id.'
+					title: 'Claves en una bóveda',
+					text: 'Pestañas y secretos sellados con tu contraseña.'
 				},
 				{
 					motif: 'shield',
 					title: 'Poscuántico',
-					text: 'Intercambio de claves de OpenSSH 9+ y una bóveda solo con claves simétricas.'
+					text: 'La bóveda y las copias usan cifrado resistente a la computación cuántica.'
 				},
 				{
 					motif: 'lock',
-					title: 'Se bloquea solo',
-					text: 'Tras cinco minutos de inactividad. Las sesiones siguen en marcha.'
+					title: 'Se bloquea cuando te vas',
+					text: 'Tras cinco minutos de inactividad. Tus agentes siguen en marcha.'
 				},
 				{
 					motif: 'cloud',
-					title: 'Copias cifradas',
-					text: 'Selladas en tu equipo antes de llegar a Cloudflare R2.'
+					title: 'Portátil perdido, nada perdido',
+					text: 'Copias cifradas de claves y pestañas en tu bucket R2.'
 				},
 				{
 					motif: 'socket',
 					title: 'Sin puertos abiertos',
-					text: 'El agente escucha en un socket privado, como tu usuario.'
+					text: 'Se ejecuta como tu usuario, en un socket privado.'
 				}
 			]
 		}

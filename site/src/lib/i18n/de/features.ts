@@ -1,69 +1,34 @@
 import type { Dictionary } from '../types.ts';
 
-/** The moving rows of feature cards, in German. */
+/** The moving rows of feature cards, in German: each one a pain it removes. */
 export const features: Dictionary['features'] = {
-	eyebrow: 'SSH + ASSH',
+	eyebrow: 'Was es löst',
 	title: 'SSH bleibt. Dazu kommt, was ihm immer fehlte.',
 	pause: 'Pause',
 	play: 'Abspielen',
 	rows: [
 		{
-			name: 'Sessions und Server',
+			name: 'Wenn die Verbindung abbricht',
 			items: [
 				{
 					motif: 'cycle',
-					title: 'Sessions, die überleben',
-					text: 'SSH bricht mit dem WLAN ab. ASSH hält die Shell am Laufen und holt den Tab zurück.'
+					title: 'WLAN weg. Die Arbeit läuft weiter.',
+					text: 'Shells und Agenten laufen auf dem Server weiter. Der Tab kommt zurück, wo er war.'
+				},
+				{
+					motif: 'tabs',
+					title: 'Ein Tab pro Agent',
+					text: 'Alle Server und alle Agenten in einem Fenster. Ctrl+B und eine Zahl.'
+				},
+				{
+					motif: 'gauge',
+					title: 'Sieh, was den Server auslastet',
+					text: 'CPU, Speicher und Festplatte live in der Fußzeile.'
 				},
 				{
 					motif: 'install',
 					title: 'Nichts einzurichten',
-					text: 'Installiert sich per SSH selbst auf dem Server. Kein tmux, kein root.'
-				},
-				{
-					motif: 'tabs',
-					title: 'Alle Server in Tabs',
-					text: 'Ein Fenster, nummerierte Tabs: Ctrl+B und eine Zahl.'
-				},
-				{
-					motif: 'gauge',
-					title: 'Serverlast live',
-					text: 'CPU, Speicher und Festplatte von Linux-Servern, live in der Fußzeile.'
-				},
-				{
-					motif: 'language',
-					title: 'Englisch und Portugiesisch',
-					text: 'Mit l umschalten; die Wahl bleibt gespeichert.'
-				}
-			]
-		},
-		{
-			name: 'Dateien und Ports',
-			items: [
-				{
-					motif: 'upload',
-					title: 'Dateien einfügen',
-					text: 'Datei kopieren, Ctrl+B p drücken: sie landet auf dem Server, der Pfad steht schon da.'
-				},
-				{
-					motif: 'image',
-					title: 'Screenshots einfügen',
-					text: 'Bilder aus der Zwischenablage gehen als PNG hoch.'
-				},
-				{
-					motif: 'progress',
-					title: 'Fortschritt im Blick',
-					text: 'Ein Balken zeigt, wie viel der Server schon empfangen hat.'
-				},
-				{
-					motif: 'folder',
-					title: 'Durchsuchen und laden',
-					text: 'Ctrl+B g geht durch die Ordner des Servers und speichert die Datei.'
-				},
-				{
-					motif: 'port',
-					title: 'Ports mit einer Taste',
-					text: 't drücken, Port eingeben; ist er belegt, geht es zum nächsten.'
+					text: 'Kein tmux, kein root. ASSH installiert sich selbst per SSH.'
 				},
 				{
 					motif: 'terminal',
@@ -73,32 +38,57 @@ export const features: Dictionary['features'] = {
 			]
 		},
 		{
+			name: 'Dateien und Ports',
+			items: [
+				{
+					motif: 'image',
+					title: 'Zeig deinem Agenten einen Screenshot',
+					text: 'Kopieren, Ctrl+B p drücken. Der Pfad landet im Prompt.'
+				},
+				{
+					motif: 'upload',
+					title: 'Dateien einfügen statt scp',
+					text: 'Kopierte Dateien landen auf dem Server, der Pfad steht schon da.'
+				},
+				{
+					motif: 'folder',
+					title: 'Dateien zurückholen',
+					text: 'Ctrl+B g: den Server durchsuchen und herunterladen.'
+				},
+				{
+					motif: 'port',
+					title: 'Öffne, was dein Agent gestartet hat',
+					text: 't drücken, Port eingeben: Er öffnet sich auf deinem Rechner.'
+				}
+			]
+		},
+		{
 			name: 'Sicher ab Werk',
 			items: [
 				{
 					motif: 'vault',
-					title: 'Verschlüsselter Tresor',
-					text: 'Tabs und Geheimnisse, versiegelt mit XChaCha20-Poly1305 und Argon2id.'
+					title: 'Schlüssel im Tresor',
+					text: 'Tabs und Geheimnisse, versiegelt mit deinem Passwort.'
 				},
 				{
 					motif: 'shield',
 					title: 'Post-Quantum',
-					text: 'Schlüsseltausch von OpenSSH 9+ und ein Tresor nur mit symmetrischen Schlüsseln.'
+					text: 'Tresor und Backups nutzen quantensichere Verschlüsselung.'
 				},
 				{
 					motif: 'lock',
-					title: 'Sperrt sich selbst',
-					text: 'Nach fünf Minuten Leerlauf. Sessions laufen weiter.'
+					title: 'Sperrt, wenn du gehst',
+					text: 'Nach fünf Minuten Leerlauf. Deine Agenten laufen weiter.'
 				},
 				{
 					motif: 'cloud',
-					title: 'Verschlüsselte Backups',
-					text: 'Auf deinem Rechner versiegelt, bevor sie zu Cloudflare R2 gehen.'
+					title: 'Laptop weg, nichts verloren',
+					text: 'Verschlüsselte Backups von Schlüsseln und Tabs in deinem R2-Bucket.'
 				},
 				{
 					motif: 'socket',
 					title: 'Keine offenen Ports',
-					text: 'Der Agent lauscht auf einem privaten Socket, als dein Benutzer.'
+					text: 'Läuft als dein Benutzer, auf einem privaten Socket.'
 				}
 			]
 		}

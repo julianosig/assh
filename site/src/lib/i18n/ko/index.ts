@@ -6,9 +6,9 @@ export const ko: Dictionary = {
 	ogLocale: 'ko_KR',
 	languageName: '한국어',
 	meta: {
-		title: 'ASSH: 그동안 없던 SSH 워크스페이스',
+		title: 'ASSH: 나와 내 에이전트를 위한, 그동안 없던 SSH 워크스페이스',
 		description:
-			'SSH를 대신하지 않고, 그 위에 만들었습니다. 연결이 끊겨도 살아남는 세션, 서버에 바로 붙여 넣는 파일, 키 하나로 여는 포트. 키도 ~/.ssh/config도 그대로. 서버에 root가 필요 없습니다.'
+			'연결이 끊겨도 셸과 에이전트는 계속 실행됩니다. 서버마다 탭 하나, 서버에 바로 붙여 넣는 스크린숏, 키 하나로 여는 포트. 내 SSH 위에 만들었습니다. 서버에 root가 필요 없습니다.'
 	},
 	nav: {
 		skip: '본문으로 건너뛰기',
@@ -20,12 +20,11 @@ export const ko: Dictionary = {
 		language: '언어'
 	},
 	hero: {
-		before: '그동안 없던',
-		accent: 'SSH 워크스페이스',
-		lead: '게다가',
-		words: ['안전.', '끊김 없음.', '양자 내성.', '오픈 소스.', '무료.'],
+		title: '그동안 없던 SSH 워크스페이스',
+		lead: '이제 ',
+		emphasis: '나와 내 에이전트를 위해.',
 		summary:
-			'SSH를 대신하지 않고, 그 위에 만들었습니다. 키도 ~/.ssh/config도 그대로. 여기에 살아남는 세션, 붙여 넣는 파일, 키 하나로 여는 포트까지.',
+			'Wi-Fi가 끊기고 노트북이 잠들어도, 셸과 에이전트는 서버에서 계속 실행됩니다. SSH를 대신하지 않고, 그 위에 만들었습니다.',
 		badges: [
 			{ icon: 'license', strong: '오픈 소스', rest: 'MIT' },
 			{ icon: 'terminal', strong: '내 OpenSSH', rest: '~/.ssh/config' },

@@ -1,69 +1,34 @@
 import type { Dictionary } from '../types.ts';
 
-/** The moving rows of feature cards, in Hindi. */
+/** The moving rows of feature cards, in Hindi: each one a pain it removes. */
 export const features: Dictionary['features'] = {
-	eyebrow: 'SSH + ASSH',
+	eyebrow: 'क्या सुलझाता है',
 	title: 'SSH रखिए। वो जोड़िए जो उसमें कभी नहीं था।',
 	pause: 'रोकें',
 	play: 'चलाएँ',
 	rows: [
 		{
-			name: 'सेशन और सर्वर',
+			name: 'जब कनेक्शन टूटे',
 			items: [
 				{
 					motif: 'cycle',
-					title: 'सेशन जो टिके रहें',
-					text: 'Wi-Fi गया तो SSH भी गया। ASSH shell चलाए रखता है और टैब वापस लाता है।'
+					title: 'Wi-Fi गया। काम चालू।',
+					text: 'सर्वर पर shell और एजेंट्स चलते रहते हैं। टैब वहीं लौटता है जहाँ था।'
+				},
+				{
+					motif: 'tabs',
+					title: 'हर एजेंट का अपना टैब',
+					text: 'हर सर्वर और हर एजेंट एक ही विंडो में। Ctrl+B और नंबर।'
+				},
+				{
+					motif: 'gauge',
+					title: 'देखें सर्वर को क्या खा रहा है',
+					text: 'CPU, मेमोरी और डिस्क, फ़ुटर में लाइव।'
 				},
 				{
 					motif: 'install',
 					title: 'कोई सेटअप नहीं',
-					text: 'SSH से ख़ुद ही सर्वर पर इंस्टॉल हो जाता है। न tmux, न root।'
-				},
-				{
-					motif: 'tabs',
-					title: 'हर सर्वर एक टैब में',
-					text: 'एक विंडो, नंबर वाले टैब: Ctrl+B और नंबर।'
-				},
-				{
-					motif: 'gauge',
-					title: 'सर्वर का लाइव लोड',
-					text: 'Linux सर्वर का CPU, मेमोरी और डिस्क, फ़ुटर में लाइव।'
-				},
-				{
-					motif: 'language',
-					title: 'अंग्रेज़ी और पुर्तगाली',
-					text: 'बदलने के लिए l दबाएँ; आपकी पसंद याद रहती है।'
-				}
-			]
-		},
-		{
-			name: 'फ़ाइलें और पोर्ट',
-			items: [
-				{
-					motif: 'upload',
-					title: 'फ़ाइलें पेस्ट करें',
-					text: 'फ़ाइल कॉपी करें, Ctrl+B p दबाएँ: फ़ाइल सर्वर पर, पाथ टाइप हो चुका।'
-				},
-				{
-					motif: 'image',
-					title: 'स्क्रीनशॉट पेस्ट करें',
-					text: 'क्लिपबोर्ड की इमेज PNG बनकर अपलोड होती है।'
-				},
-				{
-					motif: 'progress',
-					title: 'पहुँचते हुए देखें',
-					text: 'प्रोग्रेस बार बताता है कि सर्वर तक कितना पहुँच चुका है।'
-				},
-				{
-					motif: 'folder',
-					title: 'ब्राउज़ करें, डाउनलोड करें',
-					text: 'Ctrl+B g से सर्वर के फ़ोल्डर खोलें और फ़ाइल सेव करें।'
-				},
-				{
-					motif: 'port',
-					title: 'एक key से पोर्ट',
-					text: 't दबाएँ और पोर्ट लिखें; वो व्यस्त हो तो अगला ले लिया जाता है।'
+					text: 'न tmux, न root। ASSH, SSH से ख़ुद इंस्टॉल हो जाता है।'
 				},
 				{
 					motif: 'terminal',
@@ -73,32 +38,57 @@ export const features: Dictionary['features'] = {
 			]
 		},
 		{
+			name: 'फ़ाइलें और पोर्ट',
+			items: [
+				{
+					motif: 'image',
+					title: 'एजेंट को स्क्रीनशॉट दिखाएँ',
+					text: 'कॉपी करें, Ctrl+B p दबाएँ। पाथ सीधे प्रॉम्प्ट में।'
+				},
+				{
+					motif: 'upload',
+					title: 'फ़ाइलें पेस्ट करें, scp भूल जाएँ',
+					text: 'कॉपी की हुई फ़ाइलें सर्वर पर, पाथ अपने-आप टाइप।'
+				},
+				{
+					motif: 'folder',
+					title: 'फ़ाइलें वापस लाएँ',
+					text: 'Ctrl+B g: सर्वर ब्राउज़ करें और डाउनलोड करें।'
+				},
+				{
+					motif: 'port',
+					title: 'एजेंट ने जो चलाया, उसे खोलें',
+					text: 't दबाएँ और पोर्ट लिखें: वो आपके कंप्यूटर पर खुल जाता है।'
+				}
+			]
+		},
+		{
 			name: 'डिफ़ॉल्ट रूप से सुरक्षित',
 			items: [
 				{
 					motif: 'vault',
-					title: 'एन्क्रिप्टेड वॉल्ट',
-					text: 'टैब और सीक्रेट XChaCha20-Poly1305 और Argon2id से सील।'
+					title: 'वॉल्ट में keys',
+					text: 'टैब और सीक्रेट आपके पासवर्ड से सील।'
 				},
 				{
 					motif: 'shield',
 					title: 'पोस्ट-क्वांटम',
-					text: 'OpenSSH 9+ का key exchange, और सिर्फ़ symmetric keys वाला वॉल्ट।'
+					text: 'वॉल्ट और बैकअप में क्वांटम-प्रतिरोधी एन्क्रिप्शन।'
 				},
 				{
 					motif: 'lock',
-					title: 'ख़ुद लॉक हो जाता है',
-					text: 'पाँच मिनट कुछ न करने पर। सेशन चलते रहते हैं।'
+					title: 'आप हटें तो लॉक',
+					text: 'पाँच मिनट कुछ न करने पर। आपके एजेंट्स चलते रहते हैं।'
 				},
 				{
 					motif: 'cloud',
-					title: 'एन्क्रिप्टेड बैकअप',
-					text: 'Cloudflare R2 पर जाने से पहले आपकी मशीन पर ही सील।'
+					title: 'लैपटॉप खोया, डेटा नहीं',
+					text: 'keys और टैब के एन्क्रिप्टेड बैकअप, आपके R2 bucket में।'
 				},
 				{
 					motif: 'socket',
 					title: 'कोई खुला पोर्ट नहीं',
-					text: 'एजेंट आपके यूज़र के तौर पर एक प्राइवेट सॉकेट पर सुनता है।'
+					text: 'आपके यूज़र के तौर पर, एक प्राइवेट सॉकेट पर चलता है।'
 				}
 			]
 		}

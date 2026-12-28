@@ -1,69 +1,34 @@
 import type { Dictionary } from '../types.ts';
 
-/** The moving rows of feature cards, in Indonesian. */
+/** The moving rows of feature cards, in Indonesian: each one a pain it removes. */
 export const features: Dictionary['features'] = {
-	eyebrow: 'SSH + ASSH',
+	eyebrow: 'Masalah yang diatasi',
 	title: 'Tetap pakai SSH. Tambahkan yang tak pernah ia punya.',
 	pause: 'Jeda',
 	play: 'Putar',
 	rows: [
 		{
-			name: 'Sesi dan server',
+			name: 'Saat koneksi putus',
 			items: [
 				{
 					motif: 'cycle',
-					title: 'Sesi yang bertahan',
-					text: 'SSH putus bersama Wi-Fi. ASSH menjaga shell tetap jalan dan mengembalikan tabnya.'
+					title: 'Wi-Fi putus. Kerja jalan terus.',
+					text: 'Shell dan agen tetap berjalan di server. Tab kembali ke posisi semula.'
+				},
+				{
+					motif: 'tabs',
+					title: 'Satu tab per agen',
+					text: 'Semua server dan semua agen dalam satu jendela. Ctrl+B lalu nomornya.'
+				},
+				{
+					motif: 'gauge',
+					title: 'Lihat apa yang membebani server',
+					text: 'CPU, memori, dan disk secara real-time di footer.'
 				},
 				{
 					motif: 'install',
 					title: 'Tanpa pengaturan',
-					text: 'Terpasang sendiri di server lewat SSH. Tanpa tmux, tanpa root.'
-				},
-				{
-					motif: 'tabs',
-					title: 'Semua server dalam tab',
-					text: 'Satu jendela, tab bernomor: Ctrl+B lalu nomornya.'
-				},
-				{
-					motif: 'gauge',
-					title: 'Beban server real-time',
-					text: 'CPU, memori, dan disk server Linux, langsung di footer.'
-				},
-				{
-					motif: 'language',
-					title: 'Inggris dan Portugis',
-					text: 'Tekan l untuk berganti; pilihan Anda disimpan.'
-				}
-			]
-		},
-		{
-			name: 'File dan port',
-			items: [
-				{
-					motif: 'upload',
-					title: 'Tempel file',
-					text: 'Salin file, tekan Ctrl+B p: file sampai di server, path-nya sudah diketik.'
-				},
-				{
-					motif: 'image',
-					title: 'Tempel screenshot',
-					text: 'Gambar di clipboard diunggah sebagai PNG.'
-				},
-				{
-					motif: 'progress',
-					title: 'Pantau sampai tiba',
-					text: 'Bilah progres menunjukkan berapa yang sudah diterima server.'
-				},
-				{
-					motif: 'folder',
-					title: 'Jelajahi dan unduh',
-					text: 'Ctrl+B g menelusuri folder server dan menyimpan file-nya.'
-				},
-				{
-					motif: 'port',
-					title: 'Port dengan satu tombol',
-					text: 'Tekan t dan ketik port-nya; jika terpakai, pindah ke berikutnya.'
+					text: 'Tanpa tmux, tanpa root. ASSH memasang dirinya sendiri lewat SSH.'
 				},
 				{
 					motif: 'terminal',
@@ -73,32 +38,57 @@ export const features: Dictionary['features'] = {
 			]
 		},
 		{
+			name: 'File dan port',
+			items: [
+				{
+					motif: 'image',
+					title: 'Tunjukkan screenshot ke agen',
+					text: 'Salin, tekan Ctrl+B p. Path-nya langsung muncul di prompt.'
+				},
+				{
+					motif: 'upload',
+					title: 'Tempel file, lupakan scp',
+					text: 'File yang disalin masuk ke server, path-nya sudah diketik.'
+				},
+				{
+					motif: 'folder',
+					title: 'Ambil file kembali',
+					text: 'Ctrl+B g: jelajahi server lalu unduh.'
+				},
+				{
+					motif: 'port',
+					title: 'Buka yang dijalankan agen',
+					text: 'Tekan t dan port-nya: langsung terbuka di komputer Anda.'
+				}
+			]
+		},
+		{
 			name: 'Aman sejak awal',
 			items: [
 				{
 					motif: 'vault',
-					title: 'Brankas terenkripsi',
-					text: 'Tab dan rahasia disegel dengan XChaCha20-Poly1305 dan Argon2id.'
+					title: 'Kunci dalam brankas',
+					text: 'Tab dan rahasia disegel dengan kata sandi Anda.'
 				},
 				{
 					motif: 'shield',
 					title: 'Pasca-kuantum',
-					text: 'Pertukaran kunci OpenSSH 9+, dan brankas yang hanya memakai kunci simetris.'
+					text: 'Brankas dan backup memakai enkripsi tahan kuantum.'
 				},
 				{
 					motif: 'lock',
-					title: 'Terkunci sendiri',
-					text: 'Setelah lima menit tanpa aktivitas. Sesi tetap berjalan.'
+					title: 'Terkunci saat Anda pergi',
+					text: 'Setelah lima menit tanpa aktivitas. Agen Anda tetap berjalan.'
 				},
 				{
 					motif: 'cloud',
-					title: 'Backup terenkripsi',
-					text: 'Disegel di mesin Anda sebelum dikirim ke Cloudflare R2.'
+					title: 'Laptop hilang, data tetap aman',
+					text: 'Backup terenkripsi untuk kunci dan tab di bucket R2 Anda.'
 				},
 				{
 					motif: 'socket',
 					title: 'Tanpa port terbuka',
-					text: 'Agen mendengarkan di socket privat, sebagai user Anda.'
+					text: 'Berjalan sebagai user Anda, di socket privat.'
 				}
 			]
 		}

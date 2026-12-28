@@ -6,9 +6,9 @@ export const es: Dictionary = {
 	ogLocale: 'es_ES',
 	languageName: 'Español',
 	meta: {
-		title: 'ASSH: el workspace SSH que faltaba',
+		title: 'ASSH: el workspace SSH que faltaba para ti y tus agentes',
 		description:
-			'Construido sobre tu SSH, no en su lugar: sesiones que sobreviven a los cortes, archivos pegados directo en el servidor y puertos con una tecla. Las mismas claves, el mismo ~/.ssh/config. Sin root en los servidores.'
+			'Tus shells y agentes siguen en marcha cuando se cae la conexión. Una pestaña por servidor, capturas pegadas en el servidor, puertos abiertos con una tecla. Construido sobre tu SSH. Sin root en los servidores.'
 	},
 	nav: {
 		skip: 'Saltar al contenido',
@@ -20,12 +20,11 @@ export const es: Dictionary = {
 		language: 'Idioma'
 	},
 	hero: {
-		before: 'El',
-		accent: 'workspace SSH',
-		lead: 'que faltaba:',
-		words: ['seguro.', 'persistente.', 'poscuántico.', 'open source.', 'gratis.'],
+		title: 'El workspace SSH que faltaba',
+		lead: 'para ',
+		emphasis: 'ti y tus agentes.',
 		summary:
-			'Construido sobre tu SSH, no en su lugar. Las mismas claves, el mismo ~/.ssh/config. Y además: sesiones que sobreviven, archivos que pegas y puertos con una tecla.',
+			'Se cae el Wi-Fi, el portátil se suspende: tus shells y agentes siguen en marcha en el servidor. Construido sobre tu SSH, no en su lugar.',
 		badges: [
 			{ icon: 'license', strong: 'Código abierto', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'Tu OpenSSH', rest: '~/.ssh/config' },

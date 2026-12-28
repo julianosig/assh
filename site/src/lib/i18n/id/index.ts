@@ -6,9 +6,9 @@ export const id: Dictionary = {
 	ogLocale: 'id_ID',
 	languageName: 'Bahasa Indonesia',
 	meta: {
-		title: 'ASSH: workspace SSH yang selama ini dinanti',
+		title: 'ASSH: workspace SSH yang dinanti, untuk Anda dan agen Anda',
 		description:
-			'Dibangun di atas SSH Anda, bukan menggantikannya: sesi yang bertahan saat koneksi putus, file yang ditempel langsung ke server, dan port dengan satu tombol. Kunci yang sama, ~/.ssh/config yang sama. Tanpa root di server.'
+			'Shell dan agen Anda tetap berjalan saat koneksi putus. Satu tab per server, screenshot ditempel langsung ke server, port dibuka dengan satu tombol. Dibangun di atas SSH Anda. Tanpa root di server.'
 	},
 	nav: {
 		skip: 'Langsung ke konten',
@@ -20,12 +20,11 @@ export const id: Dictionary = {
 		language: 'Bahasa'
 	},
 	hero: {
-		before: 'Inilah',
-		accent: 'workspace SSH',
-		lead: 'yang dinanti:',
-		words: ['aman.', 'persisten.', 'pasca-kuantum.', 'open source.', 'gratis.'],
+		title: 'Workspace SSH yang dinanti',
+		lead: 'untuk ',
+		emphasis: 'Anda dan agen Anda.',
 		summary:
-			'Dibangun di atas SSH Anda, bukan menggantikannya. Kunci yang sama, ~/.ssh/config yang sama. Plus sesi yang bertahan, file yang tinggal ditempel, dan port dengan satu tombol.',
+			'Wi-Fi putus, laptop tertidur: shell dan agen Anda tetap berjalan di server. Dibangun di atas SSH Anda, bukan menggantikannya.',
 		badges: [
 			{ icon: 'license', strong: 'Open source', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'OpenSSH Anda', rest: '~/.ssh/config' },

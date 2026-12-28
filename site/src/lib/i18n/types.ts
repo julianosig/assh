@@ -39,11 +39,12 @@ export interface Dictionary {
 		language: string;
 	};
 	hero: {
-		before: string;
-		accent: string;
-		/** The start of the second line, before the word that changes. */
+		/** The first line of the headline. */
+		title: string;
+		/** The second line: a muted start, then the underlined audience. The lead ends
+		 * with a space in languages that put one between words. */
 		lead: string;
-		words: string[];
+		emphasis: string;
 		summary: string;
 		badges: Badge[];
 	};

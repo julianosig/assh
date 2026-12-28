@@ -6,9 +6,9 @@ export const ja: Dictionary = {
 	ogLocale: 'ja_JP',
 	languageName: '日本語',
 	meta: {
-		title: 'ASSH：ずっと欲しかった SSH ワークスペース',
+		title: 'ASSH：あなたとエージェントのための、ずっと欲しかった SSH ワークスペース',
 		description:
-			'SSH を置き換えるのではなく、その上に構築。接続が切れても生き残るセッション、サーバーへ直接貼り付けるファイル、キーひとつで開くポート。鍵も ~/.ssh/config もそのまま。サーバーに root は不要です。'
+			'接続が切れても、シェルとエージェントは動き続けます。サーバーごとにひとつのタブ、サーバーへ貼り付けるスクリーンショット、キーひとつで開くポート。あなたの SSH の上に構築。サーバーに root は不要です。'
 	},
 	nav: {
 		skip: '本文へスキップ',
@@ -20,12 +20,11 @@ export const ja: Dictionary = {
 		language: '言語'
 	},
 	hero: {
-		before: 'ずっと欲しかった',
-		accent: 'SSH ワークスペース',
-		lead: 'しかも',
-		words: ['安全。', '途切れない。', '耐量子。', 'オープンソース。', '無料。'],
+		title: '待望の SSH ワークスペース',
+		lead: 'いま、',
+		emphasis: 'あなたとエージェントのために。',
 		summary:
-			'SSH を置き換えず、その上に構築。鍵も ~/.ssh/config もそのまま。そこに、生き残るセッション、貼り付けるだけのファイル、キーひとつのポートを。',
+			'Wi-Fi が切れても、ノート PC がスリープしても、シェルとエージェントはサーバーで動き続けます。SSH を置き換えず、その上に構築。',
 		badges: [
 			{ icon: 'license', strong: 'オープンソース', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'あなたの OpenSSH', rest: '~/.ssh/config' },
