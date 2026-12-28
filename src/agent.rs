@@ -20,7 +20,7 @@ use std::{
         mpsc::{self, SyncSender},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const LIMIT: usize = 1024 * 1024;
@@ -34,6 +34,9 @@ const HISTORY_BYTES: usize = 1024 * 1024;
 /// How often a terminal larger than its shell is drawn again at most: the
 /// output of a burst within it is shown at once.
 const FRAME: Duration = Duration::from_millis(20);
+/// How long a shell that ended waits for a terminal that fell behind to
+/// take its last screen.
+const FINAL_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Deserialize, Serialize)]
 pub struct Attach {
@@ -123,8 +126,11 @@ struct RemoteSession {
     /// The PTY's size now, as rows and columns: see [`RemoteSession::fit`].
     size: (u16, u16),
     /// Whether the screen changed since the terminals larger than the
-    /// shell were last drawn: see [`RemoteSession::draw`].
+    /// shell were last drawn, or one fell behind: see
+    /// [`RemoteSession::draw`].
     changed: bool,
+    /// Wakes the thread that draws them: see [`RemoteSession::changed`].
+    wake: Arc<Condvar>,
 }
 /// A terminal attached to a shell.
 struct Client {
@@ -136,8 +142,28 @@ struct Client {
     /// was last drawn on it. A terminal the shell's size gets the shell's
     /// output as it comes instead.
     drawn: Option<vt100::Screen>,
+    /// Whether it fell behind: its queue was full, so it gets nothing more
+    /// until it can take the screen drawn whole (see `draw`), as tmux and
+    /// zellij redraw a client that could not keep up instead of dropping
+    /// it. One that stops reading for long is disconnected by its writer.
+    stale: bool,
+}
+impl Client {
+    /// Sends it `bytes`, unless it fell behind or does now.
+    fn send(&mut self, bytes: Vec<u8>) {
+        if !self.stale {
+            self.stale = self.output.try_send(bytes).is_err();
+        }
+    }
 }
 impl RemoteSession {
+    /// Has the terminals drawn again within a frame.
+    fn changed(&mut self) {
+        if !self.changed {
+            self.changed = true;
+            self.wake.notify_one();
+        }
+    }
     fn resize(&mut self, (rows, cols): (u16, u16)) -> Result<()> {
         self.master.resize(PtySize {
             rows,
@@ -159,50 +185,50 @@ impl RemoteSession {
     /// change. After a change every terminal is drawn again from the screen
     /// as it is now, as each was drawing the old size its own way.
     fn fit(&mut self) {
-        loop {
-            let Some(rows) = self.clients.iter().map(|client| client.size.0).min() else {
-                return;
-            };
-            let cols = self
-                .clients
-                .iter()
-                .map(|client| client.size.1)
-                .min()
-                .unwrap_or(self.size.1);
-            let resized = (rows, cols) != self.size && self.resize((rows, cols)).is_ok();
-            // Sent under the lock the shell's output takes, so it comes
-            // before whatever the shell draws at the new size. CAN and ST
-            // first end any sequence a terminal was in the middle of, so
-            // that the redraw is not read as part of it.
-            let mut redraw = b"\x18\x1b\\\x1b[2J\x1b[H".to_vec();
-            redraw.extend(render(self.parser.screen(), None));
-            // A terminal is drawn whole when the size changed, each having
-            // drawn the old one its own way, and when it starts being drawn
-            // from the screen. It takes the output as it comes again with a
-            // new size, which the shell's programs draw anew, margins and
-            // all, as the redraw cannot set those; on the alternate screen,
-            // only once the program leaves it (see `draw`), as the main one
-            // it would go back to was never drawn on it. One that cannot
-            // take it is dropped, as for output; the size may then change
-            // again.
-            let before = self.clients.len();
-            let (size, screen) = (self.size, self.parser.screen());
-            self.clients.retain_mut(|client| {
-                let drawn = client.size != size
-                    || client.drawn.is_some() && (!resized || screen.alternate_screen());
-                if !resized && drawn == client.drawn.is_some() {
-                    return true;
-                }
-                // One drawn on the other screen than the shell's goes over
-                // to it first, as the redraw does not change screens.
-                let mut sent = screen_change(client.drawn.as_ref(), screen).to_vec();
-                sent.extend(&redraw);
-                client.drawn = drawn.then(|| screen.clone());
-                client.output.try_send(sent).is_ok()
-            });
-            if self.clients.len() == before {
-                return;
+        let Some(rows) = self.clients.iter().map(|client| client.size.0).min() else {
+            return;
+        };
+        let cols = self
+            .clients
+            .iter()
+            .map(|client| client.size.1)
+            .min()
+            .unwrap_or(self.size.1);
+        let resized = (rows, cols) != self.size && self.resize((rows, cols)).is_ok();
+        // Sent under the lock the shell's output takes, so it comes before
+        // whatever the shell draws at the new size. CAN and ST first end
+        // any sequence a terminal was in the middle of, so that the redraw
+        // is not read as part of it.
+        let mut redraw = b"\x18\x1b\\\x1b[2J\x1b[H".to_vec();
+        redraw.extend(render(self.parser.screen(), None));
+        // A terminal is drawn whole when the size changed, each having drawn
+        // the old one its own way, and when it starts being drawn from the
+        // screen. It takes the output as it comes again with a new size,
+        // which the shell's programs draw anew, margins and all, as the
+        // redraw cannot set those; on the alternate screen, only once the
+        // program leaves it (see `draw`), as the main one it would go back
+        // to was never drawn on it. One that fell behind is drawn whole
+        // when it catches up.
+        let (size, screen) = (self.size, self.parser.screen());
+        for client in self.clients.iter_mut().filter(|client| !client.stale) {
+            let drawn = client.size != size
+                || client.drawn.is_some() && (!resized || screen.alternate_screen());
+            if !resized && drawn == client.drawn.is_some() {
+                continue;
             }
+            // One drawn on the other screen than the shell's goes over to
+            // it first, as the redraw does not change screens.
+            let mut sent = screen_change(client.drawn.as_ref(), screen).to_vec();
+            sent.extend(&redraw);
+            client.drawn = drawn.then(|| screen.clone());
+            client.send(sent);
+        }
+        self.stalled();
+    }
+    /// Has one that just fell behind drawn whole once it can take it.
+    fn stalled(&mut self) {
+        if self.clients.iter().any(|client| client.stale) {
+            self.changed();
         }
     }
     /// Brings every terminal larger than the shell up to its screen, with
@@ -210,19 +236,40 @@ impl RemoteSession {
     /// pane on each client. The shell's output as it comes is meant for a
     /// terminal of its size: on a larger one, what it scrolls, clears or
     /// moves relative to the bottom lands elsewhere.
+    ///
+    /// One that fell behind is drawn whole, with the terminal's modes and,
+    /// to take the output as it comes, the margins, once it can take it:
+    /// until then this runs every frame.
     fn draw(&mut self) {
-        self.changed = false;
         // The lines gone off the screen meanwhile go to their scrollback
         // first, with the screen then drawn whole.
         let pending = std::mem::take(&mut self.pending);
-        if self.clients.iter().all(|client| client.drawn.is_none()) {
-            return;
-        }
-        let (size, screen) = (self.size, self.parser.screen());
-        let before = self.clients.len();
-        self.clients.retain_mut(|client| {
+        let Self {
+            clients,
+            parser,
+            stream,
+            size,
+            ..
+        } = self;
+        let (size, screen) = (*size, parser.screen());
+        for client in clients.iter_mut() {
+            if client.stale {
+                let raw = client.size == size && !screen.alternate_screen();
+                let how = Whole {
+                    shown: None,
+                    rows: client.size.0,
+                    lines: &pending,
+                    modes: Some(&parser.callbacks().modes),
+                    margins: raw.then(|| stream.margins(screen.alternate_screen())),
+                };
+                if client.output.try_send(whole(screen, how)).is_ok() {
+                    client.stale = false;
+                    client.drawn = (!raw).then(|| screen.clone());
+                }
+                continue;
+            }
             let Some(drawn) = &mut client.drawn else {
-                return true;
+                continue;
             };
             let diff = if pending.is_empty() {
                 render(screen, Some(drawn))
@@ -237,21 +284,16 @@ impl RemoteSession {
                 whole(screen, how)
             };
             if diff.is_empty() {
-                return true;
-            }
-            // One that cannot keep up is dropped, as for output.
-            if client.output.try_send(diff).is_err() {
-                return false;
+                continue;
             }
             // One of the shell's size that waited for the program to leave
             // the alternate screen has just had the main one drawn whole.
             let left = drawn.alternate_screen() && !screen.alternate_screen();
             client.drawn = (client.size != size || !left).then(|| screen.clone());
-            true
-        });
-        if self.clients.len() != before {
-            self.fit();
+            client.send(diff);
         }
+        // One that fell behind is tried again in a frame.
+        self.changed = self.clients.iter().any(|client| client.stale);
     }
     /// Passes on to the terminals drawn from the screen what the shell
     /// sent that the screen keeps no trace of: the terminal's own modes and
@@ -263,14 +305,18 @@ impl RemoteSession {
         let mut passed = self.collect();
         passed.modes.append(&mut passed.copies);
         // Those drawn before this read: drawing it may take one back to the
-        // output as it comes, but only from the next read.
+        // output as it comes, but only from the next read. One that fell
+        // behind gets the modes when it catches up, and no question.
         let drawn: Vec<u64> = self
             .clients
             .iter()
-            .filter(|client| client.drawn.is_some())
+            .filter(|client| client.drawn.is_some() && !client.stale)
             .map(|client| client.id)
             .collect();
-        let raw = drawn.len() < self.clients.len();
+        let raw = self
+            .clients
+            .iter()
+            .any(|client| client.drawn.is_none() && !client.stale);
         if passed.modes.is_empty()
             && (raw || passed.queries.is_empty() && passed.answers.is_empty())
         {
@@ -282,29 +328,33 @@ impl RemoteSession {
             // answer it either.
             let _ = self.input.try_send(passed.answers);
         }
-        let before = self.clients.len();
         let mut oldest = true;
-        self.clients.retain(|client| {
+        for client in &mut self.clients {
             if !drawn.contains(&client.id) {
-                return true;
+                continue;
             }
             let mut sent = passed.modes.clone();
             // The one on the shell longest answers, so that one answer comes.
             if !raw && std::mem::take(&mut oldest) {
                 sent.extend(&passed.queries);
             }
-            sent.is_empty() || client.output.try_send(sent).is_ok()
-        });
-        if self.clients.len() != before {
-            self.fit();
+            if !sent.is_empty() {
+                client.send(sent);
+            }
         }
+        self.stalled();
     }
     /// Takes what the parser collected since it was last asked: the lines
     /// gone off the top go to the history, the newest kept, and the rest
     /// is returned to be passed on.
     fn collect(&mut self) -> Events {
         let mut events = std::mem::take(&mut self.parser.callbacks_mut().events);
-        if self.clients.iter().any(|client| client.drawn.is_some()) {
+        // Kept for those drawn from the screen and those that fell behind.
+        if self
+            .clients
+            .iter()
+            .any(|client| client.drawn.is_some() || client.stale)
+        {
             self.pending.extend(events.scrolled.iter().cloned());
             let over = self.pending.len().saturating_sub(HISTORY_LINES);
             self.pending.drain(..over);
@@ -882,6 +932,8 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
     });
     let child = pair.slave.spawn_command(command)?;
     drop(pair.slave);
+    // Wakes the thread drawing the terminals larger than the shell.
+    let wake = Arc::new(Condvar::new());
     let session = Arc::new(Mutex::new(RemoteSession {
         master: pair.master,
         input,
@@ -903,11 +955,9 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
         ended: false,
         size: (rows, cols),
         changed: false,
+        wake: wake.clone(),
     }));
-    // Wakes the thread drawing the terminals larger than the shell.
-    let wake = Arc::new(Condvar::new());
     let output = session.clone();
-    let woken = wake.clone();
     thread::spawn(move || {
         let mut buf = [0; 8192];
         while let Ok(n) = reader.read(&mut buf) {
@@ -929,29 +979,35 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
                 .map(|client| client.id)
                 .collect();
             state.pass_on();
-            if !state.changed && state.clients.iter().any(|client| client.drawn.is_some()) {
-                state.changed = true;
-                woken.notify_one();
+            if state.clients.iter().any(|client| client.drawn.is_some()) {
+                state.changed();
             }
-            // A stalled client is disconnected instead of blocking every PTY or losing bytes.
-            let before = state.clients.len();
-            state.clients.retain(|client| {
-                !raw.contains(&client.id) || client.output.try_send(buf[..n].to_vec()).is_ok()
-            });
-            // Its size no longer holds the others back.
-            if state.clients.len() != before {
-                state.fit();
+            // One that cannot keep up falls behind instead of blocking
+            // every shell, and is drawn whole when it catches up.
+            for client in &mut state.clients {
+                if raw.contains(&client.id) {
+                    client.send(buf[..n].to_vec());
+                }
             }
+            state.stalled();
         }
-        let child = if let Ok(mut state) = output.lock() {
-            // What the shell printed last is shown before it ends.
+        // What the shell printed last is shown before it ends, also to one
+        // that fell behind if it catches up soon.
+        let deadline = Instant::now() + FINAL_WAIT;
+        let child = loop {
+            let Ok(mut state) = output.lock() else {
+                break None;
+            };
             state.draw();
+            if state.changed && Instant::now() < deadline {
+                drop(state);
+                thread::sleep(FRAME);
+                continue;
+            }
             state.ended = true;
             state.clients.clear();
-            woken.notify_one();
-            state.child.take()
-        } else {
-            None
+            state.wake.notify_one();
+            break state.child.take();
         };
         if let Some(mut child) = child {
             let _ = child.wait();
@@ -962,6 +1018,7 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
         let Ok(mut state) = drawing.lock() else {
             return;
         };
+        let wake = state.wake.clone();
         loop {
             while !state.changed && !state.ended {
                 let Ok(next) = wake.wait(state) else { return };
@@ -1042,6 +1099,7 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
             output: tx,
             size: own,
             drawn,
+            stale: false,
         });
         state.fit();
     }
@@ -1088,7 +1146,6 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
             b'r' if bytes.len() == 4 => {
                 let rows = u16::from_be_bytes(bytes[..2].try_into()?).clamp(1, 500);
                 let cols = u16::from_be_bytes(bytes[2..].try_into()?).clamp(1, 1000);
-                // One that was disconnected for stalling counts no more.
                 if let Some(client) = state.clients.iter_mut().find(|client| client.id == id) {
                     client.size = (rows, cols);
                 }

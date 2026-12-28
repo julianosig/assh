@@ -1252,3 +1252,27 @@ fn a_larger_terminal_keeps_the_lines_that_scroll_by() {
         .collect();
     assert_eq!(numbered, (1..=150).collect::<Vec<_>>());
 }
+
+/// A terminal that stops reading for a while, as over a slow link, while
+/// the shell prints more than its queue holds, is not disconnected: once
+/// it reads again it is drawn whole and shows what the others show.
+#[test]
+fn a_terminal_that_falls_behind_catches_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let mut fast = Shown::open(&runtime, "behind", 24, 80);
+    let mut slow = Shown::open(&runtime, "behind", 24, 80);
+    frame(
+        &mut fast.socket,
+        b'i',
+        b"head -c 8000000 /dev/zero | tr '\\0' x; echo; echo CAUGHT''-UP; sleep 10\n",
+    );
+    fast.wait_for("CAUGHT-UP");
+    // Well within the time its writer waits for it.
+    slow.wait_for("CAUGHT-UP");
+    assert!(!slow.closed);
+    same_screen(&mut fast, &mut slow, |shell| {
+        shell.iter().any(|row| row.starts_with("CAUGHT-UP"))
+    });
+}

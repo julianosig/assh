@@ -17,6 +17,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reports a program set come back too.
 - In a shared session, the larger window keeps the lines that scroll by
   in its history, as the smaller one does.
+- A window on a slow link that falls behind a shell printing a lot is no
+  longer disconnected: it catches up with the screen drawn whole.
 
 ### Fixed
 
