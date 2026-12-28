@@ -10,8 +10,8 @@ the SSH you already use and fixes what SSH never did:
   prompt, ready for you or your agent.
 - **Ports open with one key,** so you can see the dev server your agent just
   started.
-- **Your keys stay safe** in an encrypted vault, with optional encrypted
-  backups.
+- **Your setup stays safe:** tabs and credentials in an encrypted vault, and
+  optional encrypted backups of your SSH keys and settings.
 
 The [README](../README.md) is the short version. Website: <https://assh.space>.
 
@@ -32,8 +32,10 @@ user: no root, no tmux, no system service and no open port. From a Mac it
 serves Linux x86_64 servers; from Linux, servers like the computer itself.
 Other servers get a message naming their system.
 
-The copy, ports and file transfers log in with your keys or ssh-agent; only
-the terminal itself also accepts a typed password. When you update ASSH, the
+Use keys or ssh-agent: the copy, ports, file transfers and the checks before
+a session opens log in without asking. The terminal itself accepts a typed
+password, but a password-only server may stop at those checks. When you
+update ASSH, the
 server's copy is updated on the next connection. Across versions the message
 tells you to run `assh deploy HOST --binary FILE` instead. Set
 `auto_install = false` in the settings to turn the automatic copy off.
@@ -84,7 +86,9 @@ session).
 - On the server, `~/.local/bin/assh agent list` shows the sessions and
   `~/.local/bin/assh agent kill NAME` ends one.
 - Tabs gone by mistake? `assh recover` lists the last 20 saved states and
-  `assh recover NUMBER` brings back the tabs and ports one had.
+  `assh recover NUMBER` adds back the tabs and ports missing now. A tab gets
+  its shell back only if that shell still runs. `assh password` deletes these
+  saved states.
 
 ## Keys inside a session
 
@@ -119,13 +123,15 @@ live screen. In Terminal.app keep **View › Allow Mouse Reporting** on.
 ## Files
 
 **Paste** with `Ctrl+B` `p`. Files you copied go to the server, and so does a
-screenshot or any image, as PNG. Their paths are typed into the prompt, so an
+screenshot or any image, as PNG (on Linux, only a PNG counts as an image). Their paths are typed into the prompt, so an
 agent can read them right away. Text is pasted as text. Dragging files into
 the terminal uploads them too. A box shows how much the server has received,
 and a file that arrives incomplete is thrown away.
 
 Uploads land in `~/.local/share/assh/uploads` on the server and stay until
-you delete them.
+you delete them. On Linux, if the shell runs as another user (after `su`),
+the file goes to `/tmp/assh-share-UID` instead, readable by that user only;
+the typed path shows where it went.
 
 **Download** with `Ctrl+B` `g`. It opens in the folder you are working in:
 browse with the arrows, type to filter, or paste a path, then press Enter.
@@ -188,9 +194,11 @@ assh backup rekey      # New backup key, after a leak
 ```
 
 - **What goes in:** `config.toml`, tabs and ports, the language, your
-  `~/.ssh/config` with its includes and the keys it names. Files outside
-  `~/.ssh` only if you list them under `[backup] include`.
-- **Sealed before it leaves.** R2 only ever sees ciphertext.
+  `~/.ssh/config` with its includes, the keys it names and your default
+  `~/.ssh/id_*` keys. Files outside `~/.ssh` go in only if you list them
+  under `[backup] include`, and files over 1 MiB stay out. Anything left out
+  is reported: check before you rely on it.
+- **Sealed before it leaves.** R2 never sees your files, names or keys.
 - **Runs when you type your password:** at start, after unlocking, and with
   `b` in the dashboard. Up to 20 snapshots per computer.
 - **Several computers** can share one backup, each with its own password.
@@ -198,15 +206,18 @@ assh backup rekey      # New backup key, after a leak
   (`~/assh-restore-TIME`) without replacing anything. `--tabs` also brings
   back the tabs.
 - **After a leak,** change the password, run `assh backup rekey` and rotate
-  the R2 token.
+  the R2 token. Copies taken earlier still open with the old password, and
+  after a rekey your other computers join again with `assh backup setup`.
 
 Create an R2 API token with read and write access to one bucket;
 `assh backup setup` asks for it.
 
 **Post-quantum.** The vault and the backup use only symmetric encryption with
 256-bit keys, which quantum computers weaken but do not break. Backups travel
-over TLS 1.3 with the hybrid post-quantum key exchange X25519MLKEM768 when R2
-accepts it, and the object is sealed before it leaves either way. None of
+over TLS 1.3 with the hybrid post-quantum key exchange X25519MLKEM768; if R2
+refuses it, ASSH falls back to classical X25519 without asking, and
+`assh backup status` says which one was used. The object is sealed before it
+leaves either way. None of
 this helps against a weak password.
 
 ## Language
