@@ -3041,8 +3041,11 @@ mod tests {
             .key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
             .unwrap();
         assert!(!quit);
+        // A notice that came during the wait is not the wait's to clear.
+        app.message = "backup failed".into();
         type_keys(&mut app, &[KeyCode::Esc]);
         assert!(app.lookup.is_none());
+        assert_eq!(app.message, "backup failed");
         // A failed question opens nothing, since a shell may be open there
         // all the same: the list says why and offers only a new one.
         let (tx2, result) = tokio::sync::oneshot::channel();

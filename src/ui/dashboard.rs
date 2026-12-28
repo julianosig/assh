@@ -1755,15 +1755,18 @@ mod tests {
         assert!(early.is_some() && later.is_some());
         assert_ne!(early, later);
         // However short the screen, the status shows before anything else.
-        app.lookup = Some(lookup(true, 0));
-        for height in 4..9 {
-            let rows = screen(&mut app, 60, height);
-            let all = rows.join("\n");
-            let start: String = (app.text.ui.shells_updating)("dev")
-                .chars()
-                .take(12)
-                .collect();
-            assert!(all.contains(&start), "{height}: {all}");
+        for lang in Lang::ALL {
+            app.text = lang.text();
+            app.lookup = Some(lookup(true, 0));
+            for height in 4..9 {
+                let all = screen(&mut app, 60, height).join("\n");
+                let start: String = (app.text.ui.shells_updating)("dev")
+                    .chars()
+                    .take(12)
+                    .collect();
+                assert!(all.contains(&start), "{lang:?} {height}: {all}");
+                assert!(all.contains("Esc"), "{lang:?} {height}: {all}");
+            }
         }
     }
 
