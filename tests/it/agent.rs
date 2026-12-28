@@ -61,7 +61,13 @@ fn read_until(socket: &mut UnixStream, needle: &[u8]) -> Vec<u8> {
     let mut output = vec![];
     loop {
         let mut buf = [0; 8192];
-        let n = socket.read(&mut buf).unwrap();
+        let n = socket.read(&mut buf).unwrap_or_else(|error| {
+            panic!(
+                "{error} waiting for {:?} in {:?}",
+                String::from_utf8_lossy(needle),
+                String::from_utf8_lossy(&output)
+            )
+        });
         assert!(n > 0);
         output.extend(&buf[..n]);
         if output.windows(needle.len()).any(|w| w == needle) {
@@ -95,7 +101,8 @@ fn detach_preserves_shell_and_original_protocol_bytes() {
     first.shutdown(std::net::Shutdown::Both).unwrap();
     drop(first);
     let mut second = attach(&runtime);
-    read_until(&mut second, b"\r\nREADY_NATIVE\r\n");
+    // The screen as it was, drawn again.
+    read_until(&mut second, b"READY_NATIVE");
     frame(&mut second,b'i',b"printf '\\nTOKEN=%s\\n' \"$ASSH_TOKEN\"\nprintf '\\033]52;c;dGVzdA==\\007\\033_Gi=31;OK\\033\\\\'\n");
     let bytes = read_until(&mut second, b"\x1b_Gi=31;OK\x1b\\");
     assert!(
@@ -618,9 +625,9 @@ fn the_daemon_sizes_a_shell_to_the_smallest_of_its_connections() {
     frame(&mut tall, b'r', &[0, 50, 0, 90]);
     read_until(&mut wide, REDRAW);
     ask(&mut wide, "W1", "20 90");
-    // One that attaches at that size later replays the redraws too.
+    // One that attaches at that size later gets the screen as it is.
     let mut late = open(20, 90);
-    read_until(&mut late, REDRAW);
+    read_until(&mut late, b"W1=:20 90:");
     ask(&mut late, "L0", "20 90");
     drop(late);
     drop(wide);
@@ -808,11 +815,37 @@ impl Shown {
         socket
             .set_read_timeout(Some(Duration::from_millis(50)))
             .unwrap();
+        // Scrollback as a terminal keeps it, for the lines it is given.
+        let parser = vt100::Parser::new(rows.try_into().unwrap(), cols.try_into().unwrap(), 10_000);
         Self {
             socket,
-            parser: vt100::Parser::new(rows.try_into().unwrap(), cols.try_into().unwrap(), 0),
+            parser,
             raw: vec![],
             closed: false,
+        }
+    }
+    /// Every line it keeps, its scrollback's then its screen's.
+    fn lines(&mut self) -> Vec<String> {
+        let cols = self.parser.screen().size().1.get();
+        let screen = self.parser.screen_mut();
+        screen.set_scrollback(usize::MAX);
+        let kept = screen.scrollback();
+        let mut lines = vec![];
+        for offset in (1..=kept).rev() {
+            screen.set_scrollback(offset);
+            lines.extend(screen.rows(0, cols).next());
+        }
+        screen.set_scrollback(0);
+        lines.extend(screen.rows(0, cols));
+        lines
+    }
+    /// Waits until it shows `text`.
+    fn wait_for(&mut self, text: &str) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !self.parser.screen().contents().contains(text) {
+            let shown = self.parser.screen().contents();
+            assert!(Instant::now() < deadline, "missing {text:?} in {shown}");
+            self.read();
         }
     }
     /// Takes what has arrived.
@@ -1045,6 +1078,8 @@ fn a_drawn_terminal_follows_the_alternate_screen() {
         assert!(Instant::now() < deadline, "the program never started");
         large.read();
     }
+    // What it got before, the modes set as it attached among it, aside.
+    let started = large.raw.len();
     // The smaller one leaves: the shell takes the larger's size, and the
     // larger the output as it comes.
     drop(small);
@@ -1060,10 +1095,129 @@ fn a_drawn_terminal_follows_the_alternate_screen() {
     );
     // The focus reports turned off on the way out reach it once.
     let off = b"\x1b[?1004l";
-    let times = large
-        .raw
+    let times = large.raw[started..]
         .windows(off.len())
         .filter(|window| window == off)
         .count();
     assert_eq!(times, 1, "{:?}", String::from_utf8_lossy(&large.raw));
+}
+
+/// A terminal that attaches gets the lines gone off the screen in its
+/// scrollback, oldest first, and the screen as it is, but none of the
+/// questions to the terminal or copies to the clipboard a program sent
+/// before: its terminal would answer them into the shell again.
+#[test]
+fn attaching_shows_the_lines_gone_by_and_runs_nothing_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let mut first = Shown::open(&runtime, "history", 24, 80);
+    frame(
+        &mut first.socket,
+        b'i',
+        b"printf '\\033[c\\033]52;c;dGVzdA==\\007'; i=0; while [ $i -lt 100 ]; do i=$((i+1)); echo L$i; done; echo HISTORY''-DONE\n",
+    );
+    first.wait_for("HISTORY-DONE");
+    let mut late = Shown::open(&runtime, "history", 24, 80);
+    late.wait_for("HISTORY-DONE");
+    for sequence in [&b"\x1b[c"[..], b"\x1b]52;"] {
+        let text = String::from_utf8_lossy(sequence);
+        assert!(
+            !late.raw.windows(sequence.len()).any(|w| w == sequence),
+            "{text:?} again"
+        );
+    }
+    let lines = late.lines();
+    let numbered: Vec<_> = lines
+        .iter()
+        .filter_map(|line| line.strip_prefix('L')?.parse::<u32>().ok())
+        .collect();
+    assert_eq!(numbered, (1..=100).collect::<Vec<_>>(), "{lines:?}");
+    // And it shows what the first shows.
+    assert_eq!(late.rows(24, 80), first.rows(24, 80));
+}
+
+/// The history keeps the newest lines, the oldest dropped past its limit.
+#[test]
+fn the_history_keeps_the_newest_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let mut first = Shown::open(&runtime, "rolling", 24, 80);
+    frame(
+        &mut first.socket,
+        b'i',
+        b"i=0; while [ $i -lt 6000 ]; do i=$((i+1)); echo L$i; done; echo ROLLING''-DONE\n",
+    );
+    first.wait_for("ROLLING-DONE");
+    let mut late = Shown::open(&runtime, "rolling", 24, 80);
+    late.wait_for("ROLLING-DONE");
+    let numbered: Vec<u32> = late
+        .lines()
+        .iter()
+        .filter_map(|line| line.strip_prefix('L')?.parse().ok())
+        .collect();
+    assert_eq!(numbered.last(), Some(&6000));
+    assert!(
+        numbered.first().is_some_and(|&first| first > 900),
+        "{:?}",
+        numbered.first()
+    );
+    assert!(numbered.windows(2).all(|pair| pair[1] == pair[0] + 1));
+}
+
+/// Rows a smaller terminal pushes off the shell's screen stay in the
+/// history; the modes a program set and the margins it drew in reach a
+/// terminal that attaches later.
+#[test]
+fn attaching_keeps_rows_a_resize_pushed_off_and_the_modes_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let mut first = Shown::open(&runtime, "kept", 30, 80);
+    frame(
+        &mut first.socket,
+        b'i',
+        b"clear; i=0; while [ $i -lt 25 ]; do i=$((i+1)); echo S$i; done; printf '\\033[>5u\\033[?1004hKEPT''-DONE'; sleep 5\n",
+    );
+    first.wait_for("KEPT-DONE");
+    // A smaller one: the shell shrinks to 10 rows, pushing rows off.
+    let mut small = Shown::open(&runtime, "kept", 10, 80);
+    small.wait_for("KEPT-DONE");
+    let mut late = Shown::open(&runtime, "kept", 10, 80);
+    late.wait_for("KEPT-DONE");
+    let lines = late.lines();
+    for row in ["S1", "S10", "S20"] {
+        assert!(lines.iter().any(|line| line == row), "{row} in {lines:?}");
+    }
+    // The kitty keyboard's flags and focus reports, as the program left them.
+    let modes = b"\x1b[<99u\x1b[>5u\x1b[?1004h";
+    let text = String::from_utf8_lossy(&late.raw).into_owned();
+    assert!(
+        late.raw.windows(modes.len()).any(|w| w == modes),
+        "{text:?}"
+    );
+    drop(first);
+}
+
+/// A terminal of the shell's size that attaches takes the output as it
+/// comes, with the margins and origin mode a program set, so what it
+/// places from the top margin lands where the shell has it.
+#[test]
+fn a_terminal_that_attaches_gets_the_margins_a_program_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let mut first = Shown::open(&runtime, "margins", 30, 100);
+    frame(
+        &mut first.socket,
+        b'i',
+        b"clear; printf '\\033[5;20r\\033[?6hSET'; sleep 2; printf '\\033[2;1HORIGIN\\033[16;1H\\nSCROLLED'; sleep 5\n",
+    );
+    first.wait_for("SET");
+    let mut late = Shown::open(&runtime, "margins", 30, 100);
+    let shell = same_screen(&mut first, &mut late, |shell| {
+        shell.iter().any(|row| row.starts_with("SCROLLED"))
+    });
+    assert!(shell[4].starts_with("ORIGIN"), "{shell:?}");
 }

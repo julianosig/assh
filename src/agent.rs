@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail};
 use portable_pty::{CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs::{self, OpenOptions},
     io::{Read, Write},
     os::unix::{
@@ -27,7 +27,10 @@ const LIMIT: usize = 1024 * 1024;
 /// Input frames that may wait for a shell that is not reading: with frames
 /// of at most [`LIMIT`], a bound on the memory it can take.
 const INPUT_FRAMES: usize = 16;
-const HISTORY_LIMIT: usize = 16 * 1024 * 1024;
+/// The lines kept for a terminal that attaches, the newest: at most this
+/// many, and at most [`HISTORY_BYTES`].
+const HISTORY_LINES: usize = 5000;
+const HISTORY_BYTES: usize = 1024 * 1024;
 /// How often a terminal larger than its shell is drawn again at most: the
 /// output of a burst within it is shown at once.
 const FRAME: Duration = Duration::from_millis(20);
@@ -106,8 +109,12 @@ struct RemoteSession {
     child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
     pid: Option<u32>,
     parser: vt100::Parser<Passed>,
-    history: Vec<u8>,
-    truncated: bool,
+    /// The lines gone off the top of the main screen, formatted, for a
+    /// terminal that attaches: see [`RemoteSession::collect`].
+    history: VecDeque<String>,
+    history_bytes: usize,
+    /// What the screen does not tell of the output: see [`Stream`].
+    stream: Stream,
     clients: Vec<Client>,
     ended: bool,
     /// The PTY's size now, as rows and columns: see [`RemoteSession::fit`].
@@ -135,10 +142,11 @@ impl RemoteSession {
             pixel_width: 0,
             pixel_height: 0,
         })?;
-        self.parser
-            .screen_mut()
-            .set_size(rows.try_into()?, cols.try_into()?);
+        // Rows a smaller size pushes off go to the history too.
+        self.parser.set_size(rows.try_into()?, cols.try_into()?);
+        self.stream.resized();
         self.size = (rows, cols);
+        self.collect();
         Ok(())
     }
     /// Gives the PTY the fewest rows and the fewest columns of the
@@ -165,10 +173,6 @@ impl RemoteSession {
             // that the redraw is not read as part of it.
             let mut redraw = b"\x18\x1b\\\x1b[2J\x1b[H".to_vec();
             redraw.extend(render(self.parser.screen(), None));
-            if resized {
-                // A terminal that attaches later replays it with the rest.
-                self.keep(&redraw);
-            }
             // A terminal is drawn whole when the size changed, each having
             // drawn the old one its own way, and when it starts being drawn
             // from the screen. It takes the output as it comes again with a
@@ -239,7 +243,7 @@ impl RemoteSession {
     /// where the cursor is is answered here. They are drawn first, so that
     /// what is asked about is what they show.
     fn pass_on(&mut self) {
-        let mut passed = std::mem::take(self.parser.callbacks_mut());
+        let mut passed = self.collect();
         passed.modes.append(&mut passed.copies);
         // Those drawn before this read: drawing it may take one back to the
         // output as it comes, but only from the next read.
@@ -278,25 +282,61 @@ impl RemoteSession {
             self.fit();
         }
     }
-    /// Keeps `bytes` in the history a terminal that attaches replays, as
-    /// long as it fits; past that, the screen alone is replayed.
-    fn keep(&mut self, bytes: &[u8]) {
-        if self.truncated {
-            return;
+    /// Takes what the parser collected since it was last asked: the lines
+    /// gone off the top go to the history, the newest kept, and the rest
+    /// is returned to be passed on.
+    fn collect(&mut self) -> Events {
+        let mut events = std::mem::take(&mut self.parser.callbacks_mut().events);
+        for line in events.scrolled.drain(..) {
+            self.history_bytes += line.len();
+            self.history.push_back(line);
+            while self.history.len() > HISTORY_LINES || self.history_bytes > HISTORY_BYTES {
+                let Some(old) = self.history.pop_front() else {
+                    break;
+                };
+                self.history_bytes -= old.len();
+            }
         }
-        if self.history.len() + bytes.len() <= HISTORY_LIMIT {
-            self.history.extend_from_slice(bytes);
-        } else {
-            self.history.clear();
-            self.truncated = true;
-        }
+        events
+    }
+    /// Everything a terminal that attaches gets, to show what the others
+    /// show: the kept lines in its scrollback, then the screen, the
+    /// terminal's modes and, for one that takes the output as it comes,
+    /// the margins. Nothing of the output itself is replayed, so no
+    /// question to the terminal or copy to the clipboard runs again.
+    fn snapshot(&mut self, rows: u16, raw: bool) -> Vec<u8> {
+        let Self {
+            history,
+            parser,
+            stream,
+            ..
+        } = self;
+        let screen = parser.screen();
+        whole(
+            screen,
+            Whole {
+                shown: None,
+                rows,
+                lines: history.make_contiguous(),
+                modes: Some(&parser.callbacks().modes),
+                margins: raw.then(|| stream.margins(screen.alternate_screen())),
+            },
+        )
     }
 }
-/// What the shell's programs send the terminal that its screen keeps no
-/// trace of, collected while its output is read: see
-/// [`RemoteSession::pass_on`].
+/// What the parser hands the agent beyond the screen: see
+/// [`RemoteSession::collect`] and [`RemoteSession::pass_on`].
 #[derive(Default)]
 struct Passed {
+    /// What it collected since it was last asked.
+    events: Events,
+    /// The terminal's modes the screen does not keep, as they stand.
+    modes: Modes,
+}
+/// What the shell's programs send the terminal that its screen keeps no
+/// trace of, collected while its output is read.
+#[derive(Default)]
+struct Events {
     /// Questions for the terminal (which terminal it is, its colours, its
     /// modes), whose answers come back as typed.
     queries: Vec<u8>,
@@ -308,15 +348,94 @@ struct Passed {
     answers: Vec<u8>,
     /// Text a program copies to the clipboard (OSC 52), up to [`LIMIT`].
     copies: Vec<u8>,
+    /// The rows gone off the top of the main screen, formatted.
+    scrolled: Vec<String>,
+}
+/// The terminal's modes a program set that the screen does not keep, for
+/// a terminal that comes to the shell late or lost some of its output.
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+struct Modes {
+    /// Whether focus changes are reported (`?1004`).
+    focus: bool,
+    /// The kitty keyboard's stack of flags, the current last.
+    kitty: Vec<u16>,
+}
+/// The most entries of the kitty keyboard's stack kept, as kitty keeps.
+const KITTY_STACK: usize = 16;
+impl Modes {
+    /// Sets these modes on a terminal whose own are not known.
+    fn restore(&self) -> String {
+        // Whatever it had pushed is popped first.
+        let mut out = String::from("\x1b[<99u");
+        for flags in &self.kitty {
+            out.push_str(&format!("\x1b[>{flags}u"));
+        }
+        out.push_str(if self.focus {
+            "\x1b[?1004h"
+        } else {
+            "\x1b[?1004l"
+        });
+        out
+    }
+    /// Follows `CSI > flags u` (push), `CSI < n u` (pop) and
+    /// `CSI = flags ; how u` (set: 1 to, 2 add, 3 remove).
+    fn kitty(&mut self, mark: u8, params: &[&[u16]]) {
+        let param = |at: usize, default: u16| {
+            params
+                .get(at)
+                .and_then(|param| param.first().copied())
+                .unwrap_or(default)
+        };
+        match mark {
+            b'>' => {
+                if self.kitty.len() == KITTY_STACK {
+                    self.kitty.remove(0);
+                }
+                self.kitty.push(param(0, 0));
+            }
+            b'<' => {
+                let keep = self
+                    .kitty
+                    .len()
+                    .saturating_sub(usize::from(param(0, 1).max(1)));
+                self.kitty.truncate(keep);
+            }
+            _ => {
+                let flags = param(0, 0);
+                if self.kitty.is_empty() {
+                    self.kitty.push(0);
+                }
+                if let Some(top) = self.kitty.last_mut() {
+                    *top = match param(1, 1) {
+                        2 => *top | flags,
+                        3 => *top & !flags,
+                        _ => flags,
+                    };
+                }
+            }
+        }
+    }
 }
 /// The most bytes kept of each from one read of the output.
 const PASSED_LIMIT: usize = 4096;
 impl vt100::Callbacks for Passed {
+    fn on_scroll(&mut self, row: vt100::capture::RowContents<'_>, alternate: bool) {
+        // The alternate screen has no scrollback.
+        if alternate {
+            return;
+        }
+        let mut line = String::new();
+        let mut state = vt100::capture::BasicFormattedCaptureState::new();
+        if row.write_formatted_basic(&mut line, &mut state).is_ok() {
+            line.push_str("\x1b[0m");
+            self.events.scrolled.push(line);
+        }
+    }
     fn copy_to_clipboard(&mut self, _: &mut vt100::Screen, kind: &[u8], data: &[u8]) {
         // Both checked by the parser: selection letters and base64.
         let copy = [b"\x1b]52;", kind, b";", data, b"\x1b\\"].concat();
-        if self.copies.len() + copy.len() <= LIMIT {
-            self.copies.extend(copy);
+        if self.events.copies.len() + copy.len() <= LIMIT {
+            self.events.copies.extend(copy);
         }
     }
     fn unhandled_csi(
@@ -327,9 +446,10 @@ impl vt100::Callbacks for Passed {
         params: &[&[u16]],
         last: char,
     ) {
+        let events = &mut self.events;
         let (list, params): (&mut Vec<u8>, &[&[u16]]) = match (first, second, last, params) {
             (None, None, 'n', [[5]]) => {
-                keep(&mut self.answers, b"\x1b[0n");
+                add(&mut events.answers, b"\x1b[0n");
                 return;
             }
             (None, None, 'n', [[6]]) => {
@@ -337,7 +457,7 @@ impl vt100::Callbacks for Passed {
                 let (row, col) = screen.cursor_position();
                 let col = col.min(screen.size().1.get() - 1);
                 let answer = format!("\x1b[{};{}R", row + 1, col + 1);
-                keep(&mut self.answers, answer.as_bytes());
+                add(&mut events.answers, answer.as_bytes());
                 return;
             }
             // Device attributes, the kitty keyboard's flags, the
@@ -346,12 +466,16 @@ impl vt100::Callbacks for Passed {
             | (Some(b'?'), None, 'u' | 'n', _)
             | (Some(b'>'), None, 'q', _)
             | (Some(b'$'), None, 'p', _)
-            | (Some(b'?'), Some(b'$'), 'p', _) => (&mut self.queries, params),
+            | (Some(b'?'), Some(b'$'), 'p', _) => (&mut events.queries, params),
             // The kitty keyboard's flags pushed, popped or set.
-            (Some(b'>' | b'<' | b'='), None, 'u', _) => (&mut self.modes, params),
+            (Some(mark @ (b'>' | b'<' | b'=')), None, 'u', _) => {
+                self.modes.kitty(mark, params);
+                (&mut events.modes, params)
+            }
             // Focus reports, among modes the screen does not keep.
             (Some(b'?'), None, 'h' | 'l', _) if params.contains(&&[1004][..]) => {
-                (&mut self.modes, &[&[1004][..]][..])
+                self.modes.focus = last == 'h';
+                (&mut events.modes, &[&[1004][..]][..])
             }
             _ => return,
         };
@@ -385,7 +509,7 @@ impl vt100::Callbacks for Passed {
             marks(0x3c..=0x3f),
             marks(0x20..=0x2f)
         );
-        keep(list, sequence.as_bytes());
+        add(list, sequence.as_bytes());
     }
     fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
         // A color asked for: `OSC 11 ; ?` for the background, `OSC 4 ; n ; ?`
@@ -404,14 +528,216 @@ impl vt100::Callbacks for Passed {
         let mut query = b"\x1b]".to_vec();
         query.extend(params.join(&b';'));
         query.extend(b"\x1b\\");
-        keep(&mut self.queries, &query);
+        add(&mut self.events.queries, &query);
     }
 }
 /// Adds `sequence` to `list` while it stays within [`PASSED_LIMIT`].
-fn keep(list: &mut Vec<u8>, sequence: &[u8]) {
+fn add(list: &mut Vec<u8>, sequence: &[u8]) {
     if list.len() + sequence.len() <= PASSED_LIMIT {
         list.extend_from_slice(sequence);
     }
+}
+/// The margins and origin mode of one screen, which the screen keeps to
+/// itself: `None` for the whole screen.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+struct Margins {
+    region: Option<(u16, u16)>,
+    origin: bool,
+}
+/// What the agent follows of the output itself, as the screen keeps it to
+/// itself or forgets it: each screen's margins and origin mode, which a
+/// terminal that takes the output as it comes next must have, and a reset
+/// of the whole terminal (`ESC c`), which ends the modes in [`Modes`].
+#[derive(Default)]
+struct Stream {
+    scan: Scan,
+    /// The main screen's, then the alternate one's.
+    margins: [Margins; 2],
+    alternate: bool,
+}
+#[derive(Default)]
+enum Scan {
+    #[default]
+    Ground,
+    Escape,
+    /// A control sequence's bytes after `ESC [`, up to its last.
+    Csi(Vec<u8>),
+    /// A string (OSC, DCS, APC, PM, SOS), until BEL or ST; whether its last
+    /// byte was ESC.
+    Text(bool),
+}
+/// The longest control sequence followed; a longer one is not one of those.
+const SCANNED: usize = 64;
+impl Stream {
+    /// Follows `bytes`; true if they reset the terminal.
+    fn feed(&mut self, bytes: &[u8]) -> bool {
+        let mut reset = false;
+        for &byte in bytes {
+            self.scan = match (std::mem::take(&mut self.scan), byte) {
+                // CAN and SUB end any sequence.
+                (_, 0x18 | 0x1a) => Scan::Ground,
+                (Scan::Text(escaped), _) => match byte {
+                    0x07 => Scan::Ground,
+                    b'\\' if escaped => Scan::Ground,
+                    _ => Scan::Text(byte == 0x1b),
+                },
+                (_, 0x1b) => Scan::Escape,
+                (Scan::Ground, _) => Scan::Ground,
+                (Scan::Escape, b'[') => Scan::Csi(vec![]),
+                (Scan::Escape, b']' | b'P' | b'_' | b'^' | b'X') => Scan::Text(false),
+                (Scan::Escape, b'c') => {
+                    *self = Self::default();
+                    reset = true;
+                    Scan::Ground
+                }
+                (Scan::Escape, _) => Scan::Ground,
+                (Scan::Csi(mut sequence), 0x40..=0x7e) => {
+                    sequence.push(byte);
+                    self.csi(&sequence);
+                    Scan::Ground
+                }
+                (Scan::Csi(mut sequence), _) if sequence.len() < SCANNED => {
+                    sequence.push(byte);
+                    Scan::Csi(sequence)
+                }
+                (Scan::Csi(_), _) => Scan::Ground,
+            };
+        }
+        reset
+    }
+    fn csi(&mut self, sequence: &[u8]) {
+        let Some((&last, body)) = sequence.split_last() else {
+            return;
+        };
+        let numbers = |text: &[u8]| -> Vec<u16> {
+            text.split(|&byte| byte == b';')
+                .map(|number| {
+                    std::str::from_utf8(number)
+                        .ok()
+                        .and_then(|number| number.parse().ok())
+                        .unwrap_or(0)
+                })
+                .collect()
+        };
+        let current = usize::from(self.alternate);
+        match (last, body.first()) {
+            // DECSTBM; with nothing, or from the top to nothing, the whole
+            // screen.
+            (b'r', None | Some(b'0'..=b'9' | b';')) => {
+                let region = match numbers(body)[..] {
+                    [] | [0 | 1] | [0 | 1, 0] => None,
+                    [top] => Some((top, 0)),
+                    [top, bottom, ..] => Some((top, bottom)),
+                };
+                self.margins[current].region = region;
+            }
+            // DECSTR, a soft reset, ends them.
+            (b'p', Some(b'!')) => self.margins[current] = Margins::default(),
+            (b'h' | b'l', Some(b'?')) => {
+                let set = last == b'h';
+                for mode in numbers(&body[1..]) {
+                    match mode {
+                        6 => self.margins[usize::from(self.alternate)].origin = set,
+                        // 1049 clears the alternate screen's margins with it.
+                        1049 => {
+                            self.alternate = set;
+                            if set {
+                                self.margins[1] = Margins::default();
+                            }
+                        }
+                        47 | 1047 => self.alternate = set,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    /// A new size gives both screens their whole height, as the parser does.
+    fn resized(&mut self) {
+        self.margins = [Margins::default(); 2];
+    }
+    /// The margins of the main or the alternate screen.
+    fn margins(&self, alternate: bool) -> Margins {
+        self.margins[usize::from(alternate)]
+    }
+}
+/// How [`whole`] brings a terminal to the shell's state.
+struct Whole<'a> {
+    /// The screen it shows, when known; otherwise it may be in the middle
+    /// of a sequence, on either screen.
+    shown: Option<&'a vt100::Screen>,
+    /// Its rows.
+    rows: u16,
+    /// Lines for its scrollback first, oldest first.
+    lines: &'a [String],
+    /// The terminal's modes, for one whose own are not known.
+    modes: Option<&'a Modes>,
+    /// The margins, for one that takes the output as it comes next.
+    margins: Option<Margins>,
+}
+/// Everything that brings a terminal to the shell's exact state, as
+/// described by `how`.
+fn whole(screen: &vt100::Screen, how: Whole<'_>) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut alternate = match how.shown {
+        // CAN and ST end a sequence it may be in the middle of.
+        None => {
+            out.extend(b"\x18\x1b\\\x1b[?1049l");
+            false
+        }
+        Some(shown) => shown.alternate_screen(),
+    };
+    if !how.lines.is_empty() {
+        // Only the main screen keeps lines, and only a scroll of all of it.
+        if alternate {
+            out.extend(b"\x1b[?1049l");
+            alternate = false;
+        }
+        out.extend(b"\x1b[?6l\x1b[r\x1b[0m\x1b[2J\x1b[H");
+        // Written as they came, a line wider than this terminal wraps as
+        // its own would; then each is scrolled into its scrollback.
+        for (index, line) in how.lines.iter().enumerate() {
+            if index > 0 {
+                out.extend(b"\r\n");
+            }
+            out.extend(line.as_bytes());
+        }
+        out.extend("\r\n".repeat(usize::from(how.rows)).as_bytes());
+    }
+    if screen.alternate_screen() != alternate {
+        out.extend(switch_to(screen.alternate_screen()));
+    }
+    out.extend(render(screen, None));
+    if let Some(modes) = how.modes {
+        out.extend(modes.restore().as_bytes());
+    }
+    if let Some(margins) = how.margins
+        && margins != Margins::default()
+    {
+        // Setting them moves the cursor, which goes back where it was,
+        // counted from the top margin in origin mode.
+        let (row, col) = screen.cursor_position();
+        let top = match margins.region {
+            Some((top, 0)) => {
+                out.extend(format!("\x1b[{top}r").as_bytes());
+                top
+            }
+            Some((top, bottom)) => {
+                out.extend(format!("\x1b[{top};{bottom}r").as_bytes());
+                top
+            }
+            None => 1,
+        };
+        let row = if margins.origin {
+            out.extend(b"\x1b[?6h");
+            (row + 1).saturating_sub(top.max(1) - 1)
+        } else {
+            row + 1
+        };
+        out.extend(format!("\x1b[{row};{}H", col + 1).as_bytes());
+    }
+    out
 }
 /// What takes a terminal that shows `shown` to the screen, main or
 /// alternate, that `screen` is on: nothing for one that is on it already
@@ -419,13 +745,17 @@ fn keep(list: &mut Vec<u8>, sequence: &[u8]) {
 fn screen_change(shown: Option<&vt100::Screen>, screen: &vt100::Screen) -> &'static [u8] {
     match shown {
         Some(shown) if shown.alternate_screen() != screen.alternate_screen() => {
-            if screen.alternate_screen() {
-                b"\x1b[?1049h"
-            } else {
-                b"\x1b[?1049l"
-            }
+            switch_to(screen.alternate_screen())
         }
         _ => b"",
+    }
+}
+/// What takes a terminal to the alternate screen, or back to the main one.
+fn switch_to(alternate: bool) -> &'static [u8] {
+    if alternate {
+        b"\x1b[?1049h"
+    } else {
+        b"\x1b[?1049l"
     }
 }
 /// The screen drawn on a terminal larger than the shell: from nothing, or
@@ -535,7 +865,7 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
         input,
         pid: child.process_id(),
         child: Some(child),
-        // No scrollback: the history replays the lines gone, and the screen
+        // No scrollback: the history keeps the lines gone, and the screen
         // is copied for each terminal drawn from it.
         parser: vt100::Parser::new_with_callbacks(
             rows.try_into()?,
@@ -543,8 +873,9 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
             0,
             Passed::default(),
         ),
-        history: vec![],
-        truncated: false,
+        history: VecDeque::new(),
+        history_bytes: 0,
+        stream: Stream::default(),
         clients: vec![],
         ended: false,
         size: (rows, cols),
@@ -561,8 +892,11 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
                 break;
             }
             let Ok(mut state) = output.lock() else { return };
+            // A reset ends the modes a program set before it.
+            if state.stream.feed(&buf[..n]) {
+                state.parser.callbacks_mut().modes = Modes::default();
+            }
             state.parser.process(&buf[..n]);
-            state.keep(&buf[..n]);
             // A terminal drawn whole with this read takes the output as it
             // comes from the next one.
             let raw: Vec<u64> = state
@@ -674,18 +1008,17 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
         if state.ended {
             return Ok(());
         }
-        let mut snapshot = b"\x1b[2J\x1b[H".to_vec();
-        if state.truncated {
-            snapshot.extend(state.parser.screen().state_formatted().as_bytes());
-        } else {
-            snapshot.extend(&state.history);
-        }
-        tx.send(snapshot)?;
+        // One of the shell's size off the alternate screen takes the output
+        // as it comes at once; any other is drawn from the screen until it
+        // safely can (see `fit` and `draw`).
+        let raw = own == state.size && !state.parser.screen().alternate_screen();
+        tx.send(state.snapshot(own.0, raw))?;
+        let drawn = (!raw).then(|| state.parser.screen().clone());
         state.clients.push(Client {
             id,
             output: tx,
             size: own,
-            drawn: None,
+            drawn,
         });
         state.fit();
     }

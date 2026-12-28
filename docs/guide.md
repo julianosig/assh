@@ -89,8 +89,10 @@ Terminal.app.
 Each session is a tab. Its shell runs on the server, so closing the laptop,
 losing the Wi-Fi or quitting ASSH only drops the connection: whatever runs in
 the shell, an agent included, keeps going. Reopen ASSH and the tabs attach
-again, showing what happened while you were away (up to 16 MiB of output per
-session).
+again, showing the screen as it is now, with the last 5000 lines that
+scrolled off it (up to 1 MiB) in the history you scroll back through. The
+server sends them as text, so reattaching is quick and nothing a program
+asked the terminal or copied to the clipboard back then happens again.
 
 - `exit` or `Ctrl+D` ends the shell and removes its tab.
 - A tab that cannot reconnect is never removed. Its tab turns red and shows

@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Reattaching to a session no longer replays up to 16 MiB of its raw
+  output. The server sends the screen as it is and the last 5000 lines
+  that scrolled off it, so it is quicker over a slow link, and questions
+  to the terminal or copies to the clipboard from back then no longer
+  run again. The history no longer stops for good after 16 MiB: the
+  newest lines are kept. Margins, the kitty keyboard's flags and focus
+  reports a program set come back too.
+
 ### Fixed
 
 - In a shared session, the larger window could show some output twice
