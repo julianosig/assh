@@ -8,11 +8,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- A cleaner dashboard: the sessions are rounded tabs on the top row, with
-  no box or title around them (red with `failed` when one cannot
-  reconnect, amber while it is checked); servers and tunnels are two plain
-  columns with one line between them; the summary boxes and the sessions
-  list are gone. Leaving a tab says it was kept in the notice row.
+- A cleaner dashboard on the terminal's own background: the sessions are
+  plain tabs on the top row, the selected one in bold (red with `failed`
+  when one cannot reconnect, amber while it is checked); servers and
+  tunnels are two columns with one line between them, an arrow marking the
+  selected one; a healthy tunnel takes two rows. The summary boxes, the
+  sessions list and the coloured selection bars are gone. Leaving a tab
+  says it was kept in the notice row.
 - The README is now a short introduction: install, first use and the main
   keys. The full manual moved to `docs/guide.md`.
 - Install with one line, `curl -fsSL https://assh.space/install.sh | sh`,

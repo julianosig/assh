@@ -74,7 +74,6 @@ pub struct Ui {
     pub mirror_restored: &'static str,
     pub paused: &'static str,
     pub reconnections: fn(u64) -> String,
-    pub keepalive: &'static str,
     pub sessions_empty: &'static str,
     pub badge_failed: &'static str,
     pub prefix_title: &'static str,

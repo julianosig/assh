@@ -15,8 +15,6 @@ use ratatui::{
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-const BG: Color = Color::Indexed(233);
-const PANEL: Color = Color::Indexed(234);
 const BORDER: Color = Color::Indexed(60);
 const TEXT: Color = Color::Indexed(252);
 const MUTED: Color = Color::Indexed(245);
@@ -25,13 +23,10 @@ const GREEN: Color = Color::Indexed(114);
 const PURPLE: Color = Color::Indexed(141);
 const AMBER: Color = Color::Indexed(221);
 const RED: Color = Color::Indexed(210);
-const SELECTED: Color = Color::Indexed(24);
-/// The background of a tab that is not selected, and of the selected tunnel.
-const TAB: Color = Color::Indexed(238);
-/// Half discs that round the ends of a tab or a selected row. They are in
-/// every font macOS and Linux ship, unlike the Powerline glyphs.
-const LEFT_CAP: &str = "◖";
-const RIGHT_CAP: &str = "◗";
+/// Columns between two tabs.
+const TAB_GAP: usize = 3;
+/// What marks the selected server or tunnel, in place of its bullet.
+const ARROW: &str = "▸";
 
 fn span(text: impl Into<String>, color: Color) -> Span<'static> {
     Span::styled(text.into(), Style::default().fg(color))
@@ -66,7 +61,7 @@ fn panel(title: String, color: Color) -> Block<'static> {
     Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(BORDER))
-        .style(Style::default().bg(PANEL).fg(TEXT))
+        .style(Style::default().fg(TEXT))
         .title(Line::from(bold(format!(" {title} "), color)))
 }
 fn hint(key: &str, action: &str, color: Color) -> Vec<Span<'static>> {
@@ -78,7 +73,8 @@ fn hint(key: &str, action: &str, color: Color) -> Vec<Span<'static>> {
 
 pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     let area = frame.area();
-    frame.render_widget(Block::new().style(Style::default().bg(BG).fg(TEXT)), area);
+    // The terminal's own background shows through: nothing here sets one.
+    frame.render_widget(Block::new().style(Style::default().fg(TEXT)), area);
     if area.width < 60 || area.height < 20 {
         compact_workspace(app, frame, area);
         if let Some(prompt) = &app.port_prompt {
@@ -136,19 +132,10 @@ fn tab_state(app: &App, session: &Session) -> (Color, Option<&'static str>) {
     }
 }
 
-/// Text with rounded ends: the ends are drawn in `bg`, over `surface`.
-fn pill(text: String, style: Style, bg: Color, surface: Color) -> Vec<Span<'static>> {
-    let cap = Style::default().fg(bg).bg(surface);
-    vec![
-        Span::styled(LEFT_CAP, cap),
-        Span::styled(text, style.bg(bg)),
-        Span::styled(RIGHT_CAP, cap),
-    ]
-}
-
 /// The tabs shown, `start..end`, in `room` columns: as many as fit, starting
-/// early enough that the selected one is among them. A tab is its width plus
-/// one column of gap; hidden tabs at either side take a two-column marker.
+/// early enough that the selected one is among them. Tabs are
+/// [`TAB_GAP`] columns apart; hidden tabs at either side take a two-column
+/// marker.
 fn visible_tabs(widths: &[usize], active: Option<usize>, room: usize) -> (usize, usize) {
     // Widths summed once, so each test below is constant time.
     let before = std::iter::once(0)
@@ -158,7 +145,7 @@ fn visible_tabs(widths: &[usize], active: Option<usize>, room: usize) -> (usize,
         }))
         .collect::<Vec<_>>();
     let fits = |start: usize, end: usize| {
-        let tabs = before[end] - before[start] + (end - start).saturating_sub(1);
+        let tabs = before[end] - before[start] + TAB_GAP * (end - start).saturating_sub(1);
         let markers = 2 * (usize::from(start > 0) + usize::from(end < widths.len()));
         tabs + markers <= room
     };
@@ -197,32 +184,36 @@ fn header(app: &App, frame: &mut Frame, area: Rect) {
         .map(|(i, session)| {
             let (color, badge) = tab_state(app, session);
             // The title is cut, never the word that says the tab failed: it
-            // gets what the row leaves after the number, the word, the
-            // rounded ends and the markers for hidden tabs, up to 20 columns.
+            // gets what the row leaves after the number, the word and the
+            // markers for hidden tabs, up to 20 columns.
             let badge = badge.map(|word| format!(" · {word}")).unwrap_or_default();
             let number = format!("{i} ");
             let room = (inner.width as usize)
-                .saturating_sub(number.width() + badge.width() + 2 + 4)
+                .saturating_sub(number.width() + badge.width() + 4)
                 .clamp(1, 20);
             let title = format!(
                 "{number}{}{badge}",
                 fit(session.saved.display_title(), room)
             );
+            // The selected tab is bold in its colour; the others are grey,
+            // unless failing or checking says something.
             let style = if app.active == Some(i) {
-                (Style::default().fg(BG), color)
+                Style::default().fg(color).add_modifier(Modifier::BOLD)
+            } else if color == PURPLE {
+                Style::default().fg(MUTED)
             } else {
-                (Style::default().fg(color), TAB)
+                Style::default().fg(color)
             };
             (title, style, color)
         })
         .collect::<Vec<_>>();
     let widths = tabs
         .iter()
-        .map(|(title, ..)| title.width() + 2)
+        .map(|(title, ..)| title.width())
         .collect::<Vec<_>>();
     let (start, end) = visible_tabs(&widths, app.active, inner.width as usize);
     // A hidden tab's marker is red when any tab it stands for failed.
-    let marker = |hidden: &[(String, (Style, Color), Color)], text: &str| {
+    let marker = |hidden: &[(String, Style, Color)], text: &str| {
         let failed = hidden.iter().any(|(.., color)| *color == RED);
         bold(text.to_string(), if failed { RED } else { MUTED })
     };
@@ -230,16 +221,11 @@ fn header(app: &App, frame: &mut Frame, area: Rect) {
     if start > 0 {
         line.push(marker(&tabs[..start], "‹ "));
     }
-    for (n, (title, (style, bg), _)) in tabs[start..end].iter().enumerate() {
+    for (n, (title, style, _)) in tabs[start..end].iter().enumerate() {
         if n > 0 {
-            line.push(Span::raw(" "));
+            line.push(Span::raw(" ".repeat(TAB_GAP)));
         }
-        line.extend(pill(
-            title.clone(),
-            style.add_modifier(Modifier::BOLD),
-            *bg,
-            BG,
-        ));
+        line.push(Span::styled(title.clone(), *style));
     }
     if end < tabs.len() {
         line.push(marker(&tabs[end..], " ›"));
@@ -304,15 +290,9 @@ fn hosts(app: &App, frame: &mut Frame, area: Rect) {
         .enumerate()
         .map(|(i, h)| {
             let name = fit(h, width);
+            // The selected server: an arrow for its bullet, bold in cyan.
             ListItem::new(Line::from(if i == app.selected_host {
-                let mut line = vec![Span::raw(" ")];
-                line.extend(pill(
-                    format!("◆ {name}"),
-                    Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
-                    SELECTED,
-                    BG,
-                ));
-                line
+                vec![bold(format!("  {ARROW} "), CYAN), bold(name, CYAN)]
             } else {
                 vec![span("  ◆ ", CYAN), span(name, TEXT)]
             }))
@@ -393,26 +373,16 @@ fn tunnels(app: &App, frame: &mut Frame, area: Rect) {
             };
             let status = status.as_str();
             let name_width = width.saturating_sub(status.width().min(22) + 5);
-            let name = vec![
-                bold("● ", color),
-                bold(fit(&tunnel.spec.name, name_width), TEXT),
-                span(format!("  {}", fit(status, 22)), color),
-            ];
-            // The selected tunnel's first row is a rounded pill.
+            // The selected tunnel: an arrow in its state's colour for its
+            // bullet, and its name bold in green.
+            let name = fit(&tunnel.spec.name, name_width);
             let first = if i == app.selected_tunnel {
-                let cap = Style::default().fg(TAB).bg(BG);
-                let mut line = vec![Span::raw(" "), Span::styled(LEFT_CAP, cap)];
-                line.extend(name.into_iter().map(|s| {
-                    let style = s.style.bg(TAB);
-                    s.style(style)
-                }));
-                line.push(Span::styled(RIGHT_CAP, cap));
-                line
+                vec![bold(format!("  {ARROW} "), color), bold(name, GREEN)]
             } else {
-                let mut line = vec![Span::raw("  ")];
-                line.extend(name);
-                line
+                vec![span("  ● ", color), span(name, TEXT)]
             };
+            let mut first = first;
+            first.push(span(format!("  {}", fit(status, 22)), color));
             let mut lines = vec![Line::from(first)];
             let route = if let Some(m) = &tunnel.mirror {
                 format!("127.0.0.1:{} → {}:{}", m.local(), m.host, m.remote_port)
@@ -423,23 +393,17 @@ fn tunnels(app: &App, frame: &mut Frame, area: Rect) {
                 format!("    {}", fit(&route, width.saturating_sub(2))),
                 CYAN,
             )));
-            if inner.height >= 8 {
-                let detail = if let Some(error) = &tunnel.last_error {
-                    fit(&error.text(app.text), width.saturating_sub(2))
-                } else if tunnel.restarts > 0 {
-                    (t.reconnections)(tunnel.restarts)
-                } else {
-                    t.keepalive.into()
-                };
-                lines.push(Line::from(span(
-                    format!("    {detail}"),
-                    if tunnel.last_error.is_none() {
-                        MUTED
-                    } else {
-                        RED
-                    },
-                )));
-                lines.push(Line::from(""));
+            // A third row only when it says something: why it failed, or
+            // how often it reconnected. Tunnels sit one after another.
+            let detail = if let Some(error) = &tunnel.last_error {
+                Some((fit(&error.text(app.text), width.saturating_sub(2)), RED))
+            } else if tunnel.restarts > 0 {
+                Some(((t.reconnections)(tunnel.restarts), MUTED))
+            } else {
+                None
+            };
+            if let Some((detail, color)) = detail.filter(|_| inner.height >= 8) {
+                lines.push(Line::from(span(format!("    {detail}"), color)));
             }
             ListItem::new(lines)
         })
@@ -1026,22 +990,24 @@ mod tests {
 
     #[test]
     fn visible_tabs_keep_the_selected_one_and_mark_the_hidden() {
-        // Everything fits: no markers.
-        assert_eq!(visible_tabs(&[5, 5, 5], None, 17), (0, 3));
-        // Not all: the first ones, and room for the marker on the right.
-        assert_eq!(visible_tabs(&[5, 5, 5], None, 16), (0, 2));
-        // The selected tab at the end pulls the window along.
-        assert_eq!(visible_tabs(&[5, 5, 5, 5], Some(3), 13), (2, 4));
+        // Three tabs of 5 and two gaps of 3: 21 columns, no markers.
+        assert_eq!(visible_tabs(&[5, 5, 5], None, 21), (0, 3));
+        // One column less: the first two, and room for the right marker.
+        assert_eq!(visible_tabs(&[5, 5, 5], None, 20), (0, 2));
+        // The selected tab at the end pulls the window along: the last two
+        // and the left marker take 15 columns, exactly.
+        assert_eq!(visible_tabs(&[5, 5, 5, 5], Some(3), 15), (2, 4));
+        assert_eq!(visible_tabs(&[5, 5, 5, 5], Some(3), 14), (3, 4));
         // A tab wider than the row is still shown, clipped.
         assert_eq!(visible_tabs(&[50], Some(0), 10), (0, 1));
         assert_eq!(visible_tabs(&[], None, 10), (0, 0));
         // Ten thousand tabs, the last selected: the window ends at it.
         let many = vec![5; 10_000];
-        assert_eq!(visible_tabs(&many, Some(9_999), 13), (9_998, 10_000));
+        assert_eq!(visible_tabs(&many, Some(9_999), 15), (9_998, 10_000));
     }
 
     #[test]
-    fn tabs_are_rounded_without_separators_and_say_when_they_failed() {
+    fn tabs_are_plain_text_without_separators_and_say_when_they_failed() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = tabs_app(dir.path());
         app.sessions = vec![
@@ -1060,10 +1026,10 @@ mod tests {
                 app.text.ui.badge_failed
             );
             // At 32 columns the long failed title is cut further, and the
-            // word and the rounded end still show.
+            // word still shows whole.
             app.active = Some(1);
             let rows = screen(&mut app, 32, 14);
-            let word = format!(" · {}{RIGHT_CAP}", app.text.ui.badge_failed);
+            let word = format!(" · {}", app.text.ui.badge_failed);
             assert!(rows[0].contains(&word), "{lang:?}: {}", rows[0]);
             for (width, height) in [(120, 30), (80, 24), (59, 19)] {
                 for active in [None, Some(0), Some(1)] {
@@ -1071,44 +1037,37 @@ mod tests {
                     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
                     terminal.draw(|f| draw(&mut app, f)).unwrap();
                     let buffer = terminal.backend().buffer();
-                    let row = (1..width - 1)
+                    let row = (0..width)
                         .map(|x| buffer[(x, 0)].symbol())
                         .collect::<String>();
                     let at = |label: &str| {
                         let found = row
                             .find(label)
                             .unwrap_or_else(|| panic!("{label} in {row}"));
-                        &buffer[(1 + row[..found].chars().count() as u16, 0)]
+                        &buffer[(row[..found].chars().count() as u16, 0)]
                     };
-                    // No dashboard tab and no bar between tabs; each tab has
-                    // rounded ends.
-                    assert!(!row.contains('│'), "{lang:?} {width}: {row}");
+                    // No dashboard tab, no box, no bar and no background:
+                    // tabs are text three columns apart.
+                    assert!(!row.contains('│') && !row.contains('╭'), "{row}");
                     assert!(!row.contains(app.text.keys.dashboard), "{row}");
-                    assert_eq!(row.matches(LEFT_CAP).count(), 3, "{row}");
-                    assert_eq!(row.matches(RIGHT_CAP).count(), 3, "{row}");
-                    // No box around them, and the rounded ends sit on the
-                    // screen's own background.
-                    let top = (0..width)
-                        .map(|x| buffer[(x, 0)].symbol())
-                        .collect::<String>();
-                    assert!(!top.contains('╭') && !top.contains('╮'), "{top}");
-                    for (x, cell) in (0..width).map(|x| (x, &buffer[(x, 0)])) {
-                        if [LEFT_CAP, RIGHT_CAP].contains(&cell.symbol()) {
-                            assert_eq!(cell.bg, BG, "cap at {x}");
-                        }
-                    }
-                    // The failed tab keeps the word even with a long title.
+                    assert!(row.contains("0 api   1 "), "{lang:?} {width}: {row}");
+                    // The selected tab is bold in its colour; the others are
+                    // grey unless they failed (red) or are checked (amber).
                     for (label, color, i) in [
                         ("0 api", PURPLE, 0),
                         (failed.as_str(), RED, 1),
                         ("2 logs", AMBER, 2),
                     ] {
                         let cell = at(label);
-                        if active == Some(i) {
-                            assert_eq!((cell.fg, cell.bg), (BG, color), "{label}");
+                        let selected = active == Some(i);
+                        let want = if selected || color != PURPLE {
+                            color
                         } else {
-                            assert_eq!((cell.fg, cell.bg), (color, TAB), "{label}");
-                        }
+                            MUTED
+                        };
+                        assert_eq!(cell.fg, want, "{label}");
+                        assert_eq!(cell.bg, Color::Reset, "{label}");
+                        assert_eq!(cell.modifier.contains(Modifier::BOLD), selected, "{label}");
                     }
                 }
             }
@@ -1175,8 +1134,79 @@ mod tests {
             // It joins the footer's line, which runs from edge to edge.
             assert_eq!(rows[25].chars().nth(divider), Some('┴'), "{}", rows[25]);
             assert!(rows[25].starts_with('─') && rows[25].ends_with('─'));
-            // The selected server is a rounded pill.
-            assert!(body.contains(&format!("{LEFT_CAP}◆ dev")), "{body}");
+            // The selected server has an arrow for its bullet.
+            assert!(body.contains(&format!("  {ARROW} dev")), "{body}");
+            assert!(body.contains("  ◆ eveo"), "{body}");
+        }
+    }
+
+    #[test]
+    fn selection_is_an_arrow_and_bold_on_the_terminals_own_background() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = tabs_app(dir.path());
+        app.sessions = vec![tab("api", SessionStatus::Saved)];
+        for (port, error) in [(5432, false), (8080, true)] {
+            let mut tunnel = ManagedTunnel::mirror(SavedTunnel {
+                host: "eveo".into(),
+                remote_port: port,
+                local_port: Some(port),
+                first_local_port: None,
+                enabled: true,
+            });
+            tunnel.state = TunnelState::Listening(port);
+            if error {
+                tunnel.state = TunnelState::RetryIn(3);
+                tunnel.last_error = Some(crate::tunnel::TunnelError::Raw("refused".into()));
+            }
+            app.tunnels.push(tunnel);
+        }
+        for lang in Lang::ALL {
+            app.text = lang.text();
+            for (host, tunnel) in [(0, 0), (1, 1)] {
+                app.selected_host = host;
+                app.selected_tunnel = tunnel;
+                let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+                terminal.draw(|f| draw(&mut app, f)).unwrap();
+                let buffer = terminal.backend().buffer();
+                // Nothing the dashboard draws paints a background.
+                for cell in &buffer.content {
+                    assert_eq!(cell.bg, Color::Reset, "{lang:?}: {:?}", cell.symbol());
+                }
+                let rows = (0..30)
+                    .map(|y| {
+                        (0..120)
+                            .map(|x| buffer[(x, y)].symbol())
+                            .collect::<String>()
+                    })
+                    .collect::<Vec<_>>();
+                let find = |text: &str| {
+                    let y = rows.iter().position(|r| r.contains(text)).unwrap();
+                    let x = rows[y][..rows[y].find(text).unwrap()].chars().count();
+                    (x as u16, y as u16)
+                };
+                // The selected server and tunnel: an arrow, then a bold name.
+                let name = ["dev", "eveo"][host];
+                let (x, y) = find(&format!("{ARROW} {name}"));
+                assert_eq!(buffer[(x, y)].fg, CYAN);
+                assert!(buffer[(x + 2, y)].modifier.contains(Modifier::BOLD));
+                let other = ["eveo", "dev"][host];
+                let (x, y) = find(&format!("◆ {other}"));
+                assert!(!buffer[(x + 2, y)].modifier.contains(Modifier::BOLD));
+                let port = ["eveo:5432", "eveo:8080"][tunnel];
+                let (x, y) = find(&format!("{ARROW} {port}"));
+                assert_eq!(buffer[(x, y)].fg, [GREEN, RED][tunnel], "{port}");
+                assert_eq!(buffer[(x + 2, y)].fg, GREEN);
+                assert!(buffer[(x + 2, y)].modifier.contains(Modifier::BOLD));
+                let unselected = ["eveo:8080", "eveo:5432"][tunnel];
+                assert!(rows.iter().any(|r| r.contains(&format!("● {unselected}"))));
+                // A healthy tunnel takes two rows: name, then route, and the
+                // next follows at once; only a failure adds its reason.
+                let row_of = |text: &str| rows.iter().position(|r| r.contains(text)).unwrap();
+                let first = row_of("eveo:5432");
+                assert_eq!(row_of("127.0.0.1:5432"), first + 1);
+                assert_eq!(row_of("eveo:8080"), first + 2, "{}", rows.join("\n"));
+                assert_eq!(row_of("refused"), first + 4);
+            }
         }
     }
 
@@ -1528,8 +1558,8 @@ mod tests {
             app.active = None;
             let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
             terminal.draw(|f| app.draw(f)).unwrap();
-            // The failed tab says so, in red, on its own tab; the others
-            // are ready to resume, in purple.
+            // The failed tab says so, in red, on its own tab; the others,
+            // not selected, are grey.
             let buffer = terminal.backend().buffer();
             let header = (0..100)
                 .map(|x| buffer[(x, 0)].symbol())
@@ -1541,8 +1571,8 @@ mod tests {
                 buffer[(header[..at].chars().count() as u16, 0)].fg
             };
             assert_eq!(color_of(&failed), RED);
-            assert_eq!(color_of("0 easi"), PURPLE);
-            assert_eq!(color_of("2 eveo"), PURPLE);
+            assert_eq!(color_of("0 easi"), MUTED);
+            assert_eq!(color_of("2 eveo"), MUTED);
             if lang == Lang::En {
                 export("failed-kept", terminal.backend().buffer());
             }
