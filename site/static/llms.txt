@@ -1,0 +1,28 @@
+# ASSH
+
+> The missing SSH workspace for you and your agents. Shells and agents keep running on the server when the connection drops; every server and agent in one window; files and screenshots pasted to the server with their path typed in the prompt; server ports opened on your computer with one key. Built on the user's own OpenSSH and ~/.ssh/config, with no root on servers. MIT, open source.
+
+Install on macOS (Apple Silicon) or Linux x86_64, into ~/.local/bin without sudo:
+
+```sh
+curl -fsSL https://assh.space/install.sh | sh
+```
+
+Then run `assh`, pick a server from ~/.ssh/config and press Enter. Inside a session, press Ctrl+B, release, then: d dashboard, 0-99 tab, p paste files or a screenshot to the server, g download a file, t open a server port locally, q quit (sessions keep running).
+
+## Docs
+
+- [This page as Markdown](https://assh.space/index.md): what ASSH fixes, install and links
+- [Guide](https://github.com/julianosig/assh/blob/main/docs/guide.md): every key, files, ports, password and lock, encrypted backups, settings and commands
+- [README](https://github.com/julianosig/assh/blob/main/README.md): the short introduction, also in ten other languages
+- [Agent skill](https://assh.space/.well-known/agent-skills/assh/SKILL.md): how an agent installs and uses ASSH for its user
+
+## Downloads
+
+- [Latest release](https://github.com/julianosig/assh/releases/latest): assh-macos-arm64, assh-linux-x86_64 and SHA256SUMS
+- [Changelog](https://github.com/julianosig/assh/blob/main/CHANGELOG.md)
+
+## Optional
+
+- [Source code](https://github.com/julianosig/assh)
+- [Security policy](https://github.com/julianosig/assh/blob/main/SECURITY.md)

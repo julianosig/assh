@@ -5,10 +5,17 @@
 	import Features from '#lib/components/home/Features.svelte';
 	import Hero from '#lib/components/home/Hero.svelte';
 	import Install from '#lib/components/home/Install.svelte';
+	import { facts } from '#lib/agents/facts.ts';
+	import { registerTools } from '#lib/agents/webmcp.ts';
+	import { onMount } from 'svelte';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
 	let t = $derived(data.t);
+
+	// Agents in a browser with WebMCP call these instead of reading the page;
+	// they answer in the language on screen, also after switching.
+	onMount(() => registerTools(() => facts(data.locale)));
 
 	// The server sets <html lang>; keep it right after client-side navigation.
 	$effect(() => {

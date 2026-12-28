@@ -19,6 +19,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   around the problems ASSH solves for you and your agents. Build, preview
   and live-test notes moved from the guide to `CONTRIBUTING.md`.
 
+### Added
+
+- The website speaks to agents: three read-only WebMCP tools (install
+  command, features, links), the page as Markdown in every language
+  (`/index.md`), `/llms.txt`, an agent skill under
+  `/.well-known/agent-skills/`, an API catalog and `Link` headers that point
+  to them.
+
 ## [0.1.0] - 2026-12-27
 
 ### Added

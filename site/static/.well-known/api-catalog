@@ -1,0 +1,23 @@
+{
+  "linkset": [
+    {
+      "anchor": "https://api.github.com/repos/julianosig/assh/releases/latest",
+      "service-doc": [
+        {
+          "href": "https://assh.space/llms.txt",
+          "type": "text/plain"
+        },
+        {
+          "href": "https://github.com/julianosig/assh/blob/main/docs/guide.md",
+          "type": "text/html"
+        }
+      ],
+      "describedby": [
+        {
+          "href": "https://assh.space/index.md",
+          "type": "text/markdown"
+        }
+      ]
+    }
+  ]
+}

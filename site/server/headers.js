@@ -28,10 +28,54 @@ export function port(value, fallback) {
 }
 
 /**
- * Content type for files the static server cannot name, so a browser shows
- * install.sh as text instead of downloading it.
+ * Content type for files the static server cannot name: install.sh shows as
+ * text instead of downloading, and the agent files get their own types.
  * @param {string | undefined} url
  */
 export function extraType(url) {
-	return url?.split('?')[0]?.endsWith('.sh') ? 'text/plain; charset=utf-8' : undefined;
+	const path = url?.split('?')[0] ?? '';
+	if (path.endsWith('.sh') || path.endsWith('.txt')) return 'text/plain; charset=utf-8';
+	if (path.endsWith('.md')) return 'text/markdown; charset=utf-8';
+	if (path === '/.well-known/api-catalog') return 'application/linkset+json';
+	return undefined;
+}
+
+/**
+ * `Link` header (RFC 8288) for a page, pointing agents at the files written
+ * for them; nothing for any other path.
+ * @param {string | undefined} url
+ */
+export function linkHeader(url) {
+	const path = url?.split('?')[0] ?? '';
+	if (!/^\/([a-z]{2}(-[a-z]{2})?)?$/.test(path)) return undefined;
+	const markdown = path === '/' ? '/index.md' : `${path}/index.md`;
+	return [
+		`<${markdown}>; rel="alternate"; type="text/markdown"`,
+		'</llms.txt>; rel="describedby"; type="text/plain"',
+		'</.well-known/agent-skills/index.json>; rel="describedby"; type="application/json"',
+		'</.well-known/api-catalog>; rel="api-catalog"',
+		'</sitemap.xml>; rel="sitemap"'
+	].join(', ');
+}
+
+/**
+ * Sends `type` as the response's Content-Type even when the static server
+ * names one of its own (it would send text/markdown without a charset).
+ * @param {import('node:http').ServerResponse} res
+ * @param {string} type
+ */
+export function forceType(res, type) {
+	res.setHeader('Content-Type', type);
+	const writeHead = res.writeHead.bind(res);
+	/** @type {(status: number, ...rest: any[]) => import('node:http').ServerResponse} */
+	const replaced = (status, ...rest) => {
+		for (const headers of rest) {
+			if (!headers || typeof headers !== 'object' || Array.isArray(headers)) continue;
+			for (const name of Object.keys(headers)) {
+				if (name.toLowerCase() === 'content-type') headers[name] = type;
+			}
+		}
+		return writeHead(status, ...rest);
+	};
+	res.writeHead = /** @type {typeof res.writeHead} */ (replaced);
 }

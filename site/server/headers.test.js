@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extraType, port, securityHeaders } from './headers.js';
+import { extraType, forceType, linkHeader, port, securityHeaders } from './headers.js';
 
 describe('securityHeaders', () => {
 	const headers = new Map(securityHeaders());
@@ -31,8 +31,44 @@ describe('extraType', () => {
 		expect(extraType('/install.sh')).toBe('text/plain; charset=utf-8');
 		expect(extraType('/install.sh?v=1')).toBe('text/plain; charset=utf-8');
 	});
+	it('names the files written for agents', () => {
+		expect(extraType('/pt-br/index.md')).toBe('text/markdown; charset=utf-8');
+		expect(extraType('/llms.txt')).toBe('text/plain; charset=utf-8');
+		expect(extraType('/.well-known/api-catalog')).toBe('application/linkset+json');
+	});
 	it('leaves everything else to the static server', () => {
 		expect(extraType('/')).toBeUndefined();
 		expect(extraType('/favicon.ico')).toBeUndefined();
+	});
+});
+
+describe('linkHeader', () => {
+	it('points each page at its own Markdown and the agent files', () => {
+		expect(linkHeader('/')).toContain('</index.md>; rel="alternate"; type="text/markdown"');
+		expect(linkHeader('/pt-br?x=1')).toContain('</pt-br/index.md>; rel="alternate"');
+		expect(linkHeader('/ko')).toContain('</.well-known/api-catalog>; rel="api-catalog"');
+	});
+	it('sends nothing for files', () => {
+		expect(linkHeader('/install.sh')).toBeUndefined();
+		expect(linkHeader('/_app/immutable/x.js')).toBeUndefined();
+		expect(linkHeader('/.well-known/api-catalog')).toBeUndefined();
+	});
+});
+
+describe('forceType', () => {
+	it('wins over the type the static server names', () => {
+		/** @type {Record<string, unknown>} */
+		const sent = {};
+		const res = {
+			setHeader: (/** @type {string} */ name, /** @type {unknown} */ value) => (sent[name] = value),
+			writeHead: (/** @type {number} */ _status, /** @type {Record<string, string>} */ headers) => {
+				Object.assign(sent, headers);
+				return res;
+			}
+		};
+		forceType(/** @type {any} */ (res), 'text/markdown; charset=utf-8');
+		res.writeHead(200, { 'content-type': 'text/markdown', etag: '"x"' });
+		expect(sent['content-type']).toBe('text/markdown; charset=utf-8');
+		expect(sent.etag).toBe('"x"');
 	});
 });

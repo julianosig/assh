@@ -61,6 +61,11 @@ export function homePath(locale: Locale): string {
 	return locale === defaultLocale ? '/' : `/${locale}`;
 }
 
+/** Path of the page as Markdown, for agents. */
+export function markdownPath(locale: Locale): string {
+	return locale === defaultLocale ? '/index.md' : `/${locale}/index.md`;
+}
+
 /** The language a request path belongs to, for `<html lang>`. */
 export function localeOfPath(pathname: string): Locale {
 	const first = pathname.split('/')[1];

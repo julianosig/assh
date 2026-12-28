@@ -26,6 +26,8 @@ npm start         # serves build/ like production, on 127.0.0.1:4310
 | `src/lib/brand/mark.svg`, `scripts/icons.sh` | The logo, and the script that makes every favicon and app icon from it                                                                   |
 | `src/lib/components/`                        | `layout` (header, footer, SEO, logo), `home` (page sections, the moving feature rows), `motifs` (card illustrations), `ui` (small parts) |
 | `src/routes/[[lang=lang]]/`                  | The one page; `src/params.ts` accepts the codes in `src/lib/i18n/index.ts`                                                               |
+| `src/lib/agents/`                            | What agents get: the page as data (`facts.ts`), as Markdown (`/index.md` in every language) and as WebMCP tools                          |
+| `static/llms.txt`, `static/.well-known/`     | The summary for agents, the agent skill (its digest is tested) and the API catalog                                                       |
 | `server.js`, `server/`                       | Production entry: adapter-node's handler plus security headers                                                                           |
 | `deploy/`                                    | Provisioning, setup and release scripts; `remote/` runs on the server                                                                    |
 
