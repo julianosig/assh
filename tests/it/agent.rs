@@ -696,3 +696,98 @@ fn attach_sends_a_size_only_when_it_changed_and_before_the_next_keys() {
     terminal.writer.flush().unwrap();
     assert_eq!(next(), (b'i', b"e".to_vec()));
 }
+
+/// A paste into a program that prints and reads nothing holds up only the
+/// connection pasting: the shell's output, other connections and the
+/// agent's list go on, and every byte arrives once the program reads.
+#[test]
+fn a_paste_into_a_program_that_is_not_reading_blocks_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let mut socket = connect(&runtime);
+    frame(
+        &mut socket,
+        b'a',
+        br#"{"name":"paste","rows":24,"cols":80}"#,
+    );
+    // Everything it prints is read at once, so that output never waits.
+    let mut reader = socket.try_clone().unwrap();
+    let printed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = printed.clone();
+    thread::spawn(move || {
+        let mut buf = [0; 65536];
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            let mut seen = seen.lock().unwrap();
+            seen.extend(&buf[..n]);
+            // Only the end matters.
+            if seen.len() > 1 << 20 {
+                let cut = seen.len() - (1 << 16);
+                seen.drain(..cut);
+            }
+        }
+    });
+    const LINES: usize = 10_000;
+    const LINE: usize = 100;
+    let out = dir.path().join("out");
+    let go = dir.path().join("go");
+    // Prints without end and reads nothing until `go` exists, in raw mode
+    // so that the terminal keeps every byte for it.
+    let command = format!(
+        "stty raw -echo; while [ ! -e {go} ]; do printf '%0200d\\n' 0; done; head -c {total} > {out}; stty sane; echo \"PASTE\"'=:'DONE\n",
+        go = go.display(),
+        out = out.display(),
+        total = LINES * LINE,
+    );
+    frame(&mut socket, b'i', command.as_bytes());
+    // Wait for the loop to run.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !String::from_utf8_lossy(&printed.lock().unwrap()).contains(&"0".repeat(200)) {
+        assert!(Instant::now() < deadline, "the loop never started");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let mut writer = socket.try_clone().unwrap();
+    let paste = thread::spawn(move || {
+        let line = format!("{}\n", "p".repeat(LINE - 1));
+        let chunk = line.repeat(LINES / 10);
+        for _ in 0..10 {
+            frame(&mut writer, b'i', chunk.as_bytes());
+        }
+    });
+    // Long enough for the paste to fill the terminal's input.
+    thread::sleep(Duration::from_millis(500));
+    let (answered, answer) = std::sync::mpsc::channel();
+    let list_runtime = runtime.clone();
+    thread::spawn(move || {
+        let _ = answered.send(query(&list_runtime));
+    });
+    let listed = answer
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the agent stopped answering while a paste waited");
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "paste")
+    );
+    fs::write(&go, "").unwrap();
+    paste.join().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !String::from_utf8_lossy(&printed.lock().unwrap()).contains("PASTE=:DONE") {
+        assert!(
+            Instant::now() < deadline,
+            "the program never got the whole paste"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    let got = fs::read(&out).unwrap();
+    assert_eq!(got.len(), LINES * LINE);
+    assert!(
+        got.chunks(LINE)
+            .all(|line| line == format!("{}\n", "p".repeat(LINE - 1)).as_bytes())
+    );
+}

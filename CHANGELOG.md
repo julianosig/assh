@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A large paste into a program that was printing and not reading its
+  input could freeze the session on the server for everyone on it, and
+  the agent with it: the keys were written while holding what the
+  program's output needed. They now wait apart, holding up only the
+  terminal pasting.
+
 ## [0.1.4] - 2026-12-28
 
 ### Fixed

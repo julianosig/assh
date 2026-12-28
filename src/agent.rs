@@ -24,6 +24,9 @@ use std::{
 };
 
 const LIMIT: usize = 1024 * 1024;
+/// Input frames that may wait for a shell that is not reading: with frames
+/// of at most [`LIMIT`], a bound on the memory it can take.
+const INPUT_FRAMES: usize = 16;
 const HISTORY_LIMIT: usize = 16 * 1024 * 1024;
 
 #[derive(Deserialize, Serialize)]
@@ -94,7 +97,9 @@ pub fn read_frame(reader: &mut impl Read) -> Result<(u8, Vec<u8>)> {
 
 struct RemoteSession {
     master: Box<dyn MasterPty + Send>,
-    input: Box<dyn Write + Send>,
+    /// Keys for the shell, written by a thread of their own: a shell that
+    /// stops reading them must not hold the lock its output needs.
+    input: SyncSender<Vec<u8>>,
     child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
     pid: Option<u32>,
     parser: vt100::Parser,
@@ -209,7 +214,21 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
     );
     command.env("ASSH_SESSION", &spec.name);
     let mut reader = pair.master.try_clone_reader()?;
-    let input = pair.master.take_writer()?;
+    let mut writer = pair.master.take_writer()?;
+    // At most this many frames wait for a shell that reads no input; past
+    // that the connection typing waits too, and nothing else does.
+    let (input, keys) = mpsc::sync_channel::<Vec<u8>>(INPUT_FRAMES);
+    thread::spawn(move || {
+        for bytes in keys {
+            if writer
+                .write_all(&bytes)
+                .and_then(|()| writer.flush())
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
     let child = pair.slave.spawn_command(command)?;
     drop(pair.slave);
     let session = Arc::new(Mutex::new(RemoteSession {
@@ -354,8 +373,13 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
         let mut state = session.lock().unwrap();
         match tag {
             b'i' => {
-                state.input.write_all(&bytes)?;
-                state.input.flush()?;
+                // Sent once the lock is released: waiting for a shell that
+                // reads no input holds up only this connection.
+                let input = state.input.clone();
+                drop(state);
+                if input.send(bytes).is_err() {
+                    break;
+                }
             }
             b'r' if bytes.len() == 4 => {
                 let rows = u16::from_be_bytes(bytes[..2].try_into()?).clamp(1, 500);
