@@ -73,6 +73,10 @@ fn hint(key: &str, action: &str, color: Color) -> Vec<Span<'static>> {
 
 pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     let area = frame.area();
+    // While a tab is open, the sessions column points at it.
+    if let Some(i) = app.active {
+        app.selected_session = i;
+    }
     // The terminal's own background shows through: nothing here sets one.
     frame.render_widget(Block::new().style(Style::default().fg(TEXT)), area);
     if area.width < 60 || area.height < 20 {
@@ -81,10 +85,6 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
             modal(prompt, app.text, frame);
         }
         return;
-    }
-    // Back from a tab, the sessions column points at the tab just left.
-    if let Some(i) = app.active {
-        app.selected_session = i;
     }
     // With no tab open the sessions are a column like the others; an open
     // tab keeps the tabs row above it.
@@ -443,7 +443,7 @@ fn dashboard(app: &App, frame: &mut Frame, area: Rect) {
         app.sessions.len()
     };
     let wanted = 1 + s.len() + 1 + rows;
-    let below = (wanted as u16).min(cols[0].height / 2);
+    let below = wanted.min(usize::from(cols[0].height / 2)) as u16;
     let left = Layout::vertical([Constraint::Min(0), Constraint::Length(below)]).split(cols[0]);
     let inner = section(h, height, frame, left[0]);
     hosts(app, frame, inner);
@@ -769,10 +769,10 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
                 Row {
                     title: "",
                     hints: vec![
-                        ("↑↓", k.select),
-                        ("Enter", k.open),
-                        ("q", k.quit),
                         ("←→", k.columns),
+                        ("↑↓", k.select),
+                        ("q", k.quit),
+                        ("Enter", k.open),
                     ],
                 },
                 Row {
@@ -1135,7 +1135,7 @@ mod tests {
                 19,
                 &["↑↓", "Enter", " q ", " t ", "Tab", "←→", " x "][..],
             ),
-            (40, 14, &["↑↓", "Enter", " q ", " t "][..]),
+            (40, 14, &["←→", "↑↓", " q ", " t "][..]),
         ] {
             let rows = screen(&mut app, width, height);
             let footer = rows[usize::from(height) - 3..].join("\n");

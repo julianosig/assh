@@ -333,6 +333,13 @@ impl App {
                 .collect::<Vec<_>>(),
         )
     }
+    /// Back to the dashboard from the open tab, which the sessions column
+    /// then points at.
+    fn leave_tab(&mut self) {
+        if let Some(i) = self.active.take() {
+            self.selected_session = i;
+        }
+    }
     /// Up or down in the focused column, stopping at either end.
     fn step(&mut self, delta: isize) {
         let (index, count) = match self.focus {
@@ -379,7 +386,7 @@ impl App {
                     self.sessions[i].pause();
                 }
                 self.direct_requested = false;
-                self.active = None;
+                self.leave_tab();
             }
             KeyCode::Char('n') => self.open()?,
             KeyCode::Char('t') => {
@@ -405,6 +412,9 @@ impl App {
                     if self.selected_session > i {
                         self.selected_session -= 1;
                     }
+                    self.selected_session = self
+                        .selected_session
+                        .min(self.sessions.len().saturating_sub(1));
                     self.active = if self.sessions.is_empty() {
                         None
                     } else {
@@ -1645,7 +1655,7 @@ pub async fn run(
                     match app.sessions[i].prepare(&app.config) {
                         Ok(ready) => {
                             if app.sessions[i].ended {
-                                app.active = None;
+                                app.leave_tab();
                                 app.direct_requested = false;
                             }
                             ready
@@ -1860,7 +1870,7 @@ pub async fn run(
                     match result {
                         Ok(crate::terminal::direct::Exit::SessionEnded) => {
                             // Removed once the server confirms the shell ended.
-                            app.active = None;
+                            app.leave_tab();
                         }
                         Ok(crate::terminal::direct::Exit::Failed(code, diagnostic)) => {
                             crate::remote::bootstrap::invalidate(
@@ -1901,7 +1911,7 @@ pub async fn run(
                             carry_rest(&mut app, &mut decoder, rest);
                         }
                         Ok(crate::terminal::direct::Exit::Tunnel) => {
-                            app.active = None;
+                            app.leave_tab();
                             app.port_prompt = Some(PortPrompt {
                                 host: app.sessions[i].saved.host.clone(),
                                 input: String::new(),
@@ -1919,7 +1929,7 @@ pub async fn run(
                             carry_rest(&mut app, &mut decoder, rest);
                         }
                         Ok(_) => {
-                            app.active = None;
+                            app.leave_tab();
                             if let Some(notice) = left_tab_notice(&app.sessions[i], app.text, save_failed) {
                                 app.message = notice;
                             }
@@ -3374,6 +3384,42 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.active, Some(1));
         assert!(app.direct_requested);
+    }
+
+    #[test]
+    fn leaving_a_tab_selects_it_and_removing_the_last_keeps_the_selection_in_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = locked_app(dir.path());
+        app.lock = None;
+        app.sessions = ["a", "b", "c"]
+            .map(|name| {
+                let mut session = Session::new(SavedSession {
+                    host: "eveo".into(),
+                    name: name.into(),
+                    title: None,
+                });
+                session.stopped = true;
+                session
+            })
+            .into();
+        // A tab opened and left without any drawing in between.
+        app.active = Some(1);
+        app.leave_tab();
+        assert_eq!((app.active, app.selected_session), (None, 1));
+        // The last one, selected and removed: the selection moves up with it.
+        app.selected_session = 2;
+        app.active = Some(2);
+        app.prefix = true;
+        app.key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE))
+            .unwrap();
+        assert_eq!(app.sessions.len(), 2);
+        assert_eq!(app.selected_session, 1);
+        app.active = None;
+        app.prefix = false;
+        app.focus = Column::Sessions;
+        app.key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE))
+            .unwrap();
+        assert_eq!(app.selected_session, 0);
     }
 
     #[test]
