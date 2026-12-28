@@ -58,7 +58,7 @@ export const features: Dictionary['features'] = {
 				{
 					motif: 'port',
 					title: '打开智能体启动的服务',
-					text: '按 t 输入端口：它会在你的电脑上打开。'
+					text: '按 Ctrl+B t 输入端口：它会在你的电脑上打开。'
 				}
 			]
 		},
@@ -67,7 +67,7 @@ export const features: Dictionary['features'] = {
 			items: [
 				{
 					motif: 'vault',
-					title: '密钥存进保险库',
+					title: '加密保险库',
 					text: '标签页和机密信息用你的密码封存。'
 				},
 				{

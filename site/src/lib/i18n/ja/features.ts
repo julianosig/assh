@@ -58,7 +58,7 @@ export const features: Dictionary['features'] = {
 				{
 					motif: 'port',
 					title: 'エージェントが起動したものを開く',
-					text: 't を押してポートを入力。あなたのコンピューターで開きます。'
+					text: 'Ctrl+B t を押してポートを入力。あなたのコンピューターで開きます。'
 				}
 			]
 		},
@@ -67,7 +67,7 @@ export const features: Dictionary['features'] = {
 			items: [
 				{
 					motif: 'vault',
-					title: '鍵は保管庫に',
+					title: '暗号化された保管庫',
 					text: 'タブと秘密情報をあなたのパスワードで封印。'
 				},
 				{

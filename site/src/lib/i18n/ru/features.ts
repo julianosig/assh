@@ -58,7 +58,7 @@ export const features: Dictionary['features'] = {
 				{
 					motif: 'port',
 					title: 'Откройте то, что запустил агент',
-					text: 'Нажмите t и порт: он откроется на вашем компьютере.'
+					text: 'Нажмите Ctrl+B t и порт: он откроется на вашем компьютере.'
 				}
 			]
 		},
@@ -67,7 +67,7 @@ export const features: Dictionary['features'] = {
 			items: [
 				{
 					motif: 'vault',
-					title: 'Ключи в хранилище',
+					title: 'Зашифрованное хранилище',
 					text: 'Вкладки и секреты запечатаны вашим паролем.'
 				},
 				{

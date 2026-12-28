@@ -58,7 +58,7 @@ export const features: Dictionary['features'] = {
 				{
 					motif: 'port',
 					title: 'Buka yang dijalankan agen',
-					text: 'Tekan t dan port-nya: langsung terbuka di komputer Anda.'
+					text: 'Tekan Ctrl+B t dan port-nya: langsung terbuka di komputer Anda.'
 				}
 			]
 		},
@@ -67,7 +67,7 @@ export const features: Dictionary['features'] = {
 			items: [
 				{
 					motif: 'vault',
-					title: 'Kunci dalam brankas',
+					title: 'Brankas terenkripsi',
 					text: 'Tab dan rahasia disegel dengan kata sandi Anda.'
 				},
 				{
