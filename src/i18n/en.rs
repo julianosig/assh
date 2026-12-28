@@ -9,6 +9,7 @@ pub static TEXT: Text = Text {
     keys: Keys {
         space: "Space",
         select: "select",
+        columns: "columns",
         header: "top",
         footer: "footer",
         open_ssh: "open SSH",
@@ -27,7 +28,6 @@ pub static TEXT: Text = Text {
         new_session: "new session",
         switch_tab: "switch tab",
         open_tab: "open tab",
-        host: "host",
         tunnel: "tunnel",
         tabs: "tabs",
         on_off: "on/off",
@@ -48,13 +48,12 @@ pub static TEXT: Text = Text {
         listening: "listening",
         no_alias: "No alias found.",
         check_ssh_config: "Check ~/.ssh/config",
-        selected: "selected",
         mirror_a_port: "Mirror a port",
         mirror_how: "Select a host and press t.",
         mirror_restored: "Your tunnels come back when you reopen.",
         paused: "paused",
         reconnections: |count| format!("{count} reconnections"),
-        sessions_empty: "Enter opens the selected host.",
+        sessions_empty: "No tabs yet: Enter on a server opens one.",
         badge_failed: "failed",
         prefix_title: "PREFIX",
         opening_title: "OPENING",
@@ -75,7 +74,8 @@ pub static TEXT: Text = Text {
         port_local_rule: "If taken, the next free one above it is used.",
         port_continue: "continue",
         open_and_save: "open and save",
-        welcome: "Tunnels stay up while this process is open. Ctrl+B,d returns here; p pastes the clipboard; g downloads a file.",
+        tunnels_note: "Tunnels stay up while this process is open.",
+        sessions_more: |count| format!("+{count} more"),
         shells_ended: |count| {
             if count == 1 {
                 "Remote shell ended. Tab removed from the resume list.".into()

@@ -34,6 +34,15 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+/// The dashboard column the arrows act in: ← and → move between them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Column {
+    #[default]
+    Servers,
+    Sessions,
+    Tunnels,
+}
+
 struct App {
     port_prompt: Option<PortPrompt>,
     config: Config,
@@ -43,6 +52,9 @@ struct App {
     store: Store,
     selected_host: usize,
     selected_tunnel: usize,
+    /// The tab the sessions column points at; kept within the tabs.
+    selected_session: usize,
+    focus: Column,
     active: Option<usize>,
     prefix: bool,
     /// The byte the prefix was typed as: Ctrl+B, or NUL for Ctrl+Space.
@@ -222,6 +234,15 @@ impl App {
             .active
             .and_then(|i| self.sessions.get(i))
             .map(|s| (s.saved.host.clone(), s.saved.name.clone()));
+        // The selected tab stays selected; one that ended leaves the
+        // selection on the tab that took its place.
+        let selected = self
+            .selected_session
+            .min(self.sessions.len().saturating_sub(1));
+        let kept = self.sessions[..selected]
+            .iter()
+            .filter(|s| !s.ended)
+            .count();
         // Saved first: if that fails, the tabs stay, and with them their
         // marks, until the next attempt.
         self.store.save(
@@ -233,6 +254,7 @@ impl App {
                 .collect::<Vec<_>>(),
         )?;
         self.sessions.retain(|s| !s.ended);
+        self.selected_session = kept.min(self.sessions.len().saturating_sub(1));
         self.active = active.and_then(|(host, name)| {
             self.sessions
                 .iter()
@@ -311,6 +333,17 @@ impl App {
                 .collect::<Vec<_>>(),
         )
     }
+    /// Up or down in the focused column, stopping at either end.
+    fn step(&mut self, delta: isize) {
+        let (index, count) = match self.focus {
+            Column::Servers => (&mut self.selected_host, self.hosts.len()),
+            Column::Sessions => (&mut self.selected_session, self.sessions.len()),
+            Column::Tunnels => (&mut self.selected_tunnel, self.tunnels.len()),
+        };
+        *index = index
+            .saturating_add_signed(delta)
+            .min(count.saturating_sub(1));
+    }
     fn open(&mut self) -> Result<()> {
         let Some(host) = self.hosts.get(self.selected_host).cloned() else {
             return Ok(());
@@ -369,6 +402,9 @@ impl App {
             KeyCode::Char('x') => {
                 if let Some(i) = self.active {
                     self.sessions.remove(i);
+                    if self.selected_session > i {
+                        self.selected_session -= 1;
+                    }
                     self.active = if self.sessions.is_empty() {
                         None
                     } else {
@@ -659,14 +695,31 @@ impl App {
         } else {
             match key.code {
                 KeyCode::Char('q') => return Ok(false),
-                KeyCode::Up | KeyCode::Char('k') => {
-                    self.selected_host = self.selected_host.saturating_sub(1)
+                KeyCode::Up | KeyCode::Char('k') => self.step(-1),
+                KeyCode::Down | KeyCode::Char('j') => self.step(1),
+                KeyCode::Left => {
+                    self.focus = match self.focus {
+                        Column::Tunnels => Column::Sessions,
+                        _ => Column::Servers,
+                    }
                 }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    self.selected_host =
-                        (self.selected_host + 1).min(self.hosts.len().saturating_sub(1))
+                KeyCode::Right => {
+                    self.focus = match self.focus {
+                        Column::Servers => Column::Sessions,
+                        _ => Column::Tunnels,
+                    }
                 }
-                KeyCode::Enter | KeyCode::Char('n') => self.open()?,
+                KeyCode::Enter => match self.focus {
+                    Column::Servers => self.open()?,
+                    Column::Sessions if !self.sessions.is_empty() => {
+                        let i = self.selected_session.min(self.sessions.len() - 1);
+                        self.message.clear();
+                        self.active = Some(i);
+                        self.direct_requested = true;
+                    }
+                    _ => {}
+                },
+                KeyCode::Char('n') => self.open()?,
                 KeyCode::Tab => self.cycle(1),
                 KeyCode::Char('t') => {
                     if let Some(host) = self.hosts.get(self.selected_host) {
@@ -679,25 +732,21 @@ impl App {
                         });
                     }
                 }
-                KeyCode::Right | KeyCode::Char('T') => {
+                KeyCode::Char('T') => {
                     if !self.tunnels.is_empty() {
                         self.selected_tunnel = (self.selected_tunnel + 1) % self.tunnels.len();
                     }
                 }
-                KeyCode::Left => {
-                    if !self.tunnels.is_empty() {
-                        let count = self.tunnels.len();
-                        self.selected_tunnel = (self.selected_tunnel + count - 1) % count;
-                    }
-                }
-                KeyCode::Char(' ') => {
+                // A tunnel is paused or removed only from its own column,
+                // where the arrow shows which one.
+                KeyCode::Char(' ') if self.focus == Column::Tunnels => {
                     if let Some(tunnel) = self.tunnels.get_mut(self.selected_tunnel) {
                         tunnel.toggle();
                     }
                     self.store
                         .save_tunnels(&crate::tunnel::saved(&self.tunnels))?;
                 }
-                KeyCode::Delete | KeyCode::Char('x') => {
+                KeyCode::Delete | KeyCode::Char('x') if self.focus == Column::Tunnels => {
                     if self
                         .tunnels
                         .get(self.selected_tunnel)
@@ -1480,12 +1529,14 @@ pub async fn run(
         store,
         selected_host,
         selected_tunnel,
+        selected_session: 0,
+        focus: Column::Servers,
         active,
         prefix: false,
         prefix_byte: 0,
         direct_requested: active.is_some(),
         port_prompt: None,
-        message: text.ui.welcome.into(),
+        message: String::new(),
         text,
         unsaved_language: None,
         lock: None,
@@ -2567,6 +2618,8 @@ mod tests {
             store: Store::open_unlocked(dir),
             selected_host: 0,
             selected_tunnel: 0,
+            selected_session: 0,
+            focus: Column::Servers,
             active: Some(0),
             prefix: true,
             prefix_byte: 2,
@@ -3008,6 +3061,8 @@ mod tests {
             store: Store::open_unlocked(dir.path()),
             selected_host: 0,
             selected_tunnel: 0,
+            selected_session: 0,
+            focus: Column::Servers,
             active: None,
             prefix: false,
             prefix_byte: 0,
@@ -3074,6 +3129,8 @@ mod tests {
             store: Store::open_unlocked(dir.path()),
             selected_host: 1,
             selected_tunnel: 0,
+            selected_session: 0,
+            focus: Column::Servers,
             active: None,
             prefix: false,
             prefix_byte: 0,
@@ -3115,6 +3172,13 @@ mod tests {
         assert_eq!(app.store.load_tunnels().unwrap()[0].remote_port, 5432);
         app.create_mirror("eveo".into(), 5432, 5432).unwrap();
         assert_eq!(app.tunnels.len(), 1);
+        // Space and x act on a tunnel only from the tunnels' column, where
+        // the arrow shows which one.
+        app.key(key(KeyCode::Char(' '))).unwrap();
+        app.key(key(KeyCode::Char('x'))).unwrap();
+        assert!(app.store.load_tunnels().unwrap()[0].enabled);
+        app.key(key(KeyCode::Right)).unwrap();
+        app.key(key(KeyCode::Right)).unwrap();
         app.key(key(KeyCode::Char(' '))).unwrap();
         assert!(!app.store.load_tunnels().unwrap()[0].enabled);
         app.key(key(KeyCode::Char('x'))).unwrap();
@@ -3244,26 +3308,100 @@ mod tests {
     }
 
     #[test]
-    fn the_tunnel_arrows_wrap_around_both_ways() {
+    fn side_arrows_move_between_columns_and_up_and_down_within_one() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = locked_app(dir.path());
         app.lock = None;
         app.active = None;
         app.prefix = false;
         app.port_prompt = None;
+        app.hosts = vec!["a".into(), "b".into(), "c".into()];
+        app.selected_host = 0;
         for port in [5432, 5433, 5434] {
             app.create_mirror("eveo".into(), port, port).unwrap();
         }
+        app.sessions = ["web", "db"]
+            .map(|name| {
+                let mut session = Session::new(SavedSession {
+                    host: "eveo".into(),
+                    name: name.into(),
+                    title: None,
+                });
+                session.stopped = true;
+                session
+            })
+            .into();
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let press = |app: &mut App, code| app.key(key(code)).unwrap();
+        // Servers first; up and down stop at either end.
+        assert_eq!(app.focus, Column::Servers);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.selected_host, 0);
+        for _ in 0..5 {
+            press(&mut app, KeyCode::Down);
+        }
+        assert_eq!(app.selected_host, 2);
+        // Left stops at the servers, right at the tunnels.
+        press(&mut app, KeyCode::Left);
+        assert_eq!(app.focus, Column::Servers);
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.focus, Column::Sessions);
+        press(&mut app, KeyCode::Down);
+        assert_eq!((app.selected_session, app.selected_host), (1, 2));
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.focus, Column::Tunnels);
         app.selected_tunnel = 0;
-        app.key(key(KeyCode::Left)).unwrap();
-        assert_eq!(app.selected_tunnel, 2);
-        app.key(key(KeyCode::Left)).unwrap();
-        assert_eq!(app.selected_tunnel, 1);
-        app.key(key(KeyCode::Right)).unwrap();
-        app.key(key(KeyCode::Right)).unwrap();
+        press(&mut app, KeyCode::Up);
         assert_eq!(app.selected_tunnel, 0);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        assert_eq!((app.selected_tunnel, app.selected_session), (2, 1));
+        // The wheel moves in the focused column too.
+        let wheel = Event::Mouse(event::MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        });
+        app.event(wheel).unwrap();
+        assert_eq!((app.selected_tunnel, app.selected_host), (1, 2));
+        // Enter on a tunnel does nothing; on a tab it opens that tab.
+        press(&mut app, KeyCode::Enter);
+        assert_eq!((app.active, app.sessions.len()), (None, 2));
+        press(&mut app, KeyCode::Left);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.active, Some(1));
+        assert!(app.direct_requested);
     }
+
+    #[test]
+    fn the_selected_tab_stays_selected_when_another_one_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = locked_app(dir.path());
+        app.lock = None;
+        app.active = None;
+        app.sessions = ["a", "b", "c"]
+            .map(|name| {
+                Session::new(SavedSession {
+                    host: "eveo".into(),
+                    name: name.into(),
+                    title: None,
+                })
+            })
+            .into();
+        let names = |app: &App| app.sessions[app.selected_session].saved.name.clone();
+        app.selected_session = 1;
+        app.sessions[0].ended = true;
+        app.prune_finished_sessions().unwrap();
+        assert_eq!(names(&app), "b");
+        // The selected one ends: the selection goes to the one in its place.
+        app.sessions[0].ended = true;
+        app.prune_finished_sessions().unwrap();
+        assert_eq!((names(&app), app.selected_session), ("c".to_string(), 0));
+    }
+
     #[test]
     fn control_and_application_keys() {
         assert_eq!(

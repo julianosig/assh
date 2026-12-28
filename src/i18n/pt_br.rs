@@ -9,6 +9,7 @@ pub static TEXT: Text = Text {
     keys: Keys {
         space: "Espaço",
         select: "selecionar",
+        columns: "colunas",
         header: "topo",
         footer: "rodapé",
         open_ssh: "abrir SSH",
@@ -27,7 +28,6 @@ pub static TEXT: Text = Text {
         new_session: "nova sessão",
         switch_tab: "trocar aba",
         open_tab: "abrir aba",
-        host: "host",
         tunnel: "túnel",
         tabs: "abas",
         on_off: "liga",
@@ -48,13 +48,12 @@ pub static TEXT: Text = Text {
         listening: "ouvindo",
         no_alias: "Nenhum alias encontrado.",
         check_ssh_config: "Confira ~/.ssh/config",
-        selected: "selecionado",
         mirror_a_port: "Espelhe uma porta",
         mirror_how: "Selecione um host e pressione t.",
         mirror_restored: "Seus túneis voltam ao reabrir.",
         paused: "pausado",
         reconnections: |count| format!("{count} reconexões"),
-        sessions_empty: "Enter abre o host selecionado.",
+        sessions_empty: "Nenhuma aba ainda: Enter num servidor abre uma.",
         badge_failed: "falha",
         prefix_title: "PREFIXO",
         opening_title: "ABRINDO",
@@ -75,7 +74,8 @@ pub static TEXT: Text = Text {
         port_local_rule: "Se estiver ocupada, usa a próxima livre acima dela.",
         port_continue: "continuar",
         open_and_save: "abrir e salvar",
-        welcome: "Túneis são mantidos enquanto este processo estiver aberto. Ctrl+B,d retorna; p cola clipboard; g baixa arquivo.",
+        tunnels_note: "Túneis são mantidos enquanto este processo estiver aberto.",
+        sessions_more: |count| format!("+{count} outras"),
         shells_ended: |count| {
             if count == 1 {
                 "Shell remoto encerrado. Aba removida da lista de retomada.".into()

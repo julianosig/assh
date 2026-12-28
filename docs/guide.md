@@ -50,27 +50,28 @@ You choose a password of at least 12 characters. It seals your saved tabs,
 ports and backup settings. **There is no recovery:** forget it and you lose
 them. `assh password` changes it.
 
-The dashboard has three sections: your sessions as tabs on top, then the
-servers in your `~/.ssh/config` (including `Include` files; patterns such as
-`Host *.company` are skipped) beside your ports, sorted by server. Each
-section shows its keys next to its title. Pick a server and press
-**Enter**.
+The dashboard has three columns: the servers in your `~/.ssh/config`
+(including `Include` files; patterns such as `Host *.company` are skipped),
+your sessions, and your ports, sorted by server. Under a hundred columns
+the sessions sit under the servers. Each column shows its keys next to its
+title. Pick a server and press **Enter**.
 
-An arrow marks the selected server and port. Each port shows its local port
-in blue before its name. The mouse wheel moves through
-the servers; to select text while the dashboard is open, hold your
-terminal's bypass key (Option in iTerm2) or turn off View → Allow Mouse
-Reporting in Terminal.app.
+`←` and `→` move between the columns, `↑` and `↓` within one; an arrow
+marks the selected row of the column you are in. Each port shows its local
+port in blue before its name. The mouse wheel moves like `↑` and `↓`; to
+select text while the dashboard is open, hold your terminal's bypass key
+(Option in iTerm2) or turn off View → Allow Mouse Reporting in
+Terminal.app.
 
 | Key | In the dashboard |
 | --- | --- |
-| `↑` / `↓` | Select a server |
-| `Enter` | New session on that server |
+| `←` / `→` | Move between servers, sessions and ports |
+| `↑` / `↓` | Select in that column |
+| `Enter` | On a server, a new session there; on a session, open it |
 | `Tab`, `0`–`99` | Open a saved session |
 | `t` | Open a port of the selected server |
-| `←` / `→` | Select a port |
-| `Space` | Pause or resume that port |
-| `x` | Remove that port (one added with `t`) |
+| `Space` | Pause or resume the selected port (in the ports column) |
+| `x` | Remove that port, one added with `t` (in the ports column) |
 | `r` | Reconnect the saved sessions |
 | `h` | Reload the servers from `~/.ssh/config` |
 | `b` | Back up now |

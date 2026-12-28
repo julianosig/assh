@@ -23,6 +23,8 @@ pub struct Keys {
     /// The name of the space bar.
     pub space: &'static str,
     pub select: &'static str,
+    /// ← and → on the dashboard: from one column to the next.
+    pub columns: &'static str,
     /// Show or hide the tab frame, and the footer, of the attached terminal.
     pub header: &'static str,
     pub footer: &'static str,
@@ -43,7 +45,6 @@ pub struct Keys {
     pub switch_tab: &'static str,
     pub open_tab: &'static str,
     // Short forms for narrow screens.
-    pub host: &'static str,
     pub tunnel: &'static str,
     pub tabs: &'static str,
     pub on_off: &'static str,
@@ -67,7 +68,6 @@ pub struct Ui {
     pub listening: &'static str,
     pub no_alias: &'static str,
     pub check_ssh_config: &'static str,
-    pub selected: &'static str,
     pub mirror_a_port: &'static str,
     pub mirror_how: &'static str,
     pub mirror_restored: &'static str,
@@ -95,7 +95,10 @@ pub struct Ui {
     pub port_continue: &'static str,
     pub open_and_save: &'static str,
     // Notices shown on the last row.
-    pub welcome: &'static str,
+    /// Under the tunnels' title: what keeps them up.
+    pub tunnels_note: &'static str,
+    /// The last row of a sessions column too short for all: how many more.
+    pub sessions_more: fn(usize) -> String,
     pub shells_ended: fn(usize) -> String,
     pub mirror_saved: &'static str,
     pub tab_removed: &'static str,

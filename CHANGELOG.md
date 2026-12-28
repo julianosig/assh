@@ -8,20 +8,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- A cleaner dashboard on the terminal's own background, in three sections
-  (sessions, servers, tunnels), each with its keys next to its title
-  instead of in the footer. Sessions are plain tabs, the selected one in
-  bold (red with `failed` when one cannot reconnect, amber while it is
-  checked); servers and tunnels are two columns with one line between
-  them, an arrow in front of the selected one. A tunnel is one row: its
-  local port in blue, its name and its state, sorted by server. The
-  summary boxes, the sessions list and the coloured selection bars are
-  gone. Leaving a tab says it was kept in the notice row.
+- A cleaner dashboard on the terminal's own background, in three columns
+  without lines between them: servers, sessions and tunnels, each with its
+  keys next to its title instead of in the footer (under a hundred columns
+  the sessions sit under the servers). `←` and `→` move between the
+  columns, `↑` and `↓` within one, and an arrow marks the selected row of
+  the column you are in; `Space` and `x` act on a tunnel from its column.
+  A session shows its number and title, red with `failed` when it cannot
+  reconnect, amber while it is checked. A tunnel is one row: its local
+  port in blue, its name and its state, sorted by server. The summary
+  boxes, the sessions list, the selected-server block and the coloured
+  selection bars are gone; the footer starts with its keys, and the
+  startup tip is now one line under the tunnels' title. Leaving a tab says
+  it was kept in the notice row.
 - Inside a session the tabs on top look like the dashboard's: plain text
   on the terminal's background, the current one in bold, without the box
   and its `Tab 0 · 3 open` title; the shell gains a row.
-- The mouse wheel moves through the servers instead of scrolling the
-  terminal's history past the dashboard.
+- The mouse wheel moves through the dashboard's lists instead of scrolling
+  the terminal's history past it.
 - The README is now a short introduction: install, first use and the main
   keys. The full manual moved to `docs/guide.md`.
 - Install with one line, `curl -fsSL https://assh.space/install.sh | sh`,
