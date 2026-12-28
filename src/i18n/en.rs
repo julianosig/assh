@@ -84,16 +84,13 @@ pub static TEXT: Text = Text {
         shells_new: "New session",
         shells_note: "Join one and you both see and type in the same terminal.",
         shells_age: |minutes: Option<u64>| match minutes {
-            None => "opened earlier".into(),
-            Some(0) => "opened just now".into(),
-            Some(m) if m < 60 => format!("opened {m} min ago"),
-            Some(m) if m < 24 * 60 => format!("opened {} h ago", m / 60),
-            Some(m) => format!("opened {} d ago", m / (24 * 60)),
+            None => "earlier".into(),
+            Some(0) => "just now".into(),
+            Some(m) if m < 60 => format!("{m}m ago"),
+            Some(m) if m < 24 * 60 => format!("{}h ago", m / 60),
+            Some(m) => format!("{}d ago", m / (24 * 60)),
         },
-        shells_clients: |n: usize| match n {
-            0 => "nobody attached".into(),
-            n => format!("{n} attached"),
-        },
+        shells_unnamed: "unnamed",
         sessions_more: |count| format!("+{count} more"),
         shells_ended: |count| {
             if count == 1 {

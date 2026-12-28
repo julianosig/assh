@@ -15,6 +15,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Each row of the list of open sessions is shorter: how long ago it
+  started (`54d ago`), a bullet that is green while someone is on it, its
+  title or `unnamed`, and its name in grey. A shell that was once a tab
+  on this computer shows, and opens with, the title it had then.
 - When a server cannot even be logged in to or set up, such as one that
   refuses the SSH key, the list of open sessions no longer offers a new
   one, which would fail the same way: Enter asks the server again.

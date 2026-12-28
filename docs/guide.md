@@ -104,8 +104,12 @@ session).
 - **Sharing a session.** Someone who logs in to the same server with the
   same user can open the shell you have open there: in their ASSH, Enter
   on that server lists the sessions already open on it that are not among
-  their tabs, newest first, with how long ago each started and how many
-  terminals are on it. Choosing one opens it as a tab: you both see the
+  their tabs, newest first: how long ago each started, a bullet that is
+  green while someone is on it, its title and, in grey, its name on the
+  server. The server keeps no title: a shell that was once a tab on this
+  computer shows the title it had then, from the saved states that
+  `assh recover` keeps, and opens as a tab with it; any other is
+  `unnamed`. Choosing one opens it as a tab: you both see the
   same screen and both type into it. The shell takes the size of the
   terminal typing into it, so its lines fit whoever is typing; what was
   already printed stays as it was drawn. `Ctrl+B` `x` closes only your tab, and the

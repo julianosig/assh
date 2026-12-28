@@ -177,6 +177,10 @@ pub struct Shell {
     pub clients: usize,
     #[serde(default)]
     ended: bool,
+    /// The title this computer gave it, when it was one of its tabs: the
+    /// server keeps no title.
+    #[serde(skip)]
+    pub title: Option<String>,
 }
 
 /// Why the shells on a server could not be listed.

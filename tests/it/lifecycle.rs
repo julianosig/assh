@@ -1999,7 +1999,7 @@ fn enter_on_a_server_offers_its_open_shells_and_joins_the_one_chosen() {
     workspace.send(b"\r");
     // The wait's box carries the same title: the list is there once its
     // rows are.
-    workspace.wait_text("attached");
+    workspace.wait_text("unnamed");
     // Down to that shell, then Enter.
     workspace.send(b"\x1b[B\r");
     wait_until(|| {
@@ -2033,7 +2033,7 @@ fn a_listed_shell_that_ended_before_it_was_chosen_is_not_started() {
     let mut workspace = Workspace::start(dir.path());
     workspace.wait_text("SERVERS");
     workspace.send(b"\r");
-    workspace.wait_text("attached");
+    workspace.wait_text("unnamed");
     fs::write(&list, "[]").unwrap();
     workspace.send(b"\x1b[B\r");
     workspace.wait_text("ended");

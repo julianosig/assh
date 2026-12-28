@@ -407,17 +407,19 @@ impl App {
     /// A tab with a new shell on `host`.
     fn new_tab(&mut self, host: String) -> Result<()> {
         let id = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        self.open_named(host, format!("assh-{id}"), false)
+        self.open_named(host, format!("assh-{id}"), None, false)
     }
     /// Opens a tab on the shell `name` at `host`. One joined from the
     /// server's list attaches only if the server still lists it when the tab
     /// opens: one that ended since is not started anew under its name.
-    fn open_named(&mut self, host: String, name: String, joined: bool) -> Result<()> {
-        let mut session = Session::new(SavedSession {
-            host,
-            name,
-            title: None,
-        });
+    fn open_named(
+        &mut self,
+        host: String,
+        name: String,
+        title: Option<String>,
+        joined: bool,
+    ) -> Result<()> {
+        let mut session = Session::new(SavedSession { host, name, title });
         session.stopped = true;
         if joined {
             crate::remote::bootstrap::refresh_inventory(&self.config, &session.saved.host);
@@ -460,9 +462,31 @@ impl App {
         });
         Ok(())
     }
+    /// The titles tabs on `host` had in the saved states the history
+    /// keeps, newest first, by shell name. Reading them blocks, as saving
+    /// does; a history that cannot be read gives none.
+    fn earlier_titles(&self, host: &str) -> std::collections::HashMap<String, String> {
+        let history = match tokio::runtime::Handle::try_current() {
+            Ok(_) => tokio::task::block_in_place(|| self.store.history()),
+            Err(_) => self.store.history(),
+        };
+        let mut titles = std::collections::HashMap::new();
+        for earlier in history.unwrap_or_default() {
+            for session in earlier.sessions {
+                if session.host == host
+                    && let Some(title) = session.title
+                {
+                    titles.entry(session.name).or_insert(title);
+                }
+            }
+        }
+        titles
+    }
     /// The server's answer, once it came. A failed question opens nothing:
-    /// a shell may be open there all the same, so the list says what went
-    /// wrong and offers only a new one.
+    /// the list says what went wrong. Where only the list failed, a shell
+    /// may be open there all the same and a new one is offered; where the
+    /// server could not be prepared, a tab would fail too, and Enter asks
+    /// again.
     fn poll_lookup(&mut self) -> Result<()> {
         let Some(lookup) = &mut self.lookup else {
             return Ok(());
@@ -511,6 +535,11 @@ impl App {
             .collect();
         if shells.is_empty() {
             return self.new_tab(host);
+        }
+        // A shell that was a tab here once keeps the title it had then.
+        let titles = self.earlier_titles(&host);
+        for shell in &mut shells {
+            shell.title = titles.get(&shell.name).cloned();
         }
         // Newest first; names with no time in them after the rest.
         shells.sort_by_key(|shell| std::cmp::Reverse(opened_at(&shell.name)));
@@ -563,7 +592,9 @@ impl App {
                     .flatten();
                 return Some(
                     match shell {
-                        Some(shell) => self.open_named(host, shell.name.clone(), true),
+                        Some(shell) => {
+                            self.open_named(host, shell.name.clone(), shell.title.clone(), true)
+                        }
                         None => self.new_tab(host),
                     }
                     .map(|()| true),
@@ -2914,6 +2945,43 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_that_was_a_tab_here_keeps_its_title_in_the_list_and_when_joined() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 0);
+        // A tab titled `deploy`, then closed: the history keeps it.
+        let titled = |name: &str, title: &str| SavedSession {
+            host: "dev".into(),
+            name: name.into(),
+            title: Some(title.into()),
+        };
+        app.store
+            .save(&[titled("assh-7", "deploy"), titled("assh-8", "other host")])
+            .unwrap();
+        app.store.save(&[]).unwrap();
+        // The same name on another server is another shell.
+        app.store
+            .save(&[SavedSession {
+                host: "prod".into(),
+                ..titled("assh-9", "prod logs")
+            }])
+            .unwrap();
+        app.store.save(&[]).unwrap();
+        app.found_shells("dev".into(), vec![shell("assh-7", 1), shell("assh-9", 0)])
+            .unwrap();
+        let picker = app.picker.as_ref().unwrap();
+        // Newest first: `assh-9` started after `assh-7`.
+        let titles: Vec<(&str, Option<&str>)> = picker
+            .shells
+            .iter()
+            .map(|shell| (shell.name.as_str(), shell.title.as_deref()))
+            .collect();
+        assert_eq!(titles, [("assh-9", None), ("assh-7", Some("deploy"))]);
+        type_keys(&mut app, &[KeyCode::Down, KeyCode::Down, KeyCode::Enter]);
+        assert_eq!(app.sessions.len(), 1);
+        assert_eq!(app.sessions[0].saved.title.as_deref(), Some("deploy"));
+    }
+
+    #[test]
     fn a_server_with_no_shell_of_another_opens_a_new_tab_as_before() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = dashboard_with_tabs(dir.path(), 1);
@@ -3164,7 +3232,6 @@ mod tests {
                 5
             );
             assert!(ages[2].contains('5') && ages[3].contains('2') && ages[4].contains('3'));
-            assert_ne!((text.ui.shells_clients)(1), (text.ui.shells_clients)(2));
         }
     }
 

@@ -84,17 +84,13 @@ pub static TEXT: Text = Text {
         shells_new: "Nova sessão",
         shells_note: "Entre numa e vocês dois veem e digitam no mesmo terminal.",
         shells_age: |minutes: Option<u64>| match minutes {
-            None => "aberta antes".into(),
-            Some(0) => "aberta agora".into(),
-            Some(m) if m < 60 => format!("aberta há {m} min"),
-            Some(m) if m < 24 * 60 => format!("aberta há {} h", m / 60),
-            Some(m) => format!("aberta há {} d", m / (24 * 60)),
+            None => "antes".into(),
+            Some(0) => "agora".into(),
+            Some(m) if m < 60 => format!("há {m}min"),
+            Some(m) if m < 24 * 60 => format!("há {}h", m / 60),
+            Some(m) => format!("há {}d", m / (24 * 60)),
         },
-        shells_clients: |n: usize| match n {
-            0 => "ninguém conectado".into(),
-            1 => "1 conectado".into(),
-            n => format!("{n} conectados"),
-        },
+        shells_unnamed: "sem nome",
         sessions_more: |count| format!("+{count} outras"),
         shells_ended: |count| {
             if count == 1 {

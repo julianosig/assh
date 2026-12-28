@@ -110,9 +110,11 @@ pub struct Ui {
     pub shells_failed: &'static str,
     pub shells_new: &'static str,
     pub shells_note: &'static str,
-    /// How long ago a shell started, from its minutes; `None` when unknown.
+    /// How long ago a shell started, short, from its minutes; `None` when
+    /// unknown.
     pub shells_age: fn(Option<u64>) -> String,
-    pub shells_clients: fn(usize) -> String,
+    /// What a shell with no title known here is called.
+    pub shells_unnamed: &'static str,
     /// The last row of a sessions column too short for all: how many more.
     pub sessions_more: fn(usize) -> String,
     pub shells_ended: fn(usize) -> String,

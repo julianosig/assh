@@ -1062,32 +1062,62 @@ fn distinct_part(name: &str, all: &[&str], room: usize) -> String {
     part
 }
 
-/// One shell in the list: when it started and who is on it, then its name,
-/// which tells apart two that started together. On a narrow screen the
-/// part of the name that differs from the others' stays, in half the row
-/// at most, and the rest is cut first.
+/// One shell in the list: how long ago it started, a bullet that is green
+/// while someone is on it, the title it had as a tab here or `unnamed`,
+/// then its name in grey, which tells apart two that started together. On
+/// a narrow screen the part of the name that differs from the others'
+/// stays, in half the row at most, and the title is cut first.
 fn shell_row(
-    name: &str,
-    clients: usize,
+    shell: &crate::remote::bootstrap::Shell,
+    (age_width, title_width): (usize, usize),
     all: &[&str],
     text: &Text,
     width: usize,
 ) -> Vec<Span<'static>> {
-    let about = format!(
-        "{} · {}",
-        (text.ui.shells_age)(opened_minutes(name, std::time::SystemTime::now())),
-        (text.ui.shells_clients)(clients)
+    let t = &text.ui;
+    // On a narrow screen the age gives way to what tells the shells apart.
+    let age = if width >= age_width + 3 + 14 {
+        let age = shell_age(shell, text);
+        format!("{age}{}", " ".repeat(age_width.saturating_sub(age.width())))
+    } else {
+        String::new()
+    };
+    // The bullet is green while someone is attached to it.
+    let dot = if shell.clients > 0 { GREEN } else { MUTED };
+    let (title, title_color) = match &shell.title {
+        Some(title) => (safe_text(title), TEXT),
+        None => (t.shells_unnamed.to_string(), MUTED),
+    };
+    let name = safe_text(&shell.name);
+    let head = age.width() + 3;
+    let dot_text = if age.is_empty() { "● " } else { " ● " };
+    let head = head - usize::from(age.is_empty());
+    let left = width.saturating_sub(head);
+    // The name whole when it fits beside the title; else the part of it
+    // that tells it from the others.
+    let code = if title.width() + 2 + name.width() <= left {
+        name
+    } else {
+        distinct_part(&name, all, (width / 2).max(10).min(left.saturating_sub(2)))
+    };
+    let room = left.saturating_sub(code.width() + 2);
+    // The names line up in a column after the titles.
+    let title = fit(&title, room);
+    let title = format!(
+        "{title}{}",
+        " ".repeat(title_width.min(room).saturating_sub(title.width()))
     );
-    let name = safe_text(name);
-    if about.width() + 2 + name.width() <= width {
-        return vec![span(about, TEXT), span(format!("  {name}"), MUTED)];
-    }
-    let part = distinct_part(&name, all, (width / 2).max(10).min(width.saturating_sub(2)));
-    let room = width.saturating_sub(part.width() + 2);
     vec![
-        span(fit(&about, room), TEXT),
-        span(format!("  {part}"), MUTED),
+        span(age, TEXT),
+        span(dot_text, dot),
+        span(title, title_color),
+        span(format!("  {code}"), MUTED),
     ]
+}
+
+/// How long ago `shell` started, short.
+fn shell_age(shell: &crate::remote::bootstrap::Shell, text: &Text) -> String {
+    (text.ui.shells_age)(opened_minutes(&shell.name, std::time::SystemTime::now()))
 }
 
 /// The frames of the spinner of a wait, one every [`SPIN_EVERY`].
@@ -1218,6 +1248,22 @@ fn picker_modal(picker: &Picker, text: &Text, frame: &mut Frame) {
     frame.render_widget(block, area);
     let row_width = (inner.width as usize).saturating_sub(4);
     let names: Vec<&str> = picker.shells.iter().map(|s| s.name.as_str()).collect();
+    // The ages line up in a column.
+    let age_width = picker
+        .shells
+        .iter()
+        .map(|shell| shell_age(shell, text).width())
+        .max()
+        .unwrap_or(0);
+    let title_width = picker
+        .shells
+        .iter()
+        .map(|shell| match &shell.title {
+            Some(title) => safe_text(title).width(),
+            None => t.shells_unnamed.width(),
+        })
+        .max()
+        .unwrap_or(0);
     let mut rows: Vec<Line> = Vec::with_capacity(picker.shells.len() + 1);
     // Row 0, a new session, only where a tab could open.
     for i in usize::from(!picker.new_allowed)..=picker.shells.len() {
@@ -1230,8 +1276,8 @@ fn picker_modal(picker: &Picker, text: &Text, frame: &mut Frame) {
         match i.checked_sub(1).and_then(|i| picker.shells.get(i)) {
             None => line.push(bold(fit(t.shells_new, row_width), TEXT)),
             Some(shell) => line.extend(shell_row(
-                &shell.name,
-                shell.clients,
+                shell,
+                (age_width, title_width),
                 &names,
                 text,
                 row_width,
@@ -1613,6 +1659,8 @@ mod tests {
             serde_json::from_value(serde_json::json!({ "name": name, "clients": clients })).unwrap()
         })
         .collect();
+        let mut shells = shells;
+        shells[0].title = Some("deploy".into());
         // The ends that differ: the seconds of the first two.
         let tails: Vec<String> = shells
             .iter()
@@ -1698,7 +1746,15 @@ mod tests {
                     }
                     if width >= 80 {
                         assert!(all.contains(&(t.shells_age)(Some(0))), "{at}\n{all}");
-                        assert!(all.contains(&(t.shells_clients)(2)), "{at}\n{all}");
+                        // A title known here, or none.
+                        assert!(
+                            all.contains("deploy") && all.contains(t.shells_unnamed),
+                            "{at}\n{all}"
+                        );
+                        assert!(
+                            !all.contains("attached") && !all.contains("conectad"),
+                            "{at}"
+                        );
                         assert!(all.contains(t.shells_note), "{at}\n{all}");
                         // The footer offers only the list's keys.
                         let footer = rows[usize::from(height) - 4..].join("\n");
