@@ -950,7 +950,7 @@ fn queries_reach_one_terminal_when_none_is_the_shell_size() {
     frame(
         &mut first.socket,
         b'i',
-        br#"printf '\033[>c\033]11;?\033\\\033[?2026$p\033[>1u\033[?1004h\033[<u\033[?1004l\033]52;c;dGVzdA==\007'; stty raw -echo; printf '\033[5;10H\033[6n\033[7;3H\033[6n\033[9;100Hx\033[6n'; r=$(dd bs=1 count=21 2>/dev/null); stty sane; echo; echo QUERIED-"$r" | tr -d '\033'
+        br#"printf '\033[>c\033]11;?\033\\\033[?2026$p\033[>1u\033[?1004l\033[>5u\033[<u\033[?1004h\033]52;c;dGVzdA==\007'; stty raw -echo; printf '\033[5;10H\033[6n\033[7;3H\033[6n\033[9;100Hx\033[6n'; r=$(dd bs=1 count=21 2>/dev/null); stty sane; echo; echo QUERIED-"$r" | tr -d '\033'
 "#,
     );
     let has = |shown: &Shown, sequence: &[u8]| {
@@ -960,11 +960,9 @@ fn queries_reach_one_terminal_when_none_is_the_shell_size() {
             .any(|window| window == sequence)
     };
     let queries = [&b"\x1b[>c"[..], b"\x1b]11;?\x1b\\", b"\x1b[?2026$p"];
+    // The modes as they stand after the read, not each change to them.
     let modes = [
-        &b"\x1b[>1u"[..],
-        b"\x1b[?1004h",
-        b"\x1b[<u",
-        b"\x1b[?1004l",
+        &b"\x1b[<99u\x1b[>1u\x1b[?1004h"[..],
         // A copy to the clipboard, as from an editor.
         b"\x1b]52;c;dGVzdA==\x1b\\",
     ];
@@ -1529,4 +1527,29 @@ fn a_terminal_that_falls_behind_skips_what_it_missed_but_no_line() {
         numbered.windows(2).all(|pair| pair[1] == pair[0] + 1),
         "{numbered:?}"
     );
+}
+
+/// A program that pops its keyboard flags and leaves the alternate screen
+/// in one go leaves a larger terminal with the shell's flags, not with
+/// the pop applied to the main screen after it was drawn.
+#[test]
+fn a_drawn_terminal_gets_the_keyboard_flags_of_the_screen_it_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let mut small = Shown::open(&runtime, "popped", 24, 80);
+    let mut large = Shown::open(&runtime, "popped", 30, 100);
+    frame(
+        &mut small.socket,
+        b'i',
+        b"printf '\\033[>1u\\033[?1049h\\033[>3uIN''-PROGRAM'; sleep 1; printf '\\033[<u\\033[?1049lLEFT''-PROGRAM'; sleep 5\n",
+    );
+    large.wait_for("IN-PROGRAM");
+    let started = large.raw.len();
+    large.wait_for("LEFT-PROGRAM");
+    let after = &large.raw[started..];
+    let text = String::from_utf8_lossy(after).into_owned();
+    let set = text.rfind("\x1b[<99u").expect(&text);
+    assert!(text[set..].starts_with("\x1b[<99u\x1b[>1u"), "{text:?}");
+    assert!(!text.contains("\x1b[<u"), "{text:?}");
 }

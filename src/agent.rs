@@ -387,8 +387,7 @@ impl RemoteSession {
     /// where the cursor is is answered here. They are drawn first, so that
     /// what is asked about is what they show.
     fn pass_on(&mut self) {
-        let mut passed = self.collect();
-        passed.modes.append(&mut passed.copies);
+        let passed = self.collect();
         // Those drawn before this read: drawing it may take one back to the
         // output as it comes, but only from the next read. One that fell
         // behind gets the modes when it catches up, and no question.
@@ -402,12 +401,23 @@ impl RemoteSession {
             .clients
             .iter()
             .any(|client| client.drawn.is_none() && !client.stale);
-        if passed.modes.is_empty()
+        if !passed.modes
+            && passed.copies.is_empty()
             && (raw || passed.queries.is_empty() && passed.answers.is_empty())
         {
             return;
         }
         self.draw();
+        // The modes as they stand, for the screen drawn: the operations
+        // that set them came in the read with the screen's change, before
+        // or after it, and would apply to the other screen if replayed.
+        let mut modes = Vec::new();
+        if passed.modes {
+            let alternate = self.parser.screen().alternate_screen();
+            modes.extend(self.stream.keyboard(alternate).as_bytes());
+            modes.extend(self.stream.focus().as_bytes());
+        }
+        modes.extend(&passed.copies);
         if !raw && !passed.answers.is_empty() {
             // Dropped if the shell's input is full, as no terminal would
             // answer it either.
@@ -418,7 +428,7 @@ impl RemoteSession {
             if !drawn.contains(&client.id) {
                 continue;
             }
-            let mut sent = passed.modes.clone();
+            let mut sent = modes.clone();
             // The one on the shell longest answers, so that one answer comes.
             if !raw && std::mem::take(&mut oldest) {
                 sent.extend(&passed.queries);
@@ -471,9 +481,9 @@ struct Events {
     /// Questions for the terminal (which terminal it is, its colours, its
     /// modes), whose answers come back as typed.
     queries: Vec<u8>,
-    /// Modes of the terminal itself: the kitty keyboard's and focus
-    /// reports.
-    modes: Vec<u8>,
+    /// Whether a program changed modes of the terminal itself: the kitty
+    /// keyboard's flags or focus reports, which `Stream` follows.
+    modes: bool,
     /// Answers the agent gives itself, from the screen when asked: where
     /// the cursor is, wherever the terminal draws it.
     answers: Vec<u8>,
@@ -540,12 +550,15 @@ impl vt100::Callbacks for Passed {
             | (Some(b'>'), None, 'q', _)
             | (Some(b'$'), None, 'p', _)
             | (Some(b'?'), Some(b'$'), 'p', _) => (&mut events.queries, params),
-            // The kitty keyboard's flags pushed, popped or set.
-            // (followed for later terminals in `Stream`).
-            (Some(b'>' | b'<' | b'='), None, 'u', _) => (&mut events.modes, params),
-            // Focus reports, among modes the screen does not keep.
+            // The kitty keyboard's flags pushed, popped or set, and focus
+            // reports, among modes the screen does not keep.
+            (Some(b'>' | b'<' | b'='), None, 'u', _) => {
+                events.modes = true;
+                return;
+            }
             (Some(b'?'), None, 'h' | 'l', _) if params.contains(&&[1004][..]) => {
-                (&mut events.modes, &[&[1004][..]][..])
+                events.modes = true;
+                return;
             }
             _ => return,
         };
