@@ -61,7 +61,6 @@ pub struct Keys {
 
 /// The dashboard.
 pub struct Ui {
-    pub title: &'static str,
     pub hosts_title: &'static str,
     pub servers_title: &'static str,
     pub tunnels_title: &'static str,

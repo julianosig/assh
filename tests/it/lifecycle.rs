@@ -1401,7 +1401,7 @@ fn a_paste_begun_at_the_lock_never_reaches_the_tab() {
     let mut workspace = Workspace::start_mode(dir.path(), true);
     workspace.wait_text("LOCKED");
     workspace.send(format!("{PASSWORD}\r\x1b[200~bad ").as_bytes());
-    workspace.wait_text("SSH WORKSPACE");
+    workspace.wait_text("0 fixture");
     workspace.send(b"rest\r\x1b[201~");
     workspace.wait_text("Tab 0 · 1 open");
     workspace.send(b"after\r");
@@ -1461,7 +1461,7 @@ fn a_paste_opener_split_while_the_password_is_checked_never_reaches_the_tab() {
     // Two bytes of the opener while the password is checked, the rest of
     // the paste once the lock has opened.
     workspace.send(b"\x1b[");
-    workspace.wait_text("SSH WORKSPACE");
+    workspace.wait_text("0 fixture");
     workspace.send(b"200~echo bad\r\x1b[201~");
     workspace.wait_text("Tab 0 · 1 open");
     workspace.send(b"after\r");

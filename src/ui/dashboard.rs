@@ -87,7 +87,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
         return;
     }
     let areas = Layout::vertical([
-        Constraint::Length(3),
+        Constraint::Length(2),
         Constraint::Min(4),
         Constraint::Length(5),
     ])
@@ -107,10 +107,15 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
         session.resize(inner.height, inner.width);
         frame.render_widget(block, areas[1]);
         render_terminal(frame, inner, session.parser.screen());
+        footer(app, frame, areas[2], false);
     } else {
-        dashboard(app, frame, areas[1]);
+        let divider = dashboard(app, frame, areas[1]);
+        footer(app, frame, areas[2], false);
+        // The divider meets the footer's line in a joint, not a gap.
+        if let Some(cell) = frame.buffer_mut().cell_mut((divider, areas[2].y)) {
+            cell.set_symbol("┴");
+        }
     }
-    footer(app, frame, areas[2], false);
     if let Some(prompt) = &app.port_prompt {
         modal(prompt, app.text, frame);
     }
@@ -171,12 +176,17 @@ fn visible_tabs(widths: &[usize], active: Option<usize>, room: usize) -> (usize,
     (start, end.max((start + 1).min(widths.len())))
 }
 
+/// The tabs, on the top row with a column of margin; the row below is left
+/// blank, so what follows does not touch them.
 fn header(app: &App, frame: &mut Frame, area: Rect) {
-    let block = panel(app.text.ui.title.into(), CYAN).border_style(Style::default().fg(CYAN));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = Rect {
+        x: area.x + 1,
+        width: area.width.saturating_sub(2),
+        height: area.height.min(1),
+        ..area
+    };
     if app.sessions.is_empty() {
-        let hint = span(format!(" {}", app.text.ui.sessions_empty), MUTED);
+        let hint = span(app.text.ui.sessions_empty, MUTED);
         frame.render_widget(Paragraph::new(Line::from(hint)), inner);
         return;
     }
@@ -228,7 +238,7 @@ fn header(app: &App, frame: &mut Frame, area: Rect) {
             title.clone(),
             style.add_modifier(Modifier::BOLD),
             *bg,
-            PANEL,
+            BG,
         ));
     }
     if end < tabs.len() {
@@ -247,13 +257,8 @@ fn section(title: String, color: Color, frame: &mut Frame, area: Rect) -> Rect {
     rows[1]
 }
 
-fn dashboard(app: &App, frame: &mut Frame, area: Rect) {
-    // One row of air under the header, as the panels' borders used to give.
-    let area = Rect {
-        y: area.y + 1,
-        height: area.height.saturating_sub(1),
-        ..area
-    };
+/// Draws the two columns; returns the divider's column.
+fn dashboard(app: &App, frame: &mut Frame, area: Rect) -> u16 {
     let cols = Layout::horizontal([
         Constraint::Percentage(30),
         Constraint::Length(2),
@@ -268,6 +273,7 @@ fn dashboard(app: &App, frame: &mut Frame, area: Rect) {
         cols[1],
     );
     tunnels(app, frame, cols[2]);
+    cols[1].x
 }
 
 fn hosts(app: &App, frame: &mut Frame, area: Rect) {
@@ -662,7 +668,7 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
 
 fn compact_workspace(app: &App, frame: &mut Frame, area: Rect) {
     let rows = Layout::vertical([
-        Constraint::Length(3),
+        Constraint::Length(2),
         Constraint::Min(1),
         Constraint::Length(4),
     ])
@@ -1058,7 +1064,7 @@ mod tests {
             app.active = Some(1);
             let rows = screen(&mut app, 32, 14);
             let word = format!(" · {}{RIGHT_CAP}", app.text.ui.badge_failed);
-            assert!(rows[1].contains(&word), "{lang:?}: {}", rows[1]);
+            assert!(rows[0].contains(&word), "{lang:?}: {}", rows[0]);
             for (width, height) in [(120, 30), (80, 24), (59, 19)] {
                 for active in [None, Some(0), Some(1)] {
                     app.active = active;
@@ -1066,13 +1072,13 @@ mod tests {
                     terminal.draw(|f| draw(&mut app, f)).unwrap();
                     let buffer = terminal.backend().buffer();
                     let row = (1..width - 1)
-                        .map(|x| buffer[(x, 1)].symbol())
+                        .map(|x| buffer[(x, 0)].symbol())
                         .collect::<String>();
                     let at = |label: &str| {
                         let found = row
                             .find(label)
                             .unwrap_or_else(|| panic!("{label} in {row}"));
-                        &buffer[(1 + row[..found].chars().count() as u16, 1)]
+                        &buffer[(1 + row[..found].chars().count() as u16, 0)]
                     };
                     // No dashboard tab and no bar between tabs; each tab has
                     // rounded ends.
@@ -1080,6 +1086,17 @@ mod tests {
                     assert!(!row.contains(app.text.keys.dashboard), "{row}");
                     assert_eq!(row.matches(LEFT_CAP).count(), 3, "{row}");
                     assert_eq!(row.matches(RIGHT_CAP).count(), 3, "{row}");
+                    // No box around them, and the rounded ends sit on the
+                    // screen's own background.
+                    let top = (0..width)
+                        .map(|x| buffer[(x, 0)].symbol())
+                        .collect::<String>();
+                    assert!(!top.contains('╭') && !top.contains('╮'), "{top}");
+                    for (x, cell) in (0..width).map(|x| (x, &buffer[(x, 0)])) {
+                        if [LEFT_CAP, RIGHT_CAP].contains(&cell.symbol()) {
+                            assert_eq!(cell.bg, BG, "cap at {x}");
+                        }
+                    }
                     // The failed tab keeps the word even with a long title.
                     for (label, color, i) in [
                         ("0 api", PURPLE, 0),
@@ -1116,11 +1133,11 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal.draw(|f| draw(&mut app, f)).unwrap();
         let buffer = terminal.backend().buffer();
-        let row = (0..80).map(|x| buffer[(x, 1)].symbol()).collect::<String>();
+        let row = (0..80).map(|x| buffer[(x, 0)].symbol()).collect::<String>();
         assert!(row.contains("11 server-number-11"), "{row}");
         // The hidden tabs on the left include a failed one: the marker is red.
         let marker = row.chars().position(|c| c == '‹').unwrap();
-        assert_eq!(buffer[(marker as u16, 1)].fg, RED, "{row}");
+        assert_eq!(buffer[(marker as u16, 0)].fg, RED, "{row}");
         assert!(!row.contains('›'), "{row}");
     }
 
@@ -1133,7 +1150,11 @@ mod tests {
             app.text = lang.text();
             let t = &app.text.ui;
             let rows = screen(&mut app, 120, 30);
-            let body = rows[3..25].join("\n");
+            let body = rows[1..25].join("\n");
+            // The tabs, a blank row, then the titles.
+            assert!(rows[0].contains("0 api"), "{}", rows[0]);
+            assert_eq!(rows[1].trim(), "", "{}", rows[1]);
+            assert!(rows[2].contains(t.servers_title) && rows[2].contains(t.tunnels_title));
             assert!(
                 body.contains(&format!(" {} · 2", t.servers_title)),
                 "{body}"
@@ -1147,12 +1168,32 @@ mod tests {
                 assert!(!body.contains(absent), "{absent:?} in\n{body}");
             }
             // One vertical line between the columns, on every body row.
-            let divider = rows[5].chars().position(|c| c == '│').unwrap();
-            for row in &rows[5..24] {
+            let divider = rows[2].chars().position(|c| c == '│').unwrap();
+            for row in &rows[2..25] {
                 assert_eq!(row.chars().nth(divider), Some('│'), "{row}");
             }
+            // It joins the footer's line, which runs from edge to edge.
+            assert_eq!(rows[25].chars().nth(divider), Some('┴'), "{}", rows[25]);
+            assert!(rows[25].starts_with('─') && rows[25].ends_with('─'));
             // The selected server is a rounded pill.
             assert!(body.contains(&format!("{LEFT_CAP}◆ dev")), "{body}");
+        }
+    }
+
+    #[test]
+    fn without_tabs_the_top_row_says_how_to_open_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = tabs_app(dir.path());
+        for lang in Lang::ALL {
+            app.text = lang.text();
+            for (width, height) in [(120, 30), (80, 24), (40, 14)] {
+                let rows = screen(&mut app, width, height);
+                // One column of margin, then the hint; a blank row below.
+                let hint = format!(" {}", app.text.ui.sessions_empty);
+                let shown = fit(&hint, usize::from(width) - 1);
+                assert!(rows[0].starts_with(&shown), "{lang:?} {width}: {}", rows[0]);
+                assert_eq!(rows[1].trim(), "", "{lang:?} {width}: {}", rows[1]);
+            }
         }
     }
 
@@ -1231,7 +1272,6 @@ mod tests {
             "Idioma: Português (Brasil)",
             "idioma: pt-BR",
             "SESSÕES",
-            "assh / WORKSPACE SSH",
         ] {
             assert!(
                 portuguese.contains(expected),
@@ -1359,7 +1399,7 @@ mod tests {
                     .iter()
                     .map(|c| c.symbol())
                     .collect::<String>();
-                assert!(text.contains(t.title), "{name}: missing header");
+                assert!(text.contains("0 API"), "{name}: missing tabs");
                 if name == "selected" {
                     assert!(text.contains("eveo:8080"));
                     assert!(text.contains("3/3"));
@@ -1492,13 +1532,13 @@ mod tests {
             // are ready to resume, in purple.
             let buffer = terminal.backend().buffer();
             let header = (0..100)
-                .map(|x| buffer[(x, 1)].symbol())
+                .map(|x| buffer[(x, 0)].symbol())
                 .collect::<String>();
             let failed = format!("1 easi-hetzner-failed · {}", text.ui.badge_failed);
             assert!(header.contains(&failed), "{header}");
             let color_of = |label: &str| {
                 let at = header.find(label).unwrap();
-                buffer[(header[..at].chars().count() as u16, 1)].fg
+                buffer[(header[..at].chars().count() as u16, 0)].fg
             };
             assert_eq!(color_of(&failed), RED);
             assert_eq!(color_of("0 easi"), PURPLE);

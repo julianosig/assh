@@ -42,7 +42,6 @@ pub static TEXT: Text = Text {
         language: "language",
     },
     ui: Ui {
-        title: "assh / SSH WORKSPACE",
         hosts_title: "HOSTS",
         servers_title: "SERVERS",
         tunnels_title: "TUNNELS",

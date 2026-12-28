@@ -8,7 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- A cleaner dashboard: the sessions are rounded tabs at the top (red with
+- A cleaner dashboard: the sessions are rounded tabs on the top row, with
+  no box or title around them (red with
   `failed` when one cannot reconnect, amber while it is checked), servers
   and tunnels are two plain columns with one line between them, and the
   summary boxes and the sessions list are gone. Leaving a tab says it was
