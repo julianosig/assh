@@ -105,7 +105,7 @@ struct RemoteSession {
     input: SyncSender<Vec<u8>>,
     child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
     pid: Option<u32>,
-    parser: vt100::Parser,
+    parser: vt100::Parser<Queries>,
     history: Vec<u8>,
     truncated: bool,
     clients: Vec<Client>,
@@ -164,7 +164,7 @@ impl RemoteSession {
             // first end any sequence a terminal was in the middle of, so
             // that the redraw is not read as part of it.
             let mut redraw = b"\x18\x1b\\\x1b[2J\x1b[H".to_vec();
-            redraw.extend(self.parser.screen().state_formatted().as_bytes());
+            redraw.extend(render(self.parser.screen(), None));
             if resized {
                 // A terminal that attaches later replays it with the rest.
                 self.keep(&redraw);
@@ -204,18 +204,37 @@ impl RemoteSession {
             let Some(drawn) = &mut client.drawn else {
                 return true;
             };
-            let diff = screen.state_diff(drawn);
+            let diff = render(screen, Some(drawn));
             if diff.is_empty() {
                 return true;
             }
             // One that cannot keep up is dropped, as for output.
-            if client.output.try_send(diff.into_bytes()).is_err() {
+            if client.output.try_send(diff).is_err() {
                 return false;
             }
             *drawn = screen.clone();
             true
         });
         if self.clients.len() != before {
+            self.fit();
+        }
+    }
+    /// Passes the terminal queries the shell sent (where the cursor is,
+    /// which terminal it is) to one terminal, whose answer goes back as
+    /// typed: with none getting the output as it comes, none would see
+    /// them. It is drawn first, so that the cursor it reports is the
+    /// shell's.
+    fn pass_queries(&mut self) {
+        let queries = std::mem::take(&mut self.parser.callbacks_mut().0);
+        if queries.is_empty() || self.clients.iter().any(|client| client.drawn.is_none()) {
+            return;
+        }
+        self.draw();
+        // The one on the shell longest answers, so that one answer comes.
+        if let Some(first) = self.clients.first()
+            && first.output.try_send(queries).is_err()
+        {
+            self.clients.remove(0);
             self.fit();
         }
     }
@@ -232,6 +251,138 @@ impl RemoteSession {
             self.truncated = true;
         }
     }
+}
+/// The queries a shell's programs send its terminal, collected while its
+/// output is read: see [`RemoteSession::pass_queries`].
+#[derive(Default)]
+struct Queries(Vec<u8>);
+/// The most bytes of queries kept from one read of the output.
+const QUERIES_LIMIT: usize = 4096;
+impl vt100::Callbacks for Queries {
+    fn unhandled_csi(
+        &mut self,
+        _: &mut vt100::Screen,
+        first: Option<u8>,
+        second: Option<u8>,
+        params: &[&[u16]],
+        last: char,
+    ) {
+        let query = matches!(
+            (first, second, last),
+            // Status and cursor reports, device attributes, the kitty
+            // keyboard flags, the terminal's version and mode reports.
+            (None | Some(b'?'), None, 'n')
+                | (None | Some(b'>' | b'='), None, 'c')
+                | (Some(b'?'), None, 'u')
+                | (Some(b'>'), None, 'q')
+                | (Some(b'$'), None, 'p')
+                | (Some(b'?'), Some(b'$'), 'p')
+        );
+        if !query {
+            return;
+        }
+        let marks = |range: std::ops::RangeInclusive<u8>| -> String {
+            [first, second]
+                .into_iter()
+                .flatten()
+                .filter(|byte| range.contains(byte))
+                .map(char::from)
+                .collect()
+        };
+        // A lone 0 is what no parameter means.
+        let params = match params {
+            [[0]] => String::new(),
+            params => params
+                .iter()
+                .map(|param| {
+                    param
+                        .iter()
+                        .map(u16::to_string)
+                        .collect::<Vec<_>>()
+                        .join(":")
+                })
+                .collect::<Vec<_>>()
+                .join(";"),
+        };
+        // Private marks such as `?` come before the parameters, the others
+        // such as `$` after them.
+        let query = format!(
+            "\x1b[{}{params}{}{last}",
+            marks(0x3c..=0x3f),
+            marks(0x20..=0x2f)
+        );
+        self.keep(query.as_bytes());
+    }
+    fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+        // A color asked for: `OSC 11 ; ?` for the background, `OSC 4 ; n ; ?`
+        // for one of the palette.
+        let [number, rest @ .., b"?"] = params else {
+            return;
+        };
+        let color = matches!(*number, b"4" | b"10" | b"11" | b"12");
+        if !color
+            || !rest
+                .iter()
+                .all(|param| param.iter().all(u8::is_ascii_digit))
+        {
+            return;
+        }
+        let mut query = b"\x1b]".to_vec();
+        query.extend(params.join(&b';'));
+        query.extend(b"\x1b\\");
+        self.keep(&query);
+    }
+}
+impl Queries {
+    fn keep(&mut self, query: &[u8]) {
+        if self.0.len() + query.len() <= QUERIES_LIMIT {
+            self.0.extend_from_slice(query);
+        }
+    }
+}
+/// The screen drawn on a terminal larger than the shell: from nothing, or
+/// with what changed since `before`. Every row is placed where it goes,
+/// as one the shell's width wraps would go on beside it on a wider
+/// terminal. Empty when nothing changed.
+fn render(screen: &vt100::Screen, before: Option<&vt100::Screen>) -> Vec<u8> {
+    use std::fmt::Write as _;
+    let (rows, cols) = screen.size();
+    let blank;
+    let (before, modes, mut out) = match before {
+        Some(before) => (before, screen.input_mode_diff(before), String::new()),
+        None => {
+            blank = vt100::Parser::new(rows, cols, 0);
+            let modes = screen.input_mode_formatted();
+            (
+                blank.screen(),
+                modes,
+                String::from("\x1b[?25l\x1b[0m\x1b[2J"),
+            )
+        }
+    };
+    for (row, line) in screen.rows_diff(before, 0, cols.get()).enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        if out.is_empty() {
+            // Hidden while it moves; the cursor's state below sets it.
+            out.push_str("\x1b[?25l");
+        }
+        let _ = write!(out, "\x1b[0m\x1b[{};1H{line}", row + 1);
+    }
+    let attributes = screen.attributes_formatted();
+    if out.is_empty()
+        && modes.is_empty()
+        && screen.cursor_position() == before.cursor_position()
+        && screen.hide_cursor() == before.hide_cursor()
+        && attributes == before.attributes_formatted()
+    {
+        return vec![];
+    }
+    out.push_str(&modes);
+    out.push_str(&attributes);
+    out.push_str(&screen.cursor_state_formatted());
+    out.into_bytes()
 }
 impl Drop for RemoteSession {
     fn drop(&mut self) {
@@ -288,7 +439,12 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
         child: Some(child),
         // No scrollback: the history replays the lines gone, and the screen
         // is copied for each terminal drawn from it.
-        parser: crate::terminal::parser::with_scrollback(rows, cols, 0),
+        parser: vt100::Parser::new_with_callbacks(
+            rows.try_into()?,
+            cols.try_into()?,
+            0,
+            Queries::default(),
+        ),
         history: vec![],
         truncated: false,
         clients: vec![],
@@ -309,6 +465,7 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
             let Ok(mut state) = output.lock() else { return };
             state.parser.process(&buf[..n]);
             state.keep(&buf[..n]);
+            state.pass_queries();
             if !state.changed && state.clients.iter().any(|client| client.drawn.is_some()) {
                 state.changed = true;
                 woken.notify_one();
@@ -324,6 +481,8 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
             }
         }
         let child = if let Ok(mut state) = output.lock() {
+            // What the shell printed last is shown before it ends.
+            state.draw();
             state.ended = true;
             state.clients.clear();
             woken.notify_one();

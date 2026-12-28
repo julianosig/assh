@@ -118,7 +118,9 @@ session).
   one is drawn from the shell's screen, as tmux and zellij do, with what
   changed at most every 20 ms, so what a full-screen program draws lands
   in the same place on both. Your scrollback in a larger window keeps
-  only what was there before. When the size changes, every terminal is
+  only what was there before. When no window is the shell's size, a
+  program's questions to the terminal (where the cursor is, its colours)
+  go to the one on the shell longest, so that one answer comes back. When the size changes, every terminal is
   drawn again. This needs the agent on the server to be 0.1.5 or later:
   one that was already running keeps its old behaviour until it
   restarts, which ends its sessions. `Ctrl+B` `x` closes only your tab, and the

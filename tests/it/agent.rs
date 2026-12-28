@@ -796,6 +796,9 @@ fn a_paste_into_a_program_that_is_not_reading_blocks_nothing_else() {
 struct Shown {
     socket: UnixStream,
     parser: vt100::Parser,
+    /// Every byte it got.
+    raw: Vec<u8>,
+    closed: bool,
 }
 impl Shown {
     fn open(runtime: &Path, name: &str, rows: u16, cols: u16) -> Self {
@@ -808,14 +811,19 @@ impl Shown {
         Self {
             socket,
             parser: vt100::Parser::new(rows.try_into().unwrap(), cols.try_into().unwrap(), 0),
+            raw: vec![],
+            closed: false,
         }
     }
     /// Takes what has arrived.
     fn read(&mut self) {
         let mut buf = [0; 65536];
-        while let Ok(n) = self.socket.read(&mut buf) {
-            assert!(n > 0, "the agent closed the connection");
+        while !self.closed
+            && let Ok(n) = self.socket.read(&mut buf)
+        {
+            self.closed = n == 0;
             self.parser.process(&buf[..n]);
+            self.raw.extend(&buf[..n]);
         }
     }
     /// Its rows within the first `rows` and `cols`.
@@ -838,28 +846,119 @@ fn a_terminal_larger_than_its_shell_shows_the_shell_screen() {
     frame(
         &mut small.socket,
         b'i',
-        b"clear; i=0; while [ $i -lt 50 ]; do i=$((i+1)); echo line$i; done; printf '\\033[1;1HTOP\\033[30;1HBOT'; sleep 5\n",
+        // Line 45 is longer than the shell is wide, and wraps.
+        b"clear; i=0; while [ $i -lt 50 ]; do i=$((i+1)); echo line$i; [ $i = 45 ] && printf '%0150d\\n' 0; done; printf '\\033[1;1HTOP\\033[30;1HBOT'; sleep 5\n",
     );
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        small.read();
-        large.read();
-        let shell = small.rows(30, 100);
-        let shown = large.rows(30, 100);
-        if shell[0].starts_with("TOP") && shell[29].starts_with("BOT") && shown == shell {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the larger terminal shows\n{}\ninstead of\n{}",
-            shown.join("\n"),
-            shell.join("\n")
-        );
-    }
+    let shell = same_screen(&mut small, &mut large, |shell| {
+        shell[0].starts_with("TOP") && shell[29].starts_with("BOT")
+    });
+    assert!(shell.iter().any(|row| row == &"0".repeat(100)), "{shell:?}");
     // Below and beside the shell's screen it shows nothing.
     let shown = large.rows(40, 120);
     assert!(
         shown[30..].iter().all(|row| row.trim().is_empty()),
         "{shown:?}"
     );
+    // One that comes later is drawn whole the same way.
+    let mut late = Shown::open(&runtime, "mirror", 40, 120);
+    same_screen(&mut small, &mut late, |shell| shell[0].starts_with("TOP"));
+}
+
+/// Waits until `shown` shows, within the shell's 30 rows and 100 columns,
+/// what `shell` shows, once that is `ready`; returns it.
+fn same_screen(
+    shell: &mut Shown,
+    shown: &mut Shown,
+    ready: impl Fn(&[String]) -> bool,
+) -> Vec<String> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        shell.read();
+        shown.read();
+        let expected = shell.rows(30, 100);
+        let got = shown.rows(30, 100);
+        if ready(&expected) && got == expected {
+            return expected;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the larger terminal shows\n{}\ninstead of\n{}",
+            got.join("\n"),
+            expected.join("\n")
+        );
+    }
+}
+
+/// With no terminal the shell's size, a program's questions to the
+/// terminal (where the cursor is, which terminal it is) still reach one,
+/// and one only, so that one answer comes back.
+#[test]
+fn queries_reach_one_terminal_when_none_is_the_shell_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    // Crossed: the shell takes 30 rows and 100 columns, neither's size.
+    let mut first = Shown::open(&runtime, "queried", 30, 120);
+    // On it first, so that it is the one that answers.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while clients(&runtime, "queried") != 1 {
+        assert!(Instant::now() < deadline, "the first never attached");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let mut second = Shown::open(&runtime, "queried", 40, 100);
+    frame(
+        &mut first.socket,
+        b'i',
+        br"printf '\033[6n\033[>c\033]11;?\033\\\033[?2026$p'; echo QUERIED''-DONE
+",
+    );
+    let has = |shown: &Shown, query: &[u8]| shown.raw.windows(query.len()).any(|w| w == query);
+    let queries = [
+        &b"\x1b[6n"[..],
+        b"\x1b[>c",
+        b"\x1b]11;?\x1b\\",
+        b"\x1b[?2026$p",
+    ];
+    // The queries come once the screen before them was drawn, and the
+    // command's end after them: both have it drawn once all are passed.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let done = |shown: &Shown| shown.parser.screen().contents().contains("QUERIED-DONE");
+    while !(done(&first) && done(&second) && queries.iter().all(|query| has(&first, query))) {
+        let text = String::from_utf8_lossy(&first.raw).into_owned();
+        assert!(
+            Instant::now() < deadline,
+            "the queries never reached the first: {text:?}"
+        );
+        first.read();
+        second.read();
+    }
+    // The other one gets the screen alone, the command's end included.
+    second.read();
+    for query in queries {
+        let text = String::from_utf8_lossy(query);
+        assert!(!has(&second, query), "{text:?} reached both");
+    }
+}
+
+/// What the shell prints just before it ends reaches a larger terminal too.
+#[test]
+fn a_larger_terminal_gets_the_last_output_of_a_shell_that_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let mut small = Shown::open(&runtime, "ending", 30, 100);
+    let mut large = Shown::open(&runtime, "ending", 40, 120);
+    frame(
+        &mut small.socket,
+        b'i',
+        b"printf 'LAST''-WORDS'; kill -9 $$\n",
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !large.closed {
+        assert!(Instant::now() < deadline, "the shell never ended");
+        large.read();
+    }
+    let shown = large.parser.screen().contents();
+    assert!(shown.contains("LAST-WORDS"), "{shown}");
+    drop(small);
 }
