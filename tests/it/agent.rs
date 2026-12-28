@@ -565,6 +565,10 @@ fn the_daemon_applies_the_typing_connections_size_with_its_keys() {
         let mut socket = connect(&runtime);
         let spec = serde_json::json!({ "name": "sized", "rows": rows, "cols": cols });
         frame(&mut socket, b'a', spec.to_string().as_bytes());
+        // A wrong size must fail the wait, not hang it.
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         socket
     };
     let mut small = open(24, 80);

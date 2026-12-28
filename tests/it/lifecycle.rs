@@ -2060,11 +2060,27 @@ fn a_command_typed_right_after_a_resize_sees_the_new_size() {
     struct Daemon(std::path::PathBuf);
     impl Drop for Daemon {
         fn drop(&mut self) {
-            let _ = Command::new(env!("CARGO_BIN_EXE_assh"))
-                .args(["agent", "--runtime"])
-                .arg(&self.0)
-                .args(["kill", "x"])
-                .output();
+            // Every shell it holds is ended and reaped by it first.
+            let agent = |args: &[&str]| {
+                Command::new(env!("CARGO_BIN_EXE_assh"))
+                    .args(["agent", "--runtime"])
+                    .arg(&self.0)
+                    .args(args)
+                    .output()
+            };
+            let listed = agent(&["list"])
+                .ok()
+                .and_then(|out| serde_json::from_slice::<serde_json::Value>(&out.stdout).ok());
+            for shell in listed
+                .as_ref()
+                .and_then(|l| l.as_array())
+                .into_iter()
+                .flatten()
+            {
+                if let Some(name) = shell["name"].as_str() {
+                    let _ = agent(&["kill", name]);
+                }
+            }
             if let Ok(pid) = fs::read_to_string(self.0.join("agent.pid")) {
                 let _ = Command::new("/bin/kill").arg(pid.trim()).status();
             }
