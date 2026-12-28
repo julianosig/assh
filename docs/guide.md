@@ -55,8 +55,9 @@ The dashboard has the ASSH name on top, when the window has at least 24
 rows, and three columns under it: the servers in your `~/.ssh/config`
 (including `Include` files; patterns such as `Host *.company` are skipped),
 your sessions, and your ports, sorted by server. Under a hundred columns
-the sessions sit under the servers. Each column shows its keys under its
-title. Pick a server and press **Enter**.
+the sessions sit under the servers. Each column's title says which row is
+selected out of how many (`3/15`, or `0/0` when empty), and its keys sit
+under it. Pick a server and press **Enter**.
 
 `←` and `→` move between the columns, `↑` and `↓` within one; an arrow
 marks the selected row of the column you are in. Each port shows its local

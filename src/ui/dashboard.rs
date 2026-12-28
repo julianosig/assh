@@ -215,7 +215,11 @@ fn sessions_lines(app: &App, width: usize) -> Vec<Line<'static>> {
         &[]
     };
     section_lines(
-        format!("{} · {}", t.sessions_title, app.sessions.len()),
+        format!(
+            "{} · {}",
+            t.sessions_title,
+            position(app.selected_session, app.sessions.len())
+        ),
         PURPLE,
         keys,
         width,
@@ -409,6 +413,13 @@ fn header(app: &App, frame: &mut Frame, area: Rect) {
     frame.render_widget(Paragraph::new(Line::from(line)), inner);
 }
 
+/// Where the selection is in a list of `len`, as a column's title shows it:
+/// `3/15`, counted from one, and `0/0` for an empty list. A selection left
+/// past the end by a list that shrank counts as the last.
+fn position(selected: usize, len: usize) -> String {
+    format!("{}/{len}", selected.saturating_add(1).min(len))
+}
+
 /// A column with its title and keys on top, in `height` rows so that the
 /// columns side by side start their lists on the same row, and one blank
 /// row under them; returns the rows below.
@@ -503,7 +514,8 @@ fn hosts_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     } else {
         &[]
     };
-    section_lines(format!("{label} · {}", app.hosts.len()), CYAN, keys, width)
+    let title = format!("{label} · {}", position(app.selected_host, app.hosts.len()));
+    section_lines(title, CYAN, keys, width)
 }
 
 /// The servers, one a row; `inner` is the column under its heading.
@@ -550,14 +562,9 @@ fn tunnels_lines(app: &App, width: usize) -> Vec<Line<'static>> {
         &[]
     };
     let title = format!(
-        "{} · {}/{}",
+        "{} · {}",
         t.tunnels_title,
-        if app.tunnels.is_empty() {
-            0
-        } else {
-            app.selected_tunnel + 1
-        },
-        app.tunnels.len()
+        position(app.selected_tunnel, app.tunnels.len())
     );
     let mut lines = section_lines(title, GREEN, keys, width);
     lines.extend(
@@ -1424,8 +1431,8 @@ mod tests {
             };
             assert!(at(t.servers_title) < at(t.sessions_title));
             assert!(at(t.sessions_title) < at(t.tunnels_title));
-            assert!(rows[top].contains(&format!(" {} · 2", t.servers_title)));
-            assert!(rows[top].contains(&format!("{} · 1", t.sessions_title)));
+            assert!(rows[top].contains(&format!(" {} · 1/2", t.servers_title)));
+            assert!(rows[top].contains(&format!("{} · 1/1", t.sessions_title)));
             assert!(rows[top].contains(&format!("{} · 0/0", t.tunnels_title)));
             // The titles stand alone; each column's keys start on the row
             // under its title.
@@ -1507,6 +1514,62 @@ mod tests {
             let rows = screen(&mut app, 120, 30);
             assert!(!rows.iter().any(|r| r.contains(&first)));
             app.active = None;
+        }
+    }
+
+    #[test]
+    fn every_title_counts_the_selected_row_and_the_rows() {
+        assert_eq!(position(0, 0), "0/0");
+        assert_eq!(position(0, 15), "1/15");
+        assert_eq!(position(14, 15), "15/15");
+        // A list that shrank under the selection, or a stale index.
+        assert_eq!(position(20, 15), "15/15");
+        assert_eq!(position(usize::MAX, 3), "3/3");
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = tabs_app(dir.path());
+        app.sessions = vec![
+            tab("api", SessionStatus::Saved),
+            tab("db", SessionStatus::Saved),
+        ];
+        app.tunnels = vec![ManagedTunnel::mirror(SavedTunnel {
+            host: "eveo".into(),
+            remote_port: 80,
+            local_port: None,
+            first_local_port: None,
+            enabled: true,
+        })];
+        for lang in Lang::ALL {
+            app.text = lang.text();
+            let t = &app.text.ui;
+            for (width, height) in [(120, 30), (99, 30), (60, 20)] {
+                app.selected_host = 1;
+                app.selected_session = 5;
+                app.selected_tunnel = 3;
+                let text = screen(&mut app, width, height).join("\n");
+                // HOSTS stands for SERVERS in a narrow column.
+                let servers = if width < 100 && width * 30 / 100 < 24 {
+                    t.hosts_title
+                } else {
+                    t.servers_title
+                };
+                for title in [
+                    format!("{servers} · 2/2"),
+                    format!("{} · 2/2", t.sessions_title),
+                    format!("{} · 1/1", t.tunnels_title),
+                ] {
+                    assert!(
+                        text.contains(&title),
+                        "{lang:?} {width}: {title} in\n{text}"
+                    );
+                }
+            }
+            let sessions = std::mem::take(&mut app.sessions);
+            let text = screen(&mut app, 120, 30).join("\n");
+            assert!(
+                text.contains(&format!("{} · 0/0", t.sessions_title)),
+                "{text}"
+            );
+            app.sessions = sessions;
         }
     }
 
