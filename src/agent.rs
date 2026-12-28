@@ -133,25 +133,48 @@ impl RemoteSession {
     /// change. After a change every terminal is drawn again from the screen
     /// as it is now, as each was drawing the old size its own way.
     fn fit(&mut self) {
-        let Some(rows) = self.clients.iter().map(|client| client.size.0).min() else {
-            return;
-        };
-        let cols = self
-            .clients
-            .iter()
-            .map(|client| client.size.1)
-            .min()
-            .unwrap_or(self.size.1);
-        if (rows, cols) == self.size || self.resize((rows, cols)).is_err() {
+        loop {
+            let Some(rows) = self.clients.iter().map(|client| client.size.0).min() else {
+                return;
+            };
+            let cols = self
+                .clients
+                .iter()
+                .map(|client| client.size.1)
+                .min()
+                .unwrap_or(self.size.1);
+            if (rows, cols) == self.size || self.resize((rows, cols)).is_err() {
+                return;
+            }
+            // Sent under the lock the shell's output takes, so it comes
+            // before whatever the shell draws at the new size. CAN and ST
+            // first end any sequence a terminal was in the middle of, so
+            // that the redraw is not read as part of it.
+            let mut screen = b"\x18\x1b\\\x1b[2J\x1b[H".to_vec();
+            screen.extend(self.parser.screen().state_formatted().as_bytes());
+            // A terminal that attaches later replays it with the rest.
+            self.keep(&screen);
+            // One that cannot take it is dropped, as for output; the size
+            // may then change again.
+            let before = self.clients.len();
+            self.clients
+                .retain(|client| client.output.try_send(screen.clone()).is_ok());
+            if self.clients.len() == before {
+                return;
+            }
+        }
+    }
+    /// Keeps `bytes` in the history a terminal that attaches replays, as
+    /// long as it fits; past that, the screen alone is replayed.
+    fn keep(&mut self, bytes: &[u8]) {
+        if self.truncated {
             return;
         }
-        // Sent under the lock the shell's output takes, so it comes before
-        // whatever the shell draws at the new size.
-        let mut screen = b"\x1b[2J\x1b[H".to_vec();
-        screen.extend(self.parser.screen().state_formatted().as_bytes());
-        for client in &self.clients {
-            // One that cannot take it is dropped by the next output.
-            let _ = client.output.try_send(screen.clone());
+        if self.history.len() + bytes.len() <= HISTORY_LIMIT {
+            self.history.extend_from_slice(bytes);
+        } else {
+            self.history.clear();
+            self.truncated = true;
         }
     }
 }
@@ -210,14 +233,7 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
             }
             let Ok(mut state) = output.lock() else { return };
             state.parser.process(&buf[..n]);
-            if !state.truncated {
-                if state.history.len() + n <= HISTORY_LIMIT {
-                    state.history.extend_from_slice(&buf[..n]);
-                } else {
-                    state.history.clear();
-                    state.truncated = true;
-                }
-            }
+            state.keep(&buf[..n]);
             // A stalled client is disconnected instead of blocking every PTY or losing bytes.
             let before = state.clients.len();
             state

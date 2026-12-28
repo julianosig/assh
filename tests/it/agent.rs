@@ -606,14 +606,23 @@ fn the_daemon_sizes_a_shell_to_the_smallest_of_its_connections() {
     ask(&mut tall, "T0", "40 100");
     let mut wide = open(30, 120);
     ask(&mut wide, "W0", "30 100");
-    // The size changed: the one already on it is drawn again from scratch.
-    read_until(&mut tall, b"\x1b[2J\x1b[H");
+    // The size changed: the one already on it is drawn again from scratch,
+    // after whatever sequence it was in the middle of is ended.
+    const REDRAW: &[u8] = b"\x18\x1b\\\x1b[2J\x1b[H";
+    read_until(&mut tall, REDRAW);
     ask(&mut tall, "T1", "30 100");
     // A size from one, smaller in rows and larger in columns.
     frame(&mut wide, b'r', &[0, 20, 0, 150]);
+    read_until(&mut tall, REDRAW);
     ask(&mut tall, "T2", "20 100");
     frame(&mut tall, b'r', &[0, 50, 0, 90]);
+    read_until(&mut wide, REDRAW);
     ask(&mut wide, "W1", "20 90");
+    // One that attaches at that size later replays the redraws too.
+    let mut late = open(20, 90);
+    read_until(&mut late, REDRAW);
+    ask(&mut late, "L0", "20 90");
+    drop(late);
     drop(wide);
     let deadline = Instant::now() + Duration::from_secs(10);
     while clients(&runtime, "sized") != 1 {
@@ -639,7 +648,24 @@ fn attach_sends_a_size_only_when_it_changed_and_before_the_next_keys() {
     // A daemon of our own that records the frames it gets.
     let listener = std::os::unix::net::UnixListener::bind(runtime.join("agent.sock")).unwrap();
     let mut terminal = Terminal::attach(&runtime, dir.path(), 24, 80);
-    let (mut socket, _) = listener.accept().unwrap();
+    // Bounded: an attach that fails before connecting fails the test.
+    listener.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut socket = loop {
+        match listener.accept() {
+            Ok((socket, _)) => break socket,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "attach never connected");
+                assert!(
+                    terminal.child.try_wait().unwrap().is_none(),
+                    "attach exited before connecting"
+                );
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => panic!("{error}"),
+        }
+    };
+    socket.set_nonblocking(false).unwrap();
     socket
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
