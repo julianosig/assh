@@ -483,12 +483,16 @@ impl Footer {
         out.push(b'[');
         out.extend(sequence);
         if last == b'm' {
-            if body.is_empty() || body == b"0" {
+            // One that starts with a reset, as `0;32m` does, replaces all
+            // that came before it.
+            if body.is_empty() || body == b"0" || body.starts_with(b"0;") || body.starts_with(b";")
+            {
                 self.sgr.clear();
             }
             self.sgr.extend(b"\x1b[");
             self.sgr.extend(sequence);
-            if self.sgr.len() > 65536 {
+            // Past that, what the screen knows of them stands for them.
+            if self.sgr.len() > SGR_LIMIT {
                 self.sgr = screen.attributes_formatted().into_bytes();
             }
         }
@@ -977,6 +981,9 @@ fn header_rows(rows: u16, chrome: Chrome) -> u16 {
 }
 /// The selected tab's colours, and the others': the dashboard's purple and
 /// grey on the terminal's own background.
+/// The most bytes of the program's SGR kept to set them again after the
+/// chrome is drawn.
+const SGR_LIMIT: usize = 4096;
 const TAB_SELECTED: &[u8] = b"\x1b[0;1;38;5;141m";
 const TAB_OTHER: &[u8] = b"\x1b[0;38;5;245m";
 /// The fewest rows a terminal needs for the gauges to get a row.
@@ -1341,6 +1348,22 @@ mod tests {
         f.draw(l.screen(), "eveo", &Notice::ok("other"), false, &mut output)
             .unwrap();
         assert!(!output.is_empty());
+    }
+    #[test]
+    fn colours_set_with_a_reset_first_replace_those_before() {
+        let (mut f, mut l, _) = setup();
+        let mut output = vec![];
+        for _ in 0..1000 {
+            f.output(b"\x1b[0;32mgreen\x1b[;1mbold", &mut l, &mut output)
+                .unwrap();
+        }
+        f.output(b"\x1b[9m", &mut l, &mut output).unwrap();
+        assert_eq!(f.sgr, b"\x1b[;1m\x1b[9m");
+        // A long run with no reset in it is bounded.
+        for _ in 0..1000 {
+            f.output(b"\x1b[32m\x1b[1m", &mut l, &mut output).unwrap();
+        }
+        assert!(f.sgr.len() <= SGR_LIMIT + 16, "{}", f.sgr.len());
     }
     #[test]
     fn owned_screen_survives_remote_screen_and_mouse_mode_changes() {
