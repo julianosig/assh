@@ -2274,7 +2274,7 @@ mod tests {
             };
             for (name, failed) in [
                 ("easi", false),
-                ("easi-hetzner-failed", true),
+                ("web-02-failed", true),
                 ("eveo", false),
             ] {
                 let mut session = Session::new(SavedSession {
@@ -2298,7 +2298,7 @@ mod tests {
             assert_eq!(app.active, Some(2));
             let saved = app.store.load().unwrap();
             assert_eq!(saved.len(), 3);
-            assert_eq!(saved[1].title.as_deref(), Some("easi-hetzner-failed"));
+            assert_eq!(saved[1].title.as_deref(), Some("web-02-failed"));
             assert!(app.message.is_empty(), "{}", app.message);
             app.active = None;
             let mut terminal = Terminal::new(TestBackend::new(160, 30)).unwrap();
@@ -2317,7 +2317,7 @@ mod tests {
                 let at = rows[y].find(label).unwrap();
                 buffer[(rows[y][..at].chars().count() as u16, y as u16)].fg
             };
-            let failed = format!("1  easi-hetzner-failed  {}", text.ui.badge_failed);
+            let failed = format!("1  web-02-failed  {}", text.ui.badge_failed);
             assert!(rows.iter().any(|r| r.contains(&failed)), "{rows:#?}");
             assert_eq!(color_of(&format!("■ {failed}")), RED);
             let y = rows.iter().position(|r| r.contains(&failed)).unwrap();
