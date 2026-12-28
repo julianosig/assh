@@ -282,29 +282,7 @@ async fn run_inner(
     footer.own_screen(session.parser.screen(), &mut output)?;
     footer.reserve(session.parser.screen(), &mut output)?;
     if restoring {
-        // The screen, then what it keeps to itself, and the modes of the
-        // terminal a program set; then the sequence or character the output
-        // ends in the middle of, so that what comes next ends it here too.
-        // A throwaway parser takes them: the real one, with its scrollback,
-        // has them already.
-        let screen = session.parser.screen();
-        let alternate = screen.alternate_screen();
-        let mut parser = crate::terminal::parser::new_parser(footer.content_rows(), cols);
-        let mut stream = crate::terminal::stream::Stream::default();
-        let mut restored = screen.state_formatted().into_bytes();
-        restored.extend(crate::terminal::stream::raw_state(
-            screen,
-            session.stream.margins(alternate),
-        ));
-        footer.output(&restored, &mut parser, &mut stream, &mut output)?;
-        output.extend(session.stream.keyboard(alternate).as_bytes());
-        output.extend(session.stream.focus().as_bytes());
-        footer.output(
-            session.stream.unfinished(),
-            &mut parser,
-            &mut stream,
-            &mut output,
-        )?;
+        footer.bring_back(session.parser.screen(), &session.stream, &mut output)?;
     }
     let mut status = if restoring {
         Notice::ok(t.resumed)

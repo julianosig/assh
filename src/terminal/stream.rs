@@ -249,6 +249,14 @@ fn kitty(stack: &mut Vec<u16>, mark: u8, params: &[u16]) {
         }
     }
 }
+/// What sets `margins`' region; nothing for the whole screen.
+pub fn margins(margins: Margins) -> Vec<u8> {
+    match margins.region {
+        Some((top, 0)) => format!("\x1b[{top}r").into_bytes(),
+        Some((top, bottom)) => format!("\x1b[{top};{bottom}r").into_bytes(),
+        None => vec![],
+    }
+}
 /// What gives a terminal that shows `screen` and takes the output as it
 /// comes next what the screen keeps to itself: the cursor a program saved,
 /// the margins and origin mode, with the cursor put back where it is.
@@ -267,17 +275,8 @@ pub fn raw_state(screen: &vt100::Screen, margins: Margins) -> Vec<u8> {
     // Setting the margins moves the cursor too, which goes back where
     // it was as the screen's own state puts it, waiting to wrap at the
     // end of a full line included.
-    let top = match margins.region {
-        Some((top, 0)) => {
-            out.extend(format!("\x1b[{top}r").as_bytes());
-            top
-        }
-        Some((top, bottom)) => {
-            out.extend(format!("\x1b[{top};{bottom}r").as_bytes());
-            top
-        }
-        None => 1,
-    };
+    out.extend(self::margins(margins));
+    let top = margins.region.map_or(1, |(top, _)| top);
     out.extend(b"\x1b[0m");
     out.extend(screen.cursor_state_formatted().as_bytes());
     out.extend(screen.attributes_formatted().as_bytes());

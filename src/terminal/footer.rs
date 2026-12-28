@@ -176,6 +176,38 @@ impl Footer {
     }
     /// Keep the physical alternate screen owned by assh, including when a
     /// remote application enters or leaves its own logical alternate screen.
+    /// Brings the terminal back to a tab's shell, which shows `screen` and
+    /// whose output `stream` followed: the screen it is on, the screen,
+    /// what it keeps to itself, and the modes of the terminal a program
+    /// set; then the sequence or character the output ends in the middle
+    /// of, so that what comes next ends it here too. A throwaway parser
+    /// takes them: the real one, with its scrollback, has them already.
+    pub fn bring_back(
+        &mut self,
+        screen: &vt100::Screen,
+        stream: &Stream,
+        out: &mut Vec<u8>,
+    ) -> io::Result<()> {
+        let alternate = screen.alternate_screen();
+        let mut parser = crate::terminal::parser::new_parser(self.content_rows(), self.cols);
+        let mut scratch = Stream::default();
+        let mut restored = Vec::new();
+        // The main screen's margins, then the alternate one, which the
+        // screen's own state does not change to.
+        if alternate {
+            restored.extend(crate::terminal::stream::margins(stream.margins(false)));
+            restored.extend(b"\x1b[?1049h");
+        }
+        restored.extend(screen.state_formatted().into_bytes());
+        restored.extend(crate::terminal::stream::raw_state(
+            screen,
+            stream.margins(alternate),
+        ));
+        self.output(&restored, &mut parser, &mut scratch, out)?;
+        out.extend(stream.keyboard(alternate).as_bytes());
+        out.extend(stream.focus().as_bytes());
+        self.output(stream.unfinished(), &mut parser, &mut scratch, out)
+    }
     pub fn own_screen(&mut self, screen: &vt100::Screen, out: &mut impl Write) -> io::Result<()> {
         self.owned_screen = true;
         out.write_all(b"\x1b[?1049h\x1b[?1007l\x1b[2J\x1b[H")?;
@@ -1406,6 +1438,25 @@ mod tests {
             .unwrap();
         let left = String::from_utf8_lossy(&left);
         assert!(left.ends_with("\x1b[<99u\x1b[>1u"), "{left:?}");
+    }
+    #[test]
+    fn a_tab_brought_back_on_the_alternate_screen_keeps_both_screens_apart() {
+        let (mut f, mut l, _) = setup();
+        let mut stream = Stream::default();
+        let mut out = Vec::new();
+        let program = b"\x1b[?1049h\x1b[5;10rIN-PROGRAM";
+        l.process(program);
+        stream.feed(program);
+        f.own_screen(l.screen(), &mut out).unwrap();
+        f.bring_back(l.screen(), &stream, &mut out).unwrap();
+        assert_eq!(f.alternate, 1);
+        let main = f.margins[0];
+        assert_eq!((main.top, main.bottom), (1, f.content_rows()));
+        // The program leaves: the shell scrolls in all of its rows.
+        f.output(b"\x1b[?1049l", &mut l, &mut stream, &mut out)
+            .unwrap();
+        let main = f.margins[0];
+        assert_eq!((main.top, main.bottom), (1, f.content_rows()));
     }
     #[test]
     fn owned_screen_survives_remote_screen_and_mouse_mode_changes() {
