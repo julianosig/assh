@@ -1820,7 +1820,12 @@ pub async fn run(
                             app.select_by_number(index, typed_enter);
                             carry_rest(&mut app, &mut decoder, rest);
                         }
-                        Ok(_) => app.active = None,
+                        Ok(_) => {
+                            app.active = None;
+                            // The tab list is the header now: the notice
+                            // says the tab was kept, and how.
+                            app.message = app.sessions[i].status.text(app.text);
+                        }
                         Err(error) => {
                             failed_to_open(&mut app, &mut decoder,
                                 i,

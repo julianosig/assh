@@ -458,7 +458,7 @@ fn entering_the_password_in_the_dashboard_brings_the_backup_up_to_date() {
     workspace.send(b"b");
     workspace.wait_text("BACKUP");
     workspace.send(b"\x1b");
-    workspace.wait_text("dashboard");
+    workspace.wait_text("SERVERS");
     // That nothing was written for the declined prompt is checked at the
     // end, by counting snapshots: a backup it had started would be one more.
 

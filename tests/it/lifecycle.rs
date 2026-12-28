@@ -360,7 +360,7 @@ fn terminal_reconnects_and_restores_same_remote_session() {
     let mut workspace = Workspace::start(dir.path());
     // Wait until the TUI is ready to consume input: output alone no longer
     // means that, since the password prompt writes before the TUI exists.
-    workspace.wait_text("dashboard");
+    workspace.wait_text("SERVERS");
     workspace.send(b"\r");
     wait_until(|| lines(&dir.path().join("starts")) == 2);
     workspace.send(b"hello\r");
@@ -1022,7 +1022,7 @@ fn a_restored_tab_that_fails_is_kept_and_tried_again() {
     workspace.quit();
     // A new start keeps it too, and attaches once the server answers.
     let mut restarted = Workspace::start(dir.path());
-    restarted.wait_text("dashboard");
+    restarted.wait_text("SERVERS");
     fs::write(dir.path().join("healed"), "").unwrap();
     wait_until(|| dir.path().join("attached").exists());
     assert_eq!(history(dir.path()), saved);
@@ -1082,7 +1082,7 @@ fn slow_remote_preparation_never_blocks_dashboard_or_quit() {
     let started = Instant::now();
     let mut workspace = Workspace::start(dir.path());
     let mut output = Vec::new();
-    while !String::from_utf8_lossy(&output).contains("dashboard") {
+    while !String::from_utf8_lossy(&output).contains("SERVERS") {
         output.extend(
             workspace
                 ._output
@@ -1171,7 +1171,7 @@ fn a_failed_verification_keeps_the_tab_until_the_server_answers() {
         }
         let mut workspace = Workspace::start(dir.path());
         if !restore {
-            workspace.wait_text("dashboard");
+            workspace.wait_text("SERVERS");
             workspace.send(b"0\r");
         }
         // The check fails: the tab says so and stays, unattached.
@@ -1180,14 +1180,14 @@ fn a_failed_verification_keeps_the_tab_until_the_server_answers() {
         assert!(!dir.path().join("attached").exists());
         workspace.quit();
         let mut restarted = Workspace::start(dir.path());
-        restarted.wait_text("dashboard");
+        restarted.wait_text("SERVERS");
         assert_eq!(history(dir.path()), saved);
         restarted.quit();
         // Once the inventory is readable, a retry attaches it.
         fs::write(dir.path().join("remote-sessions.json"), "[]").unwrap();
         let mut healed = Workspace::start(dir.path());
         if !restore {
-            healed.wait_text("dashboard");
+            healed.wait_text("SERVERS");
             healed.send(b"0\r");
         }
         wait_until(|| dir.path().join("attached").exists());
@@ -1248,7 +1248,7 @@ fn the_dashboard_opens_only_after_the_right_password_and_never_echoes_it() {
     first.send(format!("{PASSWORD}\r").as_bytes());
     first.wait_text("Repeat the password: ");
     first.send(format!("{PASSWORD}\r").as_bytes());
-    first.wait_text("dashboard");
+    first.wait_text("SERVERS");
     first.quit();
 
     let mut second = Workspace::start_locked(dir.path());
@@ -1257,7 +1257,7 @@ fn the_dashboard_opens_only_after_the_right_password_and_never_echoes_it() {
     second.wait_text("Wrong password");
     second.wait_text("Password: ");
     second.send(format!("{PASSWORD}\r").as_bytes());
-    second.wait_text("dashboard");
+    second.wait_text("SERVERS");
     second.quit();
     for workspace in [&first, &second] {
         let seen = String::from_utf8_lossy(&workspace.seen);
@@ -1299,7 +1299,7 @@ fn an_idle_dashboard_locks_and_only_the_password_brings_it_back() {
     let dir = fixture("#!/bin/sh\nexec sleep 30\n", false);
     lock_after(dir.path(), 1);
     let mut workspace = Workspace::start(dir.path());
-    workspace.wait_text("dashboard");
+    workspace.wait_text("SERVERS");
     workspace.wait_text("LOCKED");
     // `q` leaves an unlocked dashboard; here it is only a wrong password.
     workspace.send(b"q");
@@ -1308,7 +1308,7 @@ fn an_idle_dashboard_locks_and_only_the_password_brings_it_back() {
     workspace.send(b"\r");
     workspace.wait_text("Wrong password");
     workspace.send(format!("{PASSWORD}\r").as_bytes());
-    workspace.wait_text("dashboard");
+    workspace.wait_text("SERVERS");
     // Unlocking starts the clock again, and Ctrl+C leaves from the lock.
     workspace.wait_text("LOCKED");
     workspace.send(b"\x03");
@@ -1353,7 +1353,7 @@ fn with_the_password_from_a_pipe_an_unfinished_paste_does_not_hold_up_the_dashbo
     let dir = fixture("#!/bin/sh\nexec sleep 30\n", false);
     lock_after(dir.path(), 2);
     let mut workspace = Workspace::start_password_piped(dir.path());
-    workspace.wait_text("dashboard");
+    workspace.wait_text("SERVERS");
     workspace.send(b"\x1b[200~half a paste");
     workspace.wait_text("LOCKED");
     // The paste may have stopped for good by now; if not, it ends here.
@@ -1401,7 +1401,7 @@ fn a_paste_begun_at_the_lock_never_reaches_the_tab() {
     let mut workspace = Workspace::start_mode(dir.path(), true);
     workspace.wait_text("LOCKED");
     workspace.send(format!("{PASSWORD}\r\x1b[200~bad ").as_bytes());
-    workspace.wait_text("dashboard");
+    workspace.wait_text("SSH WORKSPACE");
     workspace.send(b"rest\r\x1b[201~");
     workspace.wait_text("Tab 0 · 1 open");
     workspace.send(b"after\r");
@@ -1461,7 +1461,7 @@ fn a_paste_opener_split_while_the_password_is_checked_never_reaches_the_tab() {
     // Two bytes of the opener while the password is checked, the rest of
     // the paste once the lock has opened.
     workspace.send(b"\x1b[");
-    workspace.wait_text("dashboard");
+    workspace.wait_text("SSH WORKSPACE");
     workspace.send(b"200~echo bad\r\x1b[201~");
     workspace.wait_text("Tab 0 · 1 open");
     workspace.send(b"after\r");
@@ -1489,7 +1489,7 @@ fn keys_behind_terminal_replies_at_the_lock_are_dropped_on_unlock() {
     }
     keys.push(b'q');
     workspace.send(&keys);
-    workspace.wait_text("dashboard");
+    workspace.wait_text("SERVERS");
     // A key typed now comes after anything still queued: once it has
     // acted, a queued `q` would have quit.
     workspace.send(b"l");
@@ -1508,7 +1508,7 @@ fn a_paste_that_never_ends_does_not_hold_up_the_dashboard() {
     let dir = fixture("#!/bin/sh\nexec sleep 30\n", false);
     lock_after(dir.path(), 2);
     let mut workspace = Workspace::start(dir.path());
-    workspace.wait_text("dashboard");
+    workspace.wait_text("SERVERS");
     workspace.send(b"\x1b[200~half a paste");
     workspace.wait_text("LOCKED");
     // The paste may have stopped for good by now; if not, it ends here.
@@ -1521,7 +1521,7 @@ fn a_paste_that_never_ends_does_not_hold_up_the_dashboard() {
 fn a_paste_that_stopped_gives_the_keyboard_back() {
     let dir = fixture("#!/bin/sh\nexec sleep 30\n", false);
     let mut workspace = Workspace::start(dir.path());
-    workspace.wait_text("dashboard");
+    workspace.wait_text("SERVERS");
     workspace.send(b"\x1b[200~half a paste");
     // Nothing shows that the paste was given up, so time has to pass: two
     // seconds without a byte, and a margin.

@@ -3,6 +3,7 @@ use super::{App, PortPrompt, render_terminal};
 use crate::hints::{self, Row};
 use crate::i18n::Text;
 use crate::remote::ssh::safe_text;
+use crate::terminal::session::Session;
 use crate::terminal::status::{SessionStatus, Tone};
 use crate::tunnel::TunnelState;
 use ratatui::{
@@ -25,6 +26,12 @@ const PURPLE: Color = Color::Indexed(141);
 const AMBER: Color = Color::Indexed(221);
 const RED: Color = Color::Indexed(210);
 const SELECTED: Color = Color::Indexed(24);
+/// The background of a tab that is not selected, and of the selected tunnel.
+const TAB: Color = Color::Indexed(238);
+/// Half discs that round the ends of a tab or a selected row. They are in
+/// every font macOS and Linux ship, unlike the Powerline glyphs.
+const LEFT_CAP: &str = "◖";
+const RIGHT_CAP: &str = "◗";
 
 fn span(text: impl Into<String>, color: Color) -> Span<'static> {
     Span::styled(text.into(), Style::default().fg(color))
@@ -81,13 +88,11 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     }
     let areas = Layout::vertical([
         Constraint::Length(3),
-        Constraint::Length(3),
         Constraint::Min(4),
         Constraint::Length(5),
     ])
     .split(area);
     header(app, frame, areas[0]);
-    summary(app, frame, areas[1]);
     if let Some(i) = app.active {
         let session = &mut app.sessions[i];
         let block = panel(
@@ -98,104 +103,156 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
             ),
             CYAN,
         );
-        let inner = block.inner(areas[2]);
+        let inner = block.inner(areas[1]);
         session.resize(inner.height, inner.width);
-        frame.render_widget(block, areas[2]);
+        frame.render_widget(block, areas[1]);
         render_terminal(frame, inner, session.parser.screen());
     } else {
-        dashboard(app, frame, areas[2]);
+        dashboard(app, frame, areas[1]);
     }
-    footer(app, frame, areas[3], false);
+    footer(app, frame, areas[2], false);
     if let Some(prompt) = &app.port_prompt {
         modal(prompt, app.text, frame);
     }
+}
+
+/// A tab's colour, and the word it adds to its title when it failed: the
+/// same order the old session list used, an error first, then a check.
+fn tab_state(app: &App, session: &Session) -> (Color, Option<&'static str>) {
+    // A paused tab still checks when it is opened, but is not checking now.
+    let checking =
+        (session.check_remote && !session.stopped) || session.status == SessionStatus::Checking;
+    if session.status.tone() == Tone::Error {
+        (RED, Some(app.text.ui.badge_failed))
+    } else if checking {
+        (AMBER, None)
+    } else {
+        (PURPLE, None)
+    }
+}
+
+/// Text with rounded ends: the ends are drawn in `bg`, over `surface`.
+fn pill(text: String, style: Style, bg: Color, surface: Color) -> Vec<Span<'static>> {
+    let cap = Style::default().fg(bg).bg(surface);
+    vec![
+        Span::styled(LEFT_CAP, cap),
+        Span::styled(text, style.bg(bg)),
+        Span::styled(RIGHT_CAP, cap),
+    ]
+}
+
+/// The tabs shown, `start..end`, in `room` columns: as many as fit, starting
+/// early enough that the selected one is among them. A tab is its width plus
+/// one column of gap; hidden tabs at either side take a two-column marker.
+fn visible_tabs(widths: &[usize], active: Option<usize>, room: usize) -> (usize, usize) {
+    let fits = |start: usize, end: usize| {
+        let tabs: usize =
+            widths[start..end].iter().sum::<usize>() + (end - start).saturating_sub(1);
+        let markers = 2 * (usize::from(start > 0) + usize::from(end < widths.len()));
+        tabs + markers <= room
+    };
+    let mut start = 0;
+    if let Some(active) = active.filter(|&a| a < widths.len()) {
+        while start < active && !fits(start, active + 1) {
+            start += 1;
+        }
+    }
+    let mut end = start;
+    while end < widths.len() && fits(start, end + 1) {
+        end += 1;
+    }
+    // Even a tab too wide for the row is shown, clipped, rather than none.
+    (start, end.max((start + 1).min(widths.len())))
 }
 
 fn header(app: &App, frame: &mut Frame, area: Rect) {
     let block = panel(app.text.ui.title.into(), CYAN).border_style(Style::default().fg(CYAN));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let mut tabs = vec![Span::styled(
-        format!(" {} ", app.text.keys.dashboard),
-        Style::default()
-            .fg(if app.active.is_none() { BG } else { CYAN })
-            .bg(if app.active.is_none() { CYAN } else { PANEL })
-            .add_modifier(Modifier::BOLD),
-    )];
-    for (i, session) in app.sessions.iter().enumerate() {
-        tabs.push(span("  │ ", BORDER));
-        let title = format!("{} {}", i, fit(session.saved.display_title(), 20));
-        tabs.push(if app.active == Some(i) {
-            Span::styled(
-                title,
-                Style::default()
-                    .fg(BG)
-                    .bg(PURPLE)
-                    .add_modifier(Modifier::BOLD),
-            )
-        } else {
-            span(title, PURPLE)
-        });
+    if app.sessions.is_empty() {
+        let hint = span(format!(" {}", app.text.ui.sessions_empty), MUTED);
+        frame.render_widget(Paragraph::new(Line::from(hint)), inner);
+        return;
     }
-    frame.render_widget(Paragraph::new(Line::from(tabs)), inner);
+    let tabs = app
+        .sessions
+        .iter()
+        .enumerate()
+        .map(|(i, session)| {
+            let (color, badge) = tab_state(app, session);
+            // The title is cut, never the word that says the tab failed.
+            let badge = badge.map(|word| format!(" · {word}")).unwrap_or_default();
+            let title = format!("{i} {}{badge}", fit(session.saved.display_title(), 20));
+            let style = if app.active == Some(i) {
+                (Style::default().fg(BG), color)
+            } else {
+                (Style::default().fg(color), TAB)
+            };
+            (title, style, color)
+        })
+        .collect::<Vec<_>>();
+    let widths = tabs
+        .iter()
+        .map(|(title, ..)| title.width() + 2)
+        .collect::<Vec<_>>();
+    let (start, end) = visible_tabs(&widths, app.active, inner.width as usize);
+    // A hidden tab's marker is red when any tab it stands for failed.
+    let marker = |hidden: &[(String, (Style, Color), Color)], text: &str| {
+        let failed = hidden.iter().any(|(.., color)| *color == RED);
+        bold(text.to_string(), if failed { RED } else { MUTED })
+    };
+    let mut line = vec![];
+    if start > 0 {
+        line.push(marker(&tabs[..start], "‹ "));
+    }
+    for (n, (title, (style, bg), _)) in tabs[start..end].iter().enumerate() {
+        if n > 0 {
+            line.push(Span::raw(" "));
+        }
+        line.extend(pill(
+            title.clone(),
+            style.add_modifier(Modifier::BOLD),
+            *bg,
+            PANEL,
+        ));
+    }
+    if end < tabs.len() {
+        line.push(marker(&tabs[end..], " ›"));
+    }
+    frame.render_widget(Paragraph::new(Line::from(line)), inner);
 }
 
-fn summary(app: &App, frame: &mut Frame, area: Rect) {
-    let enabled = app.tunnels.iter().filter(|t| t.enabled).count();
-    let listening = app
-        .tunnels
-        .iter()
-        .filter(|t| t.enabled && matches!(t.state, TunnelState::Listening(_)))
-        .count();
-    let t = &app.text.ui;
-    let cols = Layout::horizontal([Constraint::Ratio(1, 3); 3]).split(area);
-    // (title, count, what the count means, the same in one word, colour)
-    for (rect, (title, value, detail, brief, color)) in cols.iter().zip([
-        (
-            t.hosts_title,
-            app.hosts.len(),
-            t.in_ssh_config.to_string(),
-            app.text.keys.hosts,
-            CYAN,
-        ),
-        (
-            t.tunnels_title,
-            listening,
-            (t.listening_of_enabled)(enabled),
-            t.listening,
-            GREEN,
-        ),
-        (
-            t.sessions_title,
-            app.sessions.len(),
-            t.saved.to_string(),
-            t.saved,
-            PURPLE,
-        ),
-    ]) {
-        let block = panel(title.into(), color);
-        let inner = block.inner(*rect);
-        frame.render_widget(block, *rect);
-        // The full description when it fits, whatever its length is in the
-        // selected language; otherwise one word.
-        let full = format!(" {value}  {detail}");
-        let text = if full.width() <= inner.width as usize {
-            full
-        } else {
-            format!(" {value} {brief}")
-        };
-        frame.render_widget(Paragraph::new(Line::from(bold(text, color))), inner);
-    }
+/// A column with a bold title on its first row; returns the rows below it.
+fn section(title: String, color: Color, frame: &mut Frame, area: Rect) -> Rect {
+    let rows = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(area);
+    frame.render_widget(
+        Paragraph::new(Line::from(bold(format!(" {title}"), color))),
+        rows[0],
+    );
+    rows[1]
 }
 
 fn dashboard(app: &App, frame: &mut Frame, area: Rect) {
-    let cols =
-        Layout::horizontal([Constraint::Percentage(30), Constraint::Percentage(70)]).split(area);
+    // One row of air under the header, as the panels' borders used to give.
+    let area = Rect {
+        y: area.y + 1,
+        height: area.height.saturating_sub(1),
+        ..area
+    };
+    let cols = Layout::horizontal([
+        Constraint::Percentage(30),
+        Constraint::Length(2),
+        Constraint::Min(0),
+    ])
+    .split(area);
     hosts(app, frame, cols[0]);
-    let right =
-        Layout::vertical([Constraint::Percentage(58), Constraint::Percentage(42)]).split(cols[1]);
-    tunnels(app, frame, right[0]);
-    sessions(app, frame, right[1]);
+    frame.render_widget(
+        Block::new()
+            .borders(Borders::LEFT)
+            .border_style(Style::default().fg(BORDER)),
+        cols[1],
+    );
+    tunnels(app, frame, cols[2]);
 }
 
 fn hosts(app: &App, frame: &mut Frame, area: Rect) {
@@ -205,9 +262,7 @@ fn hosts(app: &App, frame: &mut Frame, area: Rect) {
     } else {
         t.servers_title
     };
-    let block = panel(format!("01 {label} · {}", app.hosts.len()), CYAN);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = section(format!("{label} · {}", app.hosts.len()), CYAN, frame, area);
     if app.hosts.is_empty() {
         frame.render_widget(
             Paragraph::new(format!(" {}\n {}", t.no_alias, t.check_ssh_config))
@@ -221,24 +276,29 @@ fn hosts(app: &App, frame: &mut Frame, area: Rect) {
         Constraint::Length(if inner.height >= 14 { 2 } else { 0 }),
     ])
     .split(inner);
+    let width = inner.width.saturating_sub(6) as usize;
     let items = app
         .hosts
         .iter()
-        .map(|h| {
-            ListItem::new(Line::from(vec![
-                span(" ◆ ", CYAN),
-                span(fit(h, inner.width.saturating_sub(6) as usize), TEXT),
-            ]))
+        .enumerate()
+        .map(|(i, h)| {
+            let name = fit(h, width);
+            ListItem::new(Line::from(if i == app.selected_host {
+                let mut line = vec![Span::raw(" ")];
+                line.extend(pill(
+                    format!("◆ {name}"),
+                    Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
+                    SELECTED,
+                    BG,
+                ));
+                line
+            } else {
+                vec![span("  ◆ ", CYAN), span(name, TEXT)]
+            }))
         })
         .collect::<Vec<_>>();
     let mut state = ListState::default().with_selected(Some(app.selected_host));
-    frame.render_stateful_widget(
-        List::new(items)
-            .highlight_symbol("▸ ")
-            .highlight_style(Style::default().bg(SELECTED).add_modifier(Modifier::BOLD)),
-        rows[0],
-        &mut state,
-    );
+    frame.render_stateful_widget(List::new(items), rows[0], &mut state);
     if rows[1].height > 0 {
         let host = app
             .hosts
@@ -260,9 +320,9 @@ fn hosts(app: &App, frame: &mut Frame, area: Rect) {
 
 fn tunnels(app: &App, frame: &mut Frame, area: Rect) {
     let t = &app.text.ui;
-    let block = panel(
+    let inner = section(
         format!(
-            "02 {} · {}/{}",
+            "{} · {}/{}",
             t.tunnels_title,
             if app.tunnels.is_empty() {
                 0
@@ -272,9 +332,9 @@ fn tunnels(app: &App, frame: &mut Frame, area: Rect) {
             app.tunnels.len()
         ),
         GREEN,
+        frame,
+        area,
     );
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
     if app.tunnels.is_empty() {
         frame.render_widget(
             Paragraph::new(vec![
@@ -291,7 +351,8 @@ fn tunnels(app: &App, frame: &mut Frame, area: Rect) {
     let items = app
         .tunnels
         .iter()
-        .map(|tunnel| {
+        .enumerate()
+        .map(|(i, tunnel)| {
             let listening = matches!(tunnel.state, TunnelState::Listening(_));
             let color = if !tunnel.enabled {
                 MUTED
@@ -311,18 +372,34 @@ fn tunnels(app: &App, frame: &mut Frame, area: Rect) {
             };
             let status = status.as_str();
             let name_width = width.saturating_sub(status.width().min(22) + 5);
-            let mut lines = vec![Line::from(vec![
+            let name = vec![
                 bold("● ", color),
                 bold(fit(&tunnel.spec.name, name_width), TEXT),
                 span(format!("  {}", fit(status, 22)), color),
-            ])];
+            ];
+            // The selected tunnel's first row is a rounded pill.
+            let first = if i == app.selected_tunnel {
+                let cap = Style::default().fg(TAB).bg(BG);
+                let mut line = vec![Span::raw(" "), Span::styled(LEFT_CAP, cap)];
+                line.extend(name.into_iter().map(|s| {
+                    let style = s.style.bg(TAB);
+                    s.style(style)
+                }));
+                line.push(Span::styled(RIGHT_CAP, cap));
+                line
+            } else {
+                let mut line = vec![Span::raw("  ")];
+                line.extend(name);
+                line
+            };
+            let mut lines = vec![Line::from(first)];
             let route = if let Some(m) = &tunnel.mirror {
                 format!("127.0.0.1:{} → {}:{}", m.local(), m.host, m.remote_port)
             } else {
                 format!("{} {}", tunnel.spec.kind.flag(), tunnel.spec.forward)
             };
             lines.push(Line::from(span(
-                format!("  {}", fit(&route, width.saturating_sub(2))),
+                format!("    {}", fit(&route, width.saturating_sub(2))),
                 CYAN,
             )));
             if inner.height >= 8 {
@@ -334,7 +411,7 @@ fn tunnels(app: &App, frame: &mut Frame, area: Rect) {
                     t.keepalive.into()
                 };
                 lines.push(Line::from(span(
-                    format!("  {detail}"),
+                    format!("    {detail}"),
                     if tunnel.last_error.is_none() {
                         MUTED
                     } else {
@@ -347,70 +424,7 @@ fn tunnels(app: &App, frame: &mut Frame, area: Rect) {
         })
         .collect::<Vec<_>>();
     let mut state = ListState::default().with_selected(Some(app.selected_tunnel));
-    frame.render_stateful_widget(
-        List::new(items)
-            .highlight_symbol("▸ ")
-            .highlight_style(Style::default().bg(Color::Indexed(236))),
-        inner,
-        &mut state,
-    );
-}
-
-fn sessions(app: &App, frame: &mut Frame, area: Rect) {
-    let t = &app.text.ui;
-    let block = panel(
-        format!("03 {} · {}", t.sessions_title, app.sessions.len()),
-        PURPLE,
-    );
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    if app.sessions.is_empty() {
-        frame.render_widget(
-            Paragraph::new(vec![
-                Line::from(""),
-                Line::from(span(format!("  {}", t.sessions_empty), TEXT)),
-                Line::from(span(format!("  {}", t.sessions_saved_hint), MUTED)),
-            ]),
-            inner,
-        );
-        return;
-    }
-    let items = app
-        .sessions
-        .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            // A paused tab still checks when it is opened, but is not checking now.
-            let checking = (s.check_remote && !s.stopped) || s.status == SessionStatus::Checking;
-            let (badge, color) = if s.status.tone() == Tone::Error {
-                (t.badge_failed, RED)
-            } else if checking {
-                (t.badge_checking, AMBER)
-            } else if s.stopped || s.process.is_some() {
-                (t.badge_resume, PURPLE)
-            } else {
-                ("SSH", CYAN)
-            };
-            let width = inner.width.saturating_sub(badge.width() as u16 + 9) as usize;
-            let mut lines = vec![Line::from(vec![
-                bold(format!(" {} ", i), PURPLE),
-                bold(fit(s.saved.display_title(), width), TEXT),
-                span(format!("  [{badge}]"), color),
-            ])];
-            if inner.height >= 5 {
-                lines.push(Line::from(span(
-                    format!(
-                        "   {} · {}",
-                        safe_text(&s.saved.host),
-                        safe_text(&s.status.text(app.text))
-                    ),
-                    MUTED,
-                )));
-            }
-            ListItem::new(lines)
-        })
-        .collect::<Vec<_>>();
-    frame.render_widget(List::new(items), inner);
+    frame.render_stateful_widget(List::new(items), inner, &mut state);
 }
 
 /// Styles laid-out hints: one colour per row for its title and keys.
@@ -590,12 +604,21 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
     let mut lines = hint_lines(laid_out, &colors);
     // The notice always sits on the last row, below the keys.
     lines.resize((inner.height as usize).saturating_sub(1), Line::from(""));
+    // A tab that failed says why, in every layout, unless a notice already
+    // does.
+    let reason = app
+        .active
+        .filter(|_| failed)
+        .and_then(|i| app.sessions.get(i))
+        .map(|s| safe_text(&s.status.text(app.text)));
     let notice = if app.prefix && !dialog {
         t.prefix_notice
-    } else if app.message.is_empty() {
-        t.idle_notice
-    } else {
+    } else if !app.message.is_empty() {
         &app.message
+    } else if let Some(reason) = &reason {
+        reason
+    } else {
+        t.idle_notice
     };
     // Keys that belong to no panel stay at the right edge of the notice row.
     let global = if idle && !compact {
@@ -769,7 +792,6 @@ mod tests {
         config::Config,
         i18n::Lang,
         state::{SavedSession, SavedTunnel, Store},
-        terminal::session::Session,
         tunnel::ManagedTunnel,
     };
     use ratatui::{Terminal, backend::TestBackend};
@@ -939,23 +961,13 @@ mod tests {
         }
     }
 
-    #[test]
-    fn summary_shows_a_whole_description_or_a_single_word() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut listening = ManagedTunnel::mirror(SavedTunnel {
-            host: "dev".into(),
-            remote_port: 5432,
-            local_port: Some(5432),
-            first_local_port: None,
-            enabled: true,
-        });
-        listening.state = TunnelState::Listening(5432);
-        let mut app = App {
+    fn tabs_app(dir: &std::path::Path) -> App {
+        App {
             config: Config::default(),
-            hosts: vec!["dev".into()],
-            tunnels: vec![listening],
+            hosts: vec!["dev".into(), "eveo".into()],
+            tunnels: vec![],
             sessions: vec![],
-            store: Store::open_unlocked(dir.path()),
+            store: Store::open_unlocked(dir),
             selected_host: 0,
             selected_tunnel: 0,
             active: None,
@@ -967,7 +979,7 @@ mod tests {
             unsaved_language: None,
             lock: None,
             idle: crate::terminal::idle::Idle::new(std::time::Duration::from_secs(300)),
-            paths: crate::ui::test_paths(dir.path()),
+            paths: crate::ui::test_paths(dir),
             backup: crate::backup::Background::default(),
             tab_number: None,
             last_used: None,
@@ -977,37 +989,146 @@ mod tests {
             discarding: None,
             chrome: Default::default(),
             port_prompt: None,
-        };
+        }
+    }
+
+    fn tab(title: &str, status: SessionStatus) -> Session {
+        let mut session = Session::new(SavedSession {
+            host: "dev".into(),
+            name: title.into(),
+            title: Some(title.into()),
+        });
+        session.pause();
+        session.status = status;
+        session
+    }
+
+    #[test]
+    fn visible_tabs_keep_the_selected_one_and_mark_the_hidden() {
+        // Everything fits: no markers.
+        assert_eq!(visible_tabs(&[5, 5, 5], None, 17), (0, 3));
+        // Not all: the first ones, and room for the marker on the right.
+        assert_eq!(visible_tabs(&[5, 5, 5], None, 16), (0, 2));
+        // The selected tab at the end pulls the window along.
+        assert_eq!(visible_tabs(&[5, 5, 5, 5], Some(3), 13), (2, 4));
+        // A tab wider than the row is still shown, clipped.
+        assert_eq!(visible_tabs(&[50], Some(0), 10), (0, 1));
+        assert_eq!(visible_tabs(&[], None, 10), (0, 0));
+    }
+
+    #[test]
+    fn tabs_are_rounded_without_separators_and_say_when_they_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = tabs_app(dir.path());
+        app.sessions = vec![
+            tab("api", SessionStatus::Saved),
+            tab(
+                "a-title-long-enough-to-be-cut",
+                SessionStatus::CheckFailed("down".into()),
+            ),
+            tab("logs", SessionStatus::Checking),
+        ];
+        for lang in Lang::ALL {
+            app.text = lang.text();
+            let failed = format!(
+                "1 {} · {}",
+                fit("a-title-long-enough-to-be-cut", 20),
+                app.text.ui.badge_failed
+            );
+            for (width, height) in [(120, 30), (80, 24), (59, 19)] {
+                for active in [None, Some(0), Some(1)] {
+                    app.active = active;
+                    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+                    terminal.draw(|f| draw(&mut app, f)).unwrap();
+                    let buffer = terminal.backend().buffer();
+                    let row = (1..width - 1)
+                        .map(|x| buffer[(x, 1)].symbol())
+                        .collect::<String>();
+                    let at = |label: &str| {
+                        let found = row
+                            .find(label)
+                            .unwrap_or_else(|| panic!("{label} in {row}"));
+                        &buffer[(1 + row[..found].chars().count() as u16, 1)]
+                    };
+                    // No dashboard tab and no bar between tabs; each tab has
+                    // rounded ends.
+                    assert!(!row.contains('│'), "{lang:?} {width}: {row}");
+                    assert!(!row.contains(app.text.keys.dashboard), "{row}");
+                    assert_eq!(row.matches(LEFT_CAP).count(), 3, "{row}");
+                    assert_eq!(row.matches(RIGHT_CAP).count(), 3, "{row}");
+                    // The failed tab keeps the word even with a long title.
+                    for (label, color, i) in [
+                        ("0 api", PURPLE, 0),
+                        (failed.as_str(), RED, 1),
+                        ("2 logs", AMBER, 2),
+                    ] {
+                        let cell = at(label);
+                        if active == Some(i) {
+                            assert_eq!((cell.fg, cell.bg), (BG, color), "{label}");
+                        } else {
+                            assert_eq!((cell.fg, cell.bg), (color, TAB), "{label}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tabs_that_do_not_fit_scroll_to_the_selected_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = tabs_app(dir.path());
+        app.sessions = (0..12)
+            .map(|i| {
+                let status = if i == 1 {
+                    SessionStatus::CheckFailed("down".into())
+                } else {
+                    SessionStatus::Saved
+                };
+                tab(&format!("server-number-{i}"), status)
+            })
+            .collect();
+        app.active = Some(11);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| draw(&mut app, f)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let row = (0..80).map(|x| buffer[(x, 1)].symbol()).collect::<String>();
+        assert!(row.contains("11 server-number-11"), "{row}");
+        // The hidden tabs on the left include a failed one: the marker is red.
+        let marker = row.chars().position(|c| c == '‹').unwrap();
+        assert_eq!(buffer[(marker as u16, 1)].fg, RED, "{row}");
+        assert!(!row.contains('›'), "{row}");
+    }
+
+    #[test]
+    fn the_dashboard_has_plain_titles_and_one_divider() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = tabs_app(dir.path());
+        app.sessions = vec![tab("api", SessionStatus::Saved)];
         for lang in Lang::ALL {
             app.text = lang.text();
             let t = &app.text.ui;
-            let tunnels = (t.listening_of_enabled)(1);
-            // What each box shows in its full and in its one-word form.
-            let boxes = [
-                (
-                    format!("1  {}", t.in_ssh_config),
-                    format!("1 {}", app.text.keys.hosts),
-                ),
-                (format!("1  {tunnels}"), format!("1 {}", t.listening)),
-                (format!("0  {}", t.saved), format!("0 {}", t.saved)),
-            ];
-            let mut saw_full = false;
-            let mut saw_brief = false;
-            for width in 60..=160 {
-                // The summary is the second row of the second box.
-                let row = &screen(&mut app, width, 24)[4];
-                // English at 80 columns used to end in "/ 1 enable": neither
-                // the whole description nor the one-word form.
-                for (full, brief) in &boxes {
-                    assert!(
-                        row.contains(full) || row.contains(brief),
-                        "{lang:?} at {width}: neither {full:?} nor {brief:?} in {row:?}"
-                    );
-                }
-                saw_full |= row.contains(&boxes[1].0);
-                saw_brief |= !row.contains(&boxes[1].0);
+            let rows = screen(&mut app, 120, 30);
+            let body = rows[3..25].join("\n");
+            assert!(
+                body.contains(&format!(" {} · 2", t.servers_title)),
+                "{body}"
+            );
+            assert!(
+                body.contains(&format!(" {} · 0/0", t.tunnels_title)),
+                "{body}"
+            );
+            // No boxes around the columns, no numbered titles, no summary.
+            for absent in ["╭", "╰", "01 ", "02 ", "03 ", t.sessions_title] {
+                assert!(!body.contains(absent), "{absent:?} in\n{body}");
             }
-            assert!(saw_full && saw_brief, "{lang:?}: both forms must occur");
+            // One vertical line between the columns, on every body row.
+            let divider = rows[5].chars().position(|c| c == '│').unwrap();
+            for row in &rows[5..24] {
+                assert_eq!(row.chars().nth(divider), Some('│'), "{row}");
+            }
+            // The selected server is a rounded pill.
+            assert!(body.contains(&format!("{LEFT_CAP}◆ dev")), "{body}");
         }
     }
 
@@ -1072,7 +1193,6 @@ mod tests {
             "paused",
             "reconnecting in 4s",
             "ssh exited: exit status: 255",
-            "tab saved · its number to resume",
             "Mirror saved.",
             "language: en",
         ] {
@@ -1084,7 +1204,6 @@ mod tests {
             "pausado",
             "reconecta em 4s",
             "ssh terminou: exit status: 255",
-            "aba salva · o número para retomar",
             "Idioma: Português (Brasil)",
             "idioma: pt-BR",
             "SESSÕES",
@@ -1247,7 +1366,7 @@ mod tests {
                             if modal {
                                 t.port_on_server.to_string()
                             } else {
-                                format!("03 {}", t.sessions_title)
+                                t.tunnels_title.to_string()
                             }
                             .as_str()
                         ),
@@ -1345,16 +1464,21 @@ mod tests {
             app.active = None;
             let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
             terminal.draw(|f| app.draw(f)).unwrap();
-            let shown = terminal
-                .backend()
-                .buffer()
-                .content
-                .iter()
-                .map(|c| c.symbol())
+            // The failed tab says so, in red, on its own tab; the others
+            // are ready to resume, in purple.
+            let buffer = terminal.backend().buffer();
+            let header = (0..100)
+                .map(|x| buffer[(x, 1)].symbol())
                 .collect::<String>();
-            // The failed tab says so; the others are ready to resume.
-            assert!(shown.contains(text.ui.badge_failed), "{shown}");
-            assert!(shown.contains(text.ui.badge_resume), "{shown}");
+            let failed = format!("1 easi-hetzner-failed · {}", text.ui.badge_failed);
+            assert!(header.contains(&failed), "{header}");
+            let color_of = |label: &str| {
+                let at = header.find(label).unwrap();
+                buffer[(header[..at].chars().count() as u16, 1)].fg
+            };
+            assert_eq!(color_of(&failed), RED);
+            assert_eq!(color_of("0 easi"), PURPLE);
+            assert_eq!(color_of("2 eveo"), PURPLE);
             if lang == Lang::En {
                 export("failed-kept", terminal.backend().buffer());
             }
@@ -1430,6 +1554,8 @@ mod tests {
                 for absent in ["Space", "Tab", "↑↓"] {
                     assert!(!footer.contains(absent), "{absent} offered:\n{footer}");
                 }
+                // And why it failed, in every layout.
+                assert!(footer.contains("down"), "no reason:\n{footer}");
             }
         }
         app.text = Lang::En.text();

@@ -51,8 +51,8 @@ ports and backup settings. **There is no recovery:** forget it and you lose
 them. `assh password` changes it.
 
 The dashboard lists the servers in your `~/.ssh/config` (including `Include`
-files; patterns such as `Host *.company` are skipped), your ports and your
-sessions. Pick a server and press **Enter**.
+files; patterns such as `Host *.company` are skipped) beside your ports. Your
+sessions are the tabs at the top. Pick a server and press **Enter**.
 
 | Key | In the dashboard |
 | --- | --- |
@@ -78,8 +78,9 @@ again, showing what happened while you were away (up to 16 MiB of output per
 session).
 
 - `exit` or `Ctrl+D` ends the shell and removes its tab.
-- A tab that cannot reconnect is never removed. It shows `failed`, retries on
-  its own, and `Ctrl+B` `r` retries now.
+- A tab that cannot reconnect is never removed. Its tab turns red and shows
+  `failed`, it retries on its own, and `Ctrl+B` `r` retries now. Open it to
+  see why it failed.
 - Rebooting the server ends its sessions.
 - `assh c --last` reopens the tab you used last; `assh c HOST --name NAME`
   opens a new one directly.
