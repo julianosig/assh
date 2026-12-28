@@ -117,7 +117,8 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
             height: NAME_ROWS - 1,
             ..areas[0]
         };
-        frame.render_widget(Paragraph::new(super::lock::small_wordmark()), name);
+        let mark = super::lock::small_wordmark(app.text.ui.workspace_word);
+        frame.render_widget(Paragraph::new(mark), name);
     }
     if let Some(i) = app.active {
         header(app, frame, areas[0]);
@@ -1465,7 +1466,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut app = tabs_app(dir.path());
         app.sessions = vec![tab("api", SessionStatus::Saved)];
-        let mark = super::super::lock::small_wordmark();
+        let mark = super::super::lock::small_wordmark("workspace");
         let row_text = |line: &Line| {
             line.spans
                 .iter()
@@ -1506,8 +1507,15 @@ mod tests {
                 assert_eq!(buffer[(1, 1)].fg, Color::Indexed(39));
                 assert_eq!(buffer[(4, 1)].fg, Color::Indexed(39));
                 assert_eq!(buffer[(6, 1)].fg, Color::Reset);
-                // About a third narrower than the lock's.
+                // About a third narrower than the lock's; the word in plain
+                // text after the second row, on the letters' baseline.
                 assert_eq!(first.width(), 17);
+                assert!(second.ends_with("  workspace"), "{second}");
+                assert!(rows[1].trim_end().ends_with("█  workspace"), "{}", rows[1]);
+                let word = rows[1].find("workspace").unwrap();
+                let cell = &buffer[(rows[1][..word].chars().count() as u16, 1)];
+                assert_eq!(cell.fg, Color::Reset);
+                assert!(!cell.modifier.contains(Modifier::BOLD));
             }
             // An open tab keeps its tabs row on top instead.
             app.active = Some(0);

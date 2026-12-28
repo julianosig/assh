@@ -97,6 +97,8 @@ pub struct Ui {
     // Notices shown on the last row.
     /// Under the tunnels' title: what keeps them up.
     pub tunnels_note: &'static str,
+    /// Beside the name on the dashboard and at start; part of the brand.
+    pub workspace_word: &'static str,
     /// The last row of a sessions column too short for all: how many more.
     pub sessions_more: fn(usize) -> String,
     pub shells_ended: fn(usize) -> String,

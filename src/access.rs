@@ -30,7 +30,7 @@ fn banner() {
     if std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
         let mut error = std::io::stderr();
         let _ = error
-            .write_all(crate::ui::wordmark_ansi().as_bytes())
+            .write_all(crate::ui::wordmark_ansi(i18n::t().ui.workspace_word).as_bytes())
             .and_then(|()| error.flush());
     }
 }

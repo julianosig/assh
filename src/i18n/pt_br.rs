@@ -75,6 +75,7 @@ pub static TEXT: Text = Text {
         port_continue: "continuar",
         open_and_save: "abrir e salvar",
         tunnels_note: "Túneis são mantidos enquanto este processo estiver aberto.",
+        workspace_word: "workspace",
         sessions_more: |count| format!("+{count} outras"),
         shells_ended: |count| {
             if count == 1 {

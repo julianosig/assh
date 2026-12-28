@@ -51,8 +51,8 @@ least 12 characters the first time. It seals your saved tabs,
 ports and backup settings. **There is no recovery:** forget it and you lose
 them. `assh password` changes it.
 
-The dashboard has the ASSH name on top, when the window has at least 24
-rows, and three columns under it: the servers in your `~/.ssh/config`
+The dashboard has the ASSH name and the word workspace on top, when the
+window has at least 24 rows, and three columns under it: the servers in your `~/.ssh/config`
 (including `Include` files; patterns such as `Host *.company` are skipped),
 your sessions, and your ports, sorted by server. Under a hundred columns
 the sessions sit under the servers. Each column's title says which row is

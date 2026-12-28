@@ -51,8 +51,17 @@ const SMALL_WORDMARK: [&str; 2] = ["▄▀▀█ █▀▀ █▀▀ █  █", 
 const SMALL_A_WIDTH: usize = 4;
 
 /// The narrower wordmark, coloured alike.
-pub(super) fn small_wordmark() -> Vec<Line<'static>> {
-    styled(&SMALL_WORDMARK, SMALL_A_WIDTH)
+/// After it, on its second row, `word` in plain text: on the letters'
+/// baseline, in the terminal's own colour.
+pub(super) fn small_wordmark(word: &str) -> Vec<Line<'static>> {
+    let mut lines = styled(&SMALL_WORDMARK, SMALL_A_WIDTH);
+    if let Some(last) = lines.last_mut() {
+        last.spans.push(Span::styled(
+            format!("  {word}"),
+            Style::default().fg(Color::Reset),
+        ));
+    }
+    lines
 }
 
 fn styled(rows: &[&'static str], a_width: usize) -> Vec<Line<'static>> {
@@ -76,15 +85,21 @@ fn styled(rows: &[&'static str], a_width: usize) -> Vec<Line<'static>> {
 
 /// The narrower wordmark for a plain terminal, before the dashboard exists:
 /// the dashboard's rows with the same margin and colours, then a blank line.
-pub(crate) fn wordmark_ansi() -> String {
+pub(crate) fn wordmark_ansi(word: &str) -> String {
     let mut out = String::new();
-    for row in SMALL_WORDMARK {
+    for (i, row) in SMALL_WORDMARK.iter().enumerate() {
         let split = row
             .char_indices()
             .nth(SMALL_A_WIDTH)
             .map_or(row.len(), |(at, _)| at);
+        // The word on the second row, as on the dashboard.
+        let after = if i + 1 == SMALL_WORDMARK.len() {
+            format!("  {word}")
+        } else {
+            String::new()
+        };
         out.push_str(&format!(
-            " \x1b[1;38;5;39m{}\x1b[0;1m{}\x1b[0m\n",
+            " \x1b[1;38;5;39m{}\x1b[0;1m{}\x1b[0m{after}\n",
             &row[..split],
             &row[split..]
         ));
@@ -536,15 +551,18 @@ mod tests {
     /// Rows of the text alone: from the title to the keys.
     #[test]
     fn the_plain_wordmark_matches_the_dashboards() {
-        let text = wordmark_ansi();
+        let text = wordmark_ansi("workspace");
         let rows: Vec<&str> = text.split('\n').collect();
         // Two rows, a blank line, and nothing after it.
         assert_eq!(rows.len(), 4, "{text:?}");
+        assert!(rows[1].ends_with("\x1b[0m  workspace") && !rows[0].contains("workspace"));
         assert_eq!((rows[2], rows[3]), ("", ""));
         for (row, mark) in rows.iter().zip(SMALL_WORDMARK) {
             // A column of margin, the A blue, SSH in the terminal's colour,
             // and the colours reset before the line ends.
             assert!(row.starts_with(" \x1b[1;38;5;39m"), "{row:?}");
+            // The word follows the reset on the second row only.
+            let row = row.strip_suffix("  workspace").unwrap_or(row);
             assert!(row.ends_with("\x1b[0m"), "{row:?}");
             let glyphs: String = row
                 .replace("\x1b[1;38;5;39m", "")
