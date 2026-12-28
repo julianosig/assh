@@ -11,7 +11,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Enter on a server lists the sessions already open there that are not
   among your tabs, so someone with the same login on that server can open
   yours and you both see and type in one terminal. With none, Enter opens
-  a new session as before; `n` always does.
+  a new session as before; `n` always does. If the server cannot be
+  asked, the notice says why instead of starting a shell.
 
 ### Changed
 

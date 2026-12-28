@@ -78,6 +78,9 @@ pub static TEXT: Text = Text {
         workspace_word: "workspace",
         shells_title: "OPEN SESSIONS",
         shells_looking: |host: &str| format!("Looking for sessions open on {host}…"),
+        shells_failed: |host: &str, error: &str| {
+            format!("Could not list the sessions open on {host}: {error}. n opens a new one.")
+        },
         shells_new: "New session",
         shells_note: "Join one and you both see and type in the same terminal.",
         shells_age: |minutes: Option<u64>| match minutes {

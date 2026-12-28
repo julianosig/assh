@@ -1004,14 +1004,52 @@ fn distinct_tail(name: &str, all: &[&str]) -> usize {
         .unwrap_or(chars.len())
 }
 
+/// What of `name` fits in `room` columns and still tells it apart from the
+/// other names in `all`: its end when the end differs, or else from where
+/// it parts from the closest of them.
+fn distinct_part(name: &str, all: &[&str], room: usize) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    let room = room.max(2);
+    if chars.len() <= room {
+        return name.to_string();
+    }
+    if distinct_tail(name, all) < room {
+        let end: String = chars[chars.len() - (room - 1)..].iter().collect();
+        return format!("…{end}");
+    }
+    let parts = all
+        .iter()
+        .filter(|other| **other != name)
+        .map(|other| {
+            other
+                .chars()
+                .zip(&chars)
+                .take_while(|(a, b)| a == *b)
+                .count()
+        })
+        .max()
+        .unwrap_or(0)
+        .min(chars.len() - 1);
+    let mut part = String::new();
+    if parts > 0 {
+        part.push('…');
+    }
+    let take = room.saturating_sub(part.chars().count() + 1);
+    part.extend(&chars[parts..(parts + take).min(chars.len())]);
+    if parts + take < chars.len() {
+        part.push('…');
+    }
+    part
+}
+
 /// One shell in the list: when it started and who is on it, then its name,
 /// which tells apart two that started together. On a narrow screen the
-/// name's end, as much of it as differs from the others', stays and the
-/// rest is cut first.
+/// part of the name that differs from the others' stays, in half the row
+/// at most, and the rest is cut first.
 fn shell_row(
     name: &str,
     clients: usize,
-    keep: usize,
+    all: &[&str],
     text: &Text,
     width: usize,
 ) -> Vec<Span<'static>> {
@@ -1024,20 +1062,11 @@ fn shell_row(
     if about.width() + 2 + name.width() <= width {
         return vec![span(about, TEXT), span(format!("  {name}"), MUTED)];
     }
-    let tail: String = {
-        let chars: Vec<char> = name.chars().collect();
-        let keep = chars.len().min(keep);
-        let end: String = chars[chars.len() - keep..].iter().collect();
-        if keep < chars.len() {
-            format!("…{end}")
-        } else {
-            end
-        }
-    };
-    let room = width.saturating_sub(tail.width() + 2);
+    let part = distinct_part(&name, all, (width / 2).max(10).min(width.saturating_sub(2)));
+    let room = width.saturating_sub(part.width() + 2);
     vec![
         span(fit(&about, room), TEXT),
-        span(format!("  {tail}"), MUTED),
+        span(format!("  {part}"), MUTED),
     ]
 }
 
@@ -1074,7 +1103,7 @@ fn picker_modal(picker: &Picker, text: &Text, frame: &mut Frame) {
             Some(shell) => line.extend(shell_row(
                 &shell.name,
                 shell.clients,
-                distinct_tail(&shell.name, &names),
+                &names,
                 text,
                 row_width,
             )),
@@ -1446,6 +1475,40 @@ mod tests {
             .map(|(s, keep)| s.name[s.name.len() - keep..].to_string())
             .collect();
         assert_ne!(tails[0], tails[1]);
+        // Two long names that differ only at the start, and two only at the
+        // end: each row still shows what tells it apart.
+        let long = |head: &str, tail: &str| format!("{head}{}{tail}", "x".repeat(97));
+        for pair in [
+            [long("a-", "1"), long("b-", "1")],
+            [long("s-", "1"), long("s-", "2")],
+        ] {
+            let names: Vec<&str> = pair.iter().map(String::as_str).collect();
+            for width in [12, 30, 60] {
+                let parts: Vec<String> = names
+                    .iter()
+                    .map(|n| distinct_part(n, &names, width))
+                    .collect();
+                assert_ne!(parts[0], parts[1], "{width}");
+                assert!(
+                    parts.iter().all(|p| p.chars().count() <= width),
+                    "{parts:?}"
+                );
+            }
+            app.picker = Some(Picker {
+                host: "dev".into(),
+                shells: pair
+                    .iter()
+                    .map(|name| {
+                        serde_json::from_value(serde_json::json!({ "name": name })).unwrap()
+                    })
+                    .collect(),
+                selected: 0,
+            });
+            let rows = screen(&mut app, 120, 40);
+            let shown: Vec<&String> = rows.iter().filter(|row| row.contains("xxxx")).collect();
+            assert_eq!(shown.len(), 2, "{rows:#?}");
+            assert_ne!(shown[0].trim(), shown[1].trim());
+        }
         for lang in Lang::ALL {
             app.text = lang.text();
             let (t, k) = (&app.text.ui, &app.text.keys);

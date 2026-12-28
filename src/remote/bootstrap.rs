@@ -133,9 +133,6 @@ pub struct Shell {
     ended: bool,
 }
 
-/// The most shells a list offers: more than anyone keeps open by hand.
-const SHELLS_SHOWN: usize = 100;
-
 /// The shells open on `host`, after installing or updating its agent as
 /// opening a tab does. An agent that is not running holds none.
 pub async fn shells(config: &Config, host: &str) -> Result<Vec<Shell>> {
@@ -163,7 +160,6 @@ fn parse_shells(reply: &[u8]) -> Result<Vec<Shell>> {
         .filter(|shell| {
             !shell.ended && crate::agent::valid_name(&shell.name) && !shell.name.starts_with('-')
         })
-        .take(SHELLS_SHOWN)
         .collect())
 }
 
@@ -953,7 +949,7 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(",")
         );
-        assert_eq!(parse_shells(many.as_bytes()).unwrap().len(), SHELLS_SHOWN);
+        assert_eq!(parse_shells(many.as_bytes()).unwrap().len(), 150);
         assert!(parse_shells(b"READY").is_err());
     }
 
@@ -964,15 +960,17 @@ mod tests {
         for script in ["yes", "yes >&2"] {
             let mut command = Command::new("sh");
             command.args(["-c", script]);
-            let started = std::time::Instant::now();
-            let error = run_ssh(command, None).await.unwrap_err();
+            let error =
+                tokio::time::timeout(std::time::Duration::from_secs(10), run_ssh(command, None))
+                    .await
+                    .expect("the command was not stopped")
+                    .unwrap_err();
             assert!(
                 error
                     .to_string()
                     .contains(i18n::t().msg.ssh_output_too_long),
                 "{error}"
             );
-            assert!(started.elapsed() < std::time::Duration::from_secs(10));
         }
         // Under the limit, all of it.
         let mut command = Command::new("sh");

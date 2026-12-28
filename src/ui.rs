@@ -61,12 +61,19 @@ pub(crate) struct Picker {
     pub(crate) selected: usize,
 }
 
-/// When a shell named by this client started, from the nanoseconds in its
-/// name, in minutes before `now`. Other names, and times ahead, have none.
+/// The most shells the list offers: more than anyone keeps open by hand.
+const SHELLS_SHOWN: usize = 100;
+
+/// When a shell named by this client started: the nanoseconds in its name.
+fn opened_at(name: &str) -> Option<u128> {
+    name.strip_prefix("assh-")?.parse().ok()
+}
+
+/// How many minutes before `now` a shell named by this client started.
+/// Other names, and times ahead, have none.
 pub(crate) fn opened_minutes(name: &str, now: SystemTime) -> Option<u64> {
-    let start: u128 = name.strip_prefix("assh-")?.parse().ok()?;
     let now = now.duration_since(UNIX_EPOCH).ok()?.as_nanos();
-    u64::try_from(now.checked_sub(start)? / 60_000_000_000).ok()
+    u64::try_from(now.checked_sub(opened_at(name)?)? / 60_000_000_000).ok()
 }
 
 struct App {
@@ -410,7 +417,11 @@ impl App {
         self.sessions.push(session);
         self.active = Some(self.sessions.len() - 1);
         self.direct_requested = true;
-        self.save()
+        // Sealing and syncing the file blocks, here as from a key.
+        match tokio::runtime::Handle::try_current() {
+            Ok(_) => tokio::task::block_in_place(|| self.save()),
+            Err(_) => self.save(),
+        }
     }
     /// Enter on a server: asks it for the shells it holds, to offer joining
     /// one. Where nothing may be asked, a new tab opens at once.
@@ -435,22 +446,33 @@ impl App {
         });
         Ok(())
     }
-    /// The server's answer, once it came. A failed question opens a new tab,
-    /// as Enter did before: the tab then tells what went wrong.
+    /// The server's answer, once it came. A failed question opens nothing:
+    /// a shell may be open there all the same, so it says what went wrong
+    /// and leaves `n` to start a new one.
     fn poll_lookup(&mut self) -> Result<()> {
         let Some(lookup) = &mut self.lookup else {
             return Ok(());
         };
-        let shells = match lookup.result.try_recv() {
-            Ok(result) => result.unwrap_or_default(),
+        let result = match lookup.result.try_recv() {
+            Ok(result) => result,
             Err(tokio::sync::oneshot::error::TryRecvError::Empty) => return Ok(()),
-            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => vec![],
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                Err(anyhow::anyhow!(self.text.msg.remote_check_interrupted))
+            }
         };
         let Some(Lookup { host, .. }) = self.lookup.take() else {
             return Ok(());
         };
-        self.message.clear();
-        self.found_shells(host, shells)
+        match result {
+            Ok(shells) => {
+                self.message.clear();
+                self.found_shells(host, shells)
+            }
+            Err(error) => {
+                self.message = (self.text.ui.shells_failed)(&host, &format!("{error:#}"));
+                Ok(())
+            }
+        }
     }
     /// Offers the shells on `host` that are not among the tabs, newest
     /// first; with none, a new tab opens.
@@ -467,8 +489,9 @@ impl App {
         if shells.is_empty() {
             return self.new_tab(host);
         }
-        let now = SystemTime::now();
-        shells.sort_by_key(|shell| opened_minutes(&shell.name, now).unwrap_or(u64::MAX));
+        // Newest first; names with no time in them after the rest.
+        shells.sort_by_key(|shell| std::cmp::Reverse(opened_at(&shell.name)));
+        shells.truncate(SHELLS_SHOWN);
         self.picker = Some(Picker {
             host,
             shells,
@@ -2891,6 +2914,13 @@ mod tests {
             .as_nanos();
         let older = format!("assh-{}", now - 3 * 3_600_000_000_000);
         let newer = format!("assh-{}", now - 120_000_000_000);
+        // Opened in the same minute as the newer one, a second before it:
+        // the order goes by the whole time, not the minutes shown.
+        let same_minute = format!("assh-{}", now - 121_000_000_000);
+        app.found_shells("dev".into(), vec![shell(&same_minute, 0), shell(&newer, 1)])
+            .unwrap();
+        let picker = app.picker.take().unwrap();
+        assert_eq!(picker.shells[0].name, newer);
         app.found_shells(
             "dev".into(),
             vec![
@@ -2966,7 +2996,7 @@ mod tests {
 
     #[test]
     fn while_the_server_is_asked_only_esc_and_q_act() {
-        let rt = tokio::runtime::Builder::new_current_thread()
+        let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
             .unwrap();
@@ -3001,18 +3031,44 @@ mod tests {
         assert!(!quit);
         type_keys(&mut app, &[KeyCode::Esc]);
         assert!(app.lookup.is_none());
-        // A failed question opens a new tab, which tells what went wrong.
+        // A failed question opens nothing, since a shell may be open there
+        // all the same: it says why, and n still opens a new one.
         let (tx2, result) = tokio::sync::oneshot::channel();
         app.lookup = Some(Lookup {
             host: "dev".into(),
             result,
             _task: crate::terminal::async_io::Task(tokio::spawn(async {})),
         });
-        tx2.send(Err(anyhow::anyhow!("down"))).unwrap();
+        tx2.send(Err(anyhow::anyhow!("connection refused")))
+            .unwrap();
         app.poll_lookup().unwrap();
         assert!(app.lookup.is_none() && app.picker.is_none());
+        assert_eq!(app.sessions.len(), 2);
+        assert_eq!(
+            app.message,
+            (app.text.ui.shells_failed)("dev", "connection refused")
+        );
+        type_keys(&mut app, &[KeyCode::Char('n')]);
         assert_eq!(app.sessions.len(), 3);
         drop(tx);
+    }
+
+    #[test]
+    fn the_list_is_capped_after_the_tabs_own_shells_leave_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 120);
+        // The 120 tabs' shells, then 130 others.
+        let shells: Vec<Shell> = (0..250).map(|i| shell(&format!("assh-{i}"), 0)).collect();
+        app.found_shells("dev".into(), shells).unwrap();
+        let picker = app.picker.as_ref().unwrap();
+        assert_eq!(picker.shells.len(), SHELLS_SHOWN);
+        assert!(
+            picker
+                .shells
+                .iter()
+                .all(|s| opened_at(&s.name).unwrap() >= 120)
+        );
+        assert_eq!(picker.shells[0].name, "assh-249");
     }
 
     #[test]
