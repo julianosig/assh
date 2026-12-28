@@ -92,7 +92,8 @@ the shell, an agent included, keeps going. Reopen ASSH and the tabs attach
 again, showing the screen as it is now, with the last 5000 lines that
 scrolled off it (up to 1 MiB) in the history you scroll back through. The
 server sends them as text, so reattaching is quick and nothing a program
-asked the terminal or copied to the clipboard back then happens again. A
+asked the terminal or copied to the clipboard back then happens again.
+`clear` empties that history too. A
 line longer than the window comes back as one line, laid out for the
 window you reattach from. Switching between tabs works the same way: a
 full-screen program left open in one comes back with its scroll region,
@@ -185,6 +186,7 @@ ssh-agent login; otherwise it shows dashes.
 
 Your terminal is untouched: colors, the mouse, links and images pass straight
 through. The mouse wheel scrolls the session's history; `Esc` returns to the
+live screen. A long line selected there is copied as one line, as on the
 live screen. The shell keeps running meanwhile: if a program changed the
 terminal's modes, such as its keyboard settings, the tab is set up again
 with them on the way back. In Terminal.app keep **View › Allow Mouse Reporting** on.
