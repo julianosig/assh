@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-28
+
 ### Added
 
 - While Enter on a server asks it for its open sessions, a box in the
@@ -281,7 +283,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The `fs2` dependency; file locking uses the standard library.
 
-[Unreleased]: https://github.com/julianosig/assh/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/julianosig/assh/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/julianosig/assh/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/julianosig/assh/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/julianosig/assh/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/julianosig/assh/releases/tag/v0.1.0
