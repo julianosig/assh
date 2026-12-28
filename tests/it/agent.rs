@@ -118,6 +118,48 @@ fn detach_preserves_shell_and_original_protocol_bytes() {
     assert!(fs::metadata(runtime.join("agent.pid")).is_ok());
 }
 
+/// Two terminals on one shell at once, as two people with the same login
+/// share it: both see what either types, and the shell is one.
+#[test]
+fn two_attached_clients_share_one_shell() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let child = Command::new(env!("CARGO_BIN_EXE_assh"))
+        .args(["agent", "--runtime", runtime.to_str().unwrap(), "serve"])
+        .env("HOME", dir.path())
+        .env("SHELL", "/bin/sh")
+        .env("ASSH_LANG", "en")
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let _agent = Agent(child);
+    let mut first = attach(&runtime);
+    frame(&mut first, b'i', b"printf '\\nREADY_%s\\n' SHARED\n");
+    read_until(&mut first, b"READY_SHARED");
+    let mut second = attach(&runtime);
+    read_until(&mut second, b"READY_SHARED");
+    let list = query(&runtime);
+    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list[0]["clients"], 2, "{list}");
+    for (from, word) in [(0, "ONE"), (1, "TWO")] {
+        let sender = if from == 0 { &mut first } else { &mut second };
+        frame(
+            sender,
+            b'i',
+            format!("printf 'FROM_%s\\n' {word}\n").as_bytes(),
+        );
+        let needle = format!("FROM_{word}");
+        read_until(&mut first, needle.as_bytes());
+        read_until(&mut second, needle.as_bytes());
+    }
+    // One leaving keeps the shell for the other.
+    first.shutdown(std::net::Shutdown::Both).unwrap();
+    drop(first);
+    frame(&mut second, b'i', b"printf 'STILL_%s\\n' HERE\n");
+    read_until(&mut second, b"STILL_HERE");
+}
+
 /// Clients tell a stopped daemon from a failure by this exact output, so it
 /// must not change with the language.
 #[test]
