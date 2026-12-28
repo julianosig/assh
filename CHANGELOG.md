@@ -13,6 +13,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the agent with it: the keys were written while holding what the
   program's output needed. They now wait apart, holding up only the
   terminal pasting.
+- Output that piled up while the window was busy, after a burst, came in
+  a few pieces every tenth of a second, so the last lines could take
+  seconds to appear. It now goes out at once.
 
 ## [0.1.4] - 2026-12-28
 

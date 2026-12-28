@@ -1711,6 +1711,35 @@ fn a_terminal_that_stopped_reading_still_locks_and_forwards_nothing_typed_meanwh
     wait_until(|| workspace.child.try_wait().unwrap().is_some());
 }
 
+/// Output that piled up while the terminal was not reading is shown as
+/// soon as it reads again, not a few pieces per tick.
+#[test]
+fn output_held_back_by_a_stalled_terminal_arrives_at_once_when_it_reads() {
+    let dir = fixture(
+        "#!/bin/sh\nprintf 'READY\\r\\n'\nread go\ni=0\nwhile [ $i -lt 3000 ]; do printf 'burst %05d\\r\\n' $i; i=$((i+1)); done\nprintf 'BURST''-END\\r\\n'\nexec sleep 30\n",
+        false,
+    );
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text("READY");
+    workspace
+        .stalled
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    workspace.send(b"go\r");
+    // The burst fills every queue on the way while nothing is read.
+    thread::sleep(Duration::from_secs(2));
+    workspace
+        .stalled
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    let reading = Instant::now();
+    workspace.wait_text("BURST-END");
+    assert!(
+        reading.elapsed() < Duration::from_millis(1500),
+        "the rest took {:?}",
+        reading.elapsed()
+    );
+    workspace.quit();
+}
+
 #[test]
 fn a_second_switch_typed_while_the_first_opens_takes_what_follows() {
     // Each shell keeps what it receives in a file named after its tab.

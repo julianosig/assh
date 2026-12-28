@@ -538,6 +538,12 @@ async fn run_inner(
         let number_deadline = number_due
             .filter(|_| tab_number.is_some())
             .map(tokio::time::Instant::from_std);
+        // Output still queued goes out on the next round at once: the
+        // notification that it came may already have been taken.
+        let output_waiting = session
+            .process
+            .as_ref()
+            .is_some_and(|process| !process.output.is_empty());
         // Keys typed after a number in the read that switched to this tab
         // come first, as if they had just been read here.
         let n = if !carried.is_empty() {
@@ -621,6 +627,7 @@ async fn run_inner(
                 },
                 () = idle.wait() => return Ok(Exit::Locked),
                 _ = refresh.tick() => { continue; },
+                () = std::future::ready(()), if output_waiting => { continue; },
                 _ = crate::terminal::async_io::CHANGED.notified() => { continue; },
                 _ = async { if let Some(deadline) = escape_deadline { tokio::time::sleep_until(deadline).await; } else { std::future::pending::<()>().await; } } => {
                     if let Some(bytes) = paste.flush_escape() { if viewport.active() { live_requested=true; } else { write_input(session, &bytes)?; } }
