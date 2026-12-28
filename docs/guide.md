@@ -106,8 +106,9 @@ session).
   on that server lists the sessions already open on it that are not among
   their tabs, newest first, with how long ago each started and how many
   terminals are on it. Choosing one opens it as a tab: you both see the
-  same screen and both type into it. The window size is that of whoever
-  connected or resized last. `Ctrl+B` `x` closes only your tab, and the
+  same screen and both type into it. The shell takes the size of the
+  terminal typing into it, so its lines fit whoever is typing; what was
+  already printed stays as it was drawn. `Ctrl+B` `x` closes only your tab, and the
   shell goes on for the other; `exit` or `Ctrl+D` ends it for both. A
   shell that ended between the list and the choice is not started again.
   If the server cannot be asked, the list says why and offers only a new

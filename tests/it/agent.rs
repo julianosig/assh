@@ -421,3 +421,119 @@ fn the_file_browser_starts_where_the_inner_shell_is() {
         home.join("outer").to_str().unwrap()
     );
 }
+
+/// `assh agent attach` in a terminal of its own size, with what it prints
+/// collected as it comes.
+struct Terminal {
+    _child: Box<dyn portable_pty::Child + Send + Sync>,
+    writer: Box<dyn Write + Send>,
+    output: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    /// Held so that the terminal stays open.
+    _master: Box<dyn portable_pty::MasterPty + Send>,
+}
+impl Terminal {
+    fn attach(runtime: &Path, home: &Path, rows: u16, cols: u16) -> Self {
+        use portable_pty::{CommandBuilder, PtySize};
+        let pair = portable_pty::native_pty_system()
+            .openpty(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_assh"));
+        command.args([
+            "agent",
+            "--runtime",
+            runtime.to_str().unwrap(),
+            "attach",
+            "shared",
+        ]);
+        command.env("HOME", home);
+        command.env("SHELL", "/bin/sh");
+        command.env("ASSH_LANG", "en");
+        let child = pair.slave.spawn_command(command).unwrap();
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let output = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let collected = output.clone();
+        thread::spawn(move || {
+            let mut buf = [0; 4096];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                collected.lock().unwrap().extend(&buf[..n]);
+            }
+        });
+        let writer = pair.master.take_writer().unwrap();
+        Self {
+            _child: child,
+            writer,
+            output,
+            _master: pair.master,
+        }
+    }
+    fn wait_for(&self, needle: &str) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if String::from_utf8_lossy(&self.output.lock().unwrap()).contains(needle) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{needle:?} not in {:?}",
+                String::from_utf8_lossy(&self.output.lock().unwrap())
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    /// Asks the shell its size, tagged so that the answer is this one's.
+    fn size(&mut self, tag: &str) -> String {
+        // The tag is split in the command so that its echo never matches.
+        writeln!(self.writer, "echo \"{tag}\"'=:'\"$(stty size)\":").unwrap();
+        self.writer.flush().unwrap();
+        let needle = format!("{tag}=:");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let text = String::from_utf8_lossy(&self.output.lock().unwrap()).to_string();
+            if let Some(at) = text.rfind(&needle)
+                && let Some(end) = text[at + needle.len()..].find(':')
+            {
+                return text[at + needle.len()..at + needle.len() + end].to_string();
+            }
+            assert!(Instant::now() < deadline, "no {needle} in {text:?}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// One shell on two terminals of different sizes takes the size of the one
+/// typing into it: its lines are never broken at the other one's width.
+#[test]
+fn a_shared_shell_takes_the_size_of_the_terminal_typing_into_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let child = Command::new(env!("CARGO_BIN_EXE_assh"))
+        .args(["agent", "--runtime", runtime.to_str().unwrap(), "serve"])
+        .env("HOME", dir.path())
+        .env("SHELL", "/bin/sh")
+        .env("ASSH_LANG", "en")
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let _agent = Agent(child);
+    connect(&runtime);
+    let mut small = Terminal::attach(&runtime, dir.path(), 24, 80);
+    assert_eq!(small.size("A0"), "24 80");
+    let mut large = Terminal::attach(&runtime, dir.path(), 40, 120);
+    large.wait_for("A0=:");
+    assert_eq!(large.size("B0"), "40 120");
+    // Turns of any speed: each answer is its own terminal's size.
+    for round in 1..=3 {
+        assert_eq!(small.size(&format!("A{round}")), "24 80", "round {round}");
+        assert_eq!(large.size(&format!("B{round}")), "40 120", "round {round}");
+    }
+}

@@ -102,6 +102,24 @@ struct RemoteSession {
     truncated: bool,
     clients: Vec<(u64, SyncSender<Vec<u8>>)>,
     ended: bool,
+    /// The PTY's size now, as rows and columns: that of whoever typed or
+    /// resized last.
+    size: (u16, u16),
+}
+impl RemoteSession {
+    fn resize(&mut self, (rows, cols): (u16, u16)) -> Result<()> {
+        self.master.resize(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        })?;
+        self.parser
+            .screen_mut()
+            .set_size(rows.try_into()?, cols.try_into()?);
+        self.size = (rows, cols);
+        Ok(())
+    }
 }
 impl Drop for RemoteSession {
     fn drop(&mut self) {
@@ -147,6 +165,7 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
         truncated: false,
         clients: vec![],
         ended: false,
+        size: (rows, cols),
     }));
     let output = session.clone();
     thread::spawn(move || {
@@ -227,23 +246,15 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (tx, rx) = mpsc::sync_channel(256);
+    // This terminal's size. A shell on several terminals takes the size of
+    // the one typing into it, applied with the keys in one step.
+    let mut own = (spec.rows.clamp(1, 500), spec.cols.clamp(1, 1000));
     {
         let mut state = session.lock().unwrap();
         if state.ended {
             return Ok(());
         }
-        let rows = spec.rows.clamp(1, 500);
-        let cols = spec.cols.clamp(1, 1000);
-        state.master.resize(PtySize {
-            rows,
-            cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        })?;
-        state
-            .parser
-            .screen_mut()
-            .set_size(rows.try_into()?, cols.try_into()?);
+        state.resize(own)?;
         let mut snapshot = b"\x1b[2J\x1b[H".to_vec();
         if state.truncated {
             snapshot.extend(state.parser.screen().state_formatted().as_bytes());
@@ -283,22 +294,17 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
         let mut state = session.lock().unwrap();
         match tag {
             b'i' => {
+                if state.size != own {
+                    state.resize(own)?;
+                }
                 state.input.write_all(&bytes)?;
                 state.input.flush()?;
             }
             b'r' if bytes.len() == 4 => {
                 let rows = u16::from_be_bytes(bytes[..2].try_into()?).clamp(1, 500);
                 let cols = u16::from_be_bytes(bytes[2..].try_into()?).clamp(1, 1000);
-                state.master.resize(PtySize {
-                    rows,
-                    cols,
-                    pixel_width: 0,
-                    pixel_height: 0,
-                })?;
-                state
-                    .parser
-                    .screen_mut()
-                    .set_size(rows.try_into()?, cols.try_into()?);
+                own = (rows, cols);
+                state.resize(own)?;
             }
             _ => bail!(i18n::t().msg.input_frame_invalid),
         }
@@ -457,7 +463,19 @@ pub fn attach(dir: &Path, name: String) -> Result<()> {
         let mut buf = [0; 8192];
         let mut stdin = std::io::stdin().lock();
         while let Ok(n) = stdin.read(&mut buf) {
-            if n == 0 || write_frame(&mut *input.lock().unwrap(), b'i', &buf[..n]).is_err() {
+            if n == 0 {
+                break;
+            }
+            // The size goes with the keys: a shell on several terminals
+            // takes the size of the one typing, also for a daemon that
+            // started before it learnt to keep each terminal's size.
+            let (cols, rows) = crossterm::terminal::size().unwrap_or((cols, rows));
+            let mut size = rows.to_be_bytes().to_vec();
+            size.extend(cols.to_be_bytes());
+            let mut socket = input.lock().unwrap();
+            if write_frame(&mut *socket, b'r', &size).is_err()
+                || write_frame(&mut *socket, b'i', &buf[..n]).is_err()
+            {
                 break;
             }
         }

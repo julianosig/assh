@@ -14,6 +14,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a new session as before; `n` always does. If the server cannot be
   asked, the list says why and offers only a new session.
 
+### Fixed
+
+- A shell attached from two terminals of different sizes, such as the
+  same tab open on two computers, was drawn at the size of whichever
+  attached or resized last, so the other one saw its lines broken at the
+  wrong width. It now takes the size of the terminal typing into it.
+
 ### Changed
 
 - Whatever a server sends back to a command ASSH runs there is read up to
