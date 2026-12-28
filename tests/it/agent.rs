@@ -911,7 +911,7 @@ fn queries_reach_one_terminal_when_none_is_the_shell_size() {
     frame(
         &mut first.socket,
         b'i',
-        br#"printf '\033[>c\033]11;?\033\\\033[?2026$p\033[>1u\033[?1004h'; stty raw -echo; printf '\033[5;10H\033[6n'; r=$(dd bs=1 count=7 2>/dev/null); stty sane; echo; echo QUERIED-"$r" | tr -d '\033'
+        br#"printf '\033[>c\033]11;?\033\\\033[?2026$p\033[>1u\033[?1004h\033[<u\033[?1004l'; stty raw -echo; printf '\033[5;10H\033[6n\033[7;3H\033[6n\033[9;100Hx\033[6n'; r=$(dd bs=1 count=21 2>/dev/null); stty sane; echo; echo QUERIED-"$r" | tr -d '\033'
 "#,
     );
     let has = |shown: &Shown, sequence: &[u8]| {
@@ -921,9 +921,16 @@ fn queries_reach_one_terminal_when_none_is_the_shell_size() {
             .any(|window| window == sequence)
     };
     let queries = [&b"\x1b[>c"[..], b"\x1b]11;?\x1b\\", b"\x1b[?2026$p"];
-    let modes = [&b"\x1b[>1u"[..], b"\x1b[?1004h"];
-    // The cursor's place is the shell's, whatever the terminal shows.
-    let answered = |shown: &Shown| shown.parser.screen().contents().contains("QUERIED-[5;10R");
+    let modes = [&b"\x1b[>1u"[..], b"\x1b[?1004h", b"\x1b[<u", b"\x1b[?1004l"];
+    // The cursor's place is the shell's, whatever the terminal shows, as
+    // it was at each question, and on the last column once written.
+    let answered = |shown: &Shown| {
+        shown
+            .parser
+            .screen()
+            .contents()
+            .contains("QUERIED-[5;10R[7;3R[9;100R")
+    };
     let deadline = Instant::now() + Duration::from_secs(10);
     while !(answered(&first)
         && answered(&second)

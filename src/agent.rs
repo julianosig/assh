@@ -302,7 +302,9 @@ impl vt100::Callbacks for Passed {
                 return;
             }
             (None, None, 'n', [[6]]) => {
+                // Past the last column, waiting to wrap, it is still on it.
                 let (row, col) = screen.cursor_position();
+                let col = col.min(screen.size().1.get() - 1);
                 let answer = format!("\x1b[{};{}R", row + 1, col + 1);
                 keep(&mut self.answers, answer.as_bytes());
                 return;
