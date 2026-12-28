@@ -479,7 +479,8 @@ mod tests {
         for lang in Lang::ALL {
             for lock in [Lock::default(), Lock::for_backup()] {
                 let tall = lock_height(&lock, lang) + WORDMARK.len() as u16 + 1;
-                for (width, height) in [(120, 30), (80, 24), (28, tall)] {
+                for (width, height) in [(120, 30), (80, 24), (28, tall), (28, 4), (28, 5), (28, 6)]
+                {
                     assert!(
                         wordmark_at(&lock, lang, width, height).is_some(),
                         "{lang:?} {width}x{height}"
@@ -519,7 +520,15 @@ mod tests {
                 (Lock::default(), text.lock.title),
                 (Lock::for_backup(), text.lock.backup_title),
             ] {
-                for (width, height) in [(120, 30), (60, 20), (40, 14), (30, 7), (30, 6), (20, 3)] {
+                for (width, height) in [
+                    (120, 30),
+                    (60, 20),
+                    (60, 7),
+                    (40, 14),
+                    (30, 7),
+                    (30, 6),
+                    (20, 3),
+                ] {
                     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
                     terminal.draw(|frame| lock.draw(text, frame)).unwrap();
                     let buffer = terminal.backend().buffer().clone();
@@ -543,6 +552,30 @@ mod tests {
                             .count();
                         assert_eq!(shown, 1, "{lang:?} {width}x{height}:\n{all}");
                         continue;
+                    }
+                    // Everything else is there too, from 7 rows up.
+                    let (reason, enter, leave, key) = if lock.cancellable {
+                        (
+                            text.lock.backup_reason,
+                            text.keys.backup,
+                            text.keys.cancel,
+                            "Esc",
+                        )
+                    } else {
+                        (
+                            text.lock.still_running,
+                            text.keys.unlock,
+                            text.keys.quit,
+                            "Ctrl+C",
+                        )
+                    };
+                    if width >= 60 {
+                        for expected in [reason, enter, leave, key, "Enter"] {
+                            assert!(
+                                all.contains(expected),
+                                "{lang:?} {width}x{height}: {expected}"
+                            );
+                        }
                     }
                     // The title, bold yellow and centred, three rows above
                     // the password.
