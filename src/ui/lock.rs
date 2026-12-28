@@ -22,6 +22,44 @@ use tokio::sync::oneshot;
 use unicode_width::UnicodeWidthStr;
 use zeroize::Zeroizing;
 
+/// The name drawn above the box when there is room, in the "ANSI Shadow"
+/// letters. It is the brand, so it is not translated. Every letter is exactly
+/// [`LETTER`] columns wide, which is how the A gets its own colour.
+const WORDMARK: [&str; 6] = [
+    " █████╗ ███████╗███████╗██╗  ██╗",
+    "██╔══██╗██╔════╝██╔════╝██║  ██║",
+    "███████║███████╗███████╗███████║",
+    "██╔══██║╚════██║╚════██║██╔══██║",
+    "██║  ██║███████║███████║██║  ██║",
+    "╚═╝  ╚═╝╚══════╝╚══════╝╚═╝  ╚═╝",
+];
+const LETTER: usize = 8;
+/// The wordmark's width plus a column of margin on each side.
+const WORDMARK_WIDTH: u16 = 4 * LETTER as u16 + 2;
+
+/// The wordmark as lines: the A in the accent colour, SSH in white.
+fn wordmark() -> Vec<Line<'static>> {
+    let a = Style::default()
+        .fg(Color::Cyan)
+        .add_modifier(Modifier::BOLD);
+    let ssh = Style::default()
+        .fg(Color::White)
+        .add_modifier(Modifier::BOLD);
+    WORDMARK
+        .iter()
+        .map(|row| {
+            let split = row
+                .char_indices()
+                .nth(LETTER)
+                .map_or(row.len(), |(at, _)| at);
+            Line::from(vec![
+                Span::styled(&row[..split], a),
+                Span::styled(&row[split..], ssh),
+            ])
+        })
+        .collect()
+}
+
 #[derive(Default)]
 pub(super) struct Lock {
     /// The person asked for a backup, which needs the password; nobody was
@@ -171,9 +209,29 @@ impl Lock {
             .max(title.width() + 4) as u16
             + 4;
         let height = lines.len() as u16 + 2;
-        let [row] = Layout::vertical([Constraint::Length(height.min(area.height))])
+        // The wordmark and a blank row go above the box only when all of it
+        // fits; a smaller terminal keeps exactly the box.
+        let banner = WORDMARK.len() as u16 + 1;
+        let room = area.height >= height + banner && area.width >= WORDMARK_WIDTH;
+        let row = if room {
+            let [mark, _, row] = Layout::vertical([
+                Constraint::Length(WORDMARK.len() as u16),
+                Constraint::Length(1),
+                Constraint::Length(height),
+            ])
             .flex(Flex::Center)
             .areas(area);
+            frame.render_widget(
+                Paragraph::new(wordmark()).alignment(Alignment::Center),
+                mark,
+            );
+            row
+        } else {
+            let [row] = Layout::vertical([Constraint::Length(height.min(area.height))])
+                .flex(Flex::Center)
+                .areas(area);
+            row
+        };
         let [cell] = Layout::horizontal([Constraint::Length(width.min(area.width))])
             .flex(Flex::Center)
             .areas(row);
@@ -376,6 +434,75 @@ mod tests {
             assert!(!screen.contains(text.lock.title), "{screen}");
             assert!(!screen.contains("half a password"));
         }
+    }
+
+    /// Where the wordmark starts on screen, if it is drawn.
+    fn wordmark_at(lock: &Lock, lang: Lang, width: u16, height: u16) -> Option<(u16, u16)> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| lock.draw(lang.text(), frame))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let rows: Vec<String> = (0..height)
+            .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect();
+        let top = rows.iter().position(|row| row.contains(WORDMARK[0]))?;
+        for (i, line) in WORDMARK.iter().enumerate() {
+            assert!(rows[top + i].contains(line), "{lang:?} {width}x{height}");
+        }
+        // One blank row, then the box.
+        assert_eq!(rows[top + WORDMARK.len()].trim(), "");
+        assert!(rows[top + WORDMARK.len() + 1].contains('┌'));
+        // Every row is as wide as the others, so all start where the second
+        // does; the first begins with a blank.
+        let left = rows[top + 1].chars().take_while(|&c| c == ' ').count() as u16;
+        // The A is cyan and SSH white, on every row.
+        for i in 0..WORDMARK.len() as u16 {
+            let (y, a, s) = (top as u16 + i, left, left + LETTER as u16);
+            for x in (a..s).filter(|&x| buffer[(x, y)].symbol() != " ") {
+                assert_eq!(buffer[(x, y)].fg, Color::Cyan, "A at {x},{y}");
+            }
+            for x in (s..s + 3 * LETTER as u16).filter(|&x| buffer[(x, y)].symbol() != " ") {
+                assert_eq!(buffer[(x, y)].fg, Color::White, "SSH at {x},{y}");
+            }
+        }
+        Some((left, top as u16))
+    }
+
+    #[test]
+    fn the_name_sits_above_the_box_only_when_all_of_it_fits() {
+        assert!(WORDMARK.iter().all(|row| row.width() == 4 * LETTER));
+        for lang in Lang::ALL {
+            for lock in [Lock::default(), Lock::for_backup()] {
+                let tall = lock_height(&lock, lang) + WORDMARK.len() as u16 + 1;
+                for (width, height) in [(120, 30), (80, 24), (WORDMARK_WIDTH, tall)] {
+                    assert!(
+                        wordmark_at(&lock, lang, width, height).is_some(),
+                        "{lang:?} {width}x{height}"
+                    );
+                }
+                for (width, height) in [
+                    (WORDMARK_WIDTH - 1, tall),
+                    (WORDMARK_WIDTH, tall - 1),
+                    (40, 6),
+                ] {
+                    assert_eq!(
+                        wordmark_at(&lock, lang, width, height),
+                        None,
+                        "{lang:?} {width}x{height}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Rows of the box alone: its lines and two borders.
+    fn lock_height(lock: &Lock, lang: Lang) -> u16 {
+        let screen = screen(lock, lang, 120, 30);
+        let rows: Vec<&str> = screen.lines().collect();
+        let top = rows.iter().position(|row| row.contains('┌')).unwrap();
+        let bottom = rows.iter().position(|row| row.contains('└')).unwrap();
+        (bottom - top + 1) as u16
     }
 
     #[test]
