@@ -10,7 +10,7 @@ export interface Tool {
 }
 
 interface ModelContext {
-	registerTool(tool: Tool): void;
+	registerTool(tool: Tool): void | Promise<void>;
 }
 
 const noInput = { type: 'object', properties: {}, additionalProperties: false } as const;
@@ -47,11 +47,14 @@ export function tools(read: () => Facts): Tool[] {
 export function registerTools(read: () => Facts): void {
 	const context = (document as Document & { modelContext?: ModelContext }).modelContext;
 	if (typeof context?.registerTool !== 'function') return;
+	// A name already taken (a second registration) leaves the first one
+	// working; newer browsers report it as a rejected promise.
+	const ignore = () => {};
 	for (const tool of tools(read)) {
 		try {
-			context.registerTool(tool);
+			Promise.resolve(context.registerTool(tool)).catch(ignore);
 		} catch {
-			// A name already taken (a second registration) leaves the first one working.
+			ignore();
 		}
 	}
 }

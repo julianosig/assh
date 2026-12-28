@@ -17,9 +17,11 @@ script checks the download against the release's SHA256SUMS:
 curl -fsSL https://assh.space/install.sh | sh
 ```
 
-Servers need nothing: on the first connection ASSH copies itself to
+Servers need no install: on the first connection ASSH copies itself to
 `~/.local/bin/assh` over SSH and runs as the user, with no root and no open
-port. Key or ssh-agent login works best.
+port. From a Mac it sets up Linux x86_64 servers; from Linux, servers like
+the computer itself. That copy and the checks before a session opens need
+key or ssh-agent login: a password-only server may stop there.
 
 ## Use
 

@@ -48,10 +48,14 @@ describe('linkHeader', () => {
 		expect(linkHeader('/pt-br?x=1')).toContain('</pt-br/index.md>; rel="alternate"');
 		expect(linkHeader('/ko')).toContain('</.well-known/api-catalog>; rel="api-catalog"');
 	});
+	it('lets the API catalog name itself', () => {
+		expect(linkHeader('/.well-known/api-catalog')).toBe(
+			'</.well-known/api-catalog>; rel="api-catalog"'
+		);
+	});
 	it('sends nothing for files', () => {
 		expect(linkHeader('/install.sh')).toBeUndefined();
 		expect(linkHeader('/_app/immutable/x.js')).toBeUndefined();
-		expect(linkHeader('/.well-known/api-catalog')).toBeUndefined();
 	});
 });
 

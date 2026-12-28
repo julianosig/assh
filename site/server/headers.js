@@ -47,6 +47,8 @@ export function extraType(url) {
  */
 export function linkHeader(url) {
 	const path = url?.split('?')[0] ?? '';
+	// RFC 9727: the catalog names itself.
+	if (path === '/.well-known/api-catalog') return '</.well-known/api-catalog>; rel="api-catalog"';
 	if (!/^\/([a-z]{2}(-[a-z]{2})?)?$/.test(path)) return undefined;
 	const markdown = path === '/' ? '/index.md' : `${path}/index.md`;
 	return [

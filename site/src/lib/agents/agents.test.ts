@@ -48,6 +48,8 @@ describe('WebMCP tools', () => {
 			modelContext: { registerTool: (t: { name: string }) => registered.push(t.name) }
 		};
 		registerTools(() => facts('en'));
+		doc.document = { modelContext: { registerTool: () => Promise.reject(new Error('taken')) } };
+		registerTools(() => facts('en'));
 		delete doc.document;
 		expect(registered).toEqual(list.map((t) => t.name));
 	});

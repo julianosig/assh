@@ -6,7 +6,7 @@
 			"type": "skill-md",
 			"description": "Install and use ASSH, the SSH workspace where shells and agents keep running on the server when the connection drops. Use when a user wants persistent remote terminals, many servers in tabs, to paste files or screenshots to a server, or to open a server port locally.",
 			"url": "/.well-known/agent-skills/assh/SKILL.md",
-			"digest": "sha256:0f257555fa778e60086630c6da59693aff04fb5f0040e33a6726b143e6ff50d2"
+			"digest": "sha256:57d3160eeb27920d89818b5d8ecddf1cf7beb6a34349143cc73143fb61f1eaaf"
 		}
 	]
 }
