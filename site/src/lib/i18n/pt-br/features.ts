@@ -82,7 +82,7 @@ export const features: Dictionary['features'] = {
 				},
 				{
 					motif: 'cloud',
-					title: 'Perdeu o notebook, nada perdido',
+					title: 'Backups criptografados',
 					text: 'Backups criptografados de chaves e abas no seu bucket R2.'
 				},
 				{

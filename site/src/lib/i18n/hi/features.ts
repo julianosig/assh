@@ -82,7 +82,7 @@ export const features: Dictionary['features'] = {
 				},
 				{
 					motif: 'cloud',
-					title: 'लैपटॉप खोया, डेटा नहीं',
+					title: 'एन्क्रिप्टेड बैकअप',
 					text: 'keys और टैब के एन्क्रिप्टेड बैकअप, आपके R2 bucket में।'
 				},
 				{

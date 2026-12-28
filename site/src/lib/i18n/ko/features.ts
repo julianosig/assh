@@ -82,7 +82,7 @@ export const features: Dictionary['features'] = {
 				},
 				{
 					motif: 'cloud',
-					title: '노트북을 잃어도 잃는 것 없음',
+					title: '암호화된 백업',
 					text: '키와 탭을 암호화해 내 R2 버킷에 백업합니다.'
 				},
 				{

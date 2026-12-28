@@ -82,7 +82,7 @@ export const features: Dictionary['features'] = {
 				},
 				{
 					motif: 'cloud',
-					title: '笔记本丢了，什么都不丢',
+					title: '加密备份',
 					text: '密钥和标签页加密备份到你的 R2 存储桶。'
 				},
 				{

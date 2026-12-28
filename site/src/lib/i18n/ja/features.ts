@@ -82,7 +82,7 @@ export const features: Dictionary['features'] = {
 				},
 				{
 					motif: 'cloud',
-					title: 'ノート PC をなくしても大丈夫',
+					title: '暗号化バックアップ',
 					text: '鍵とタブを暗号化して、あなたの R2 バケットにバックアップ。'
 				},
 				{
