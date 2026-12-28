@@ -705,7 +705,7 @@ async fn run_inner(
             paste.paste_since = Some(Instant::now());
         }
         let mut handled = 0usize;
-        while let Some(byte) = queue.pop_front() {
+        while let Some(mut byte) = queue.pop_front() {
             // A long run of input, such as a large paste handed over, lets
             // the runtime go on now and then, and stops at the lock.
             handled += 1;
@@ -729,6 +729,27 @@ async fn run_inner(
                     && until.is_some_and(|until| Instant::now() < until)
                 {
                     continue;
+                }
+            }
+            // A program that asked for the kitty keyboard's encoding gets
+            // keys as sequences, the prefix included: those assh reads, the
+            // prefix and what follows it, are read as the keys they are, and
+            // their releases are not keys.
+            if byte == 0x1b
+                && paste.is_idle()
+                && skipping.is_none()
+                && let Some((key, length)) = kitty_key(queue.make_contiguous())
+            {
+                let reading = prefix || tab_number.is_some();
+                if reading || key.byte.is_some_and(|key| PREFIX_BYTES.contains(&key)) {
+                    if key.released {
+                        queue.drain(..length);
+                        continue;
+                    }
+                    if let Some(key) = key.byte {
+                        queue.drain(..length);
+                        byte = key;
+                    }
                 }
             }
             // Neither a skipped sequence nor the Esc that starts one counts
@@ -1978,6 +1999,53 @@ const PASTE_HOLD: usize = crate::ui::input::PASTE_LIMIT;
 /// The bytes of Ctrl+B and Ctrl+Space, either of which starts a shortcut.
 pub const PREFIX_BYTES: [u8; 2] = [2, 0];
 
+/// A key as the kitty keyboard's encoding reports it.
+#[derive(Debug, PartialEq, Eq)]
+struct KittyKey {
+    /// The byte a terminal sends for it otherwise, for the keys assh reads:
+    /// text, Ctrl with a letter or Space, Enter, Tab, Backspace, Escape.
+    byte: Option<u8>,
+    /// Whether it is let go rather than pressed or held.
+    released: bool,
+}
+
+/// The key `CSI code[:alternates] [; modifiers[:event] [; text]] u` that
+/// `bytes`, after its ESC, begins with, and how many bytes it takes.
+fn kitty_key(bytes: &[u8]) -> Option<(KittyKey, usize)> {
+    let rest = bytes.strip_prefix(b"[")?;
+    let end = rest
+        .iter()
+        .take(64)
+        .position(|&byte| !matches!(byte, b'0'..=b'9' | b';' | b':'))?;
+    if rest[end] != b'u' {
+        return None;
+    }
+    let number = |field: Option<&[u8]>, default: u32| -> u32 {
+        field
+            .and_then(|field| std::str::from_utf8(field).ok())
+            .and_then(|field| field.parse().ok())
+            .unwrap_or(default)
+    };
+    let mut fields = rest[..end].split(|&byte| byte == b';');
+    let code = number(fields.next()?.split(|&byte| byte == b':').next(), 0);
+    let mut modifiers = fields
+        .next()
+        .unwrap_or_default()
+        .split(|&byte| byte == b':');
+    // Caps Lock and Num Lock change nothing here.
+    let held = number(modifiers.next(), 1).saturating_sub(1) & !0b1100_0000;
+    let released = number(modifiers.next(), 1) == 3;
+    let byte = match (held, code) {
+        (0, 9 | 13 | 27 | 127) | (0, 0x20..=0x7e) => u8::try_from(code).ok(),
+        // Shift with a letter is the capital.
+        (1, 0x61..=0x7a) => u8::try_from(code - 0x20).ok(),
+        // Ctrl with a letter or Space is its control byte.
+        (4, 0x61..=0x7a | 0x20) => u8::try_from(code & 0x1f).ok(),
+        _ => None,
+    };
+    Some((KittyKey { byte, released }, end + 2))
+}
+
 /// Leaves what is left of `queue` unread, but not where a paste in it
 /// begins or ends: whoever reads next drops the rest of one, never reads
 /// it as keys.
@@ -2582,6 +2650,43 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn kitty_keys_read_as_the_bytes_they_stand_for() {
+        let key = |text: &str| kitty_key(&text.as_bytes()[1..]);
+        let pressed = |byte| KittyKey {
+            byte: Some(byte),
+            released: false,
+        };
+        assert_eq!(key("\x1b[98;5u"), Some((pressed(2), 6)));
+        assert_eq!(key("\x1b[32;5u"), Some((pressed(0), 6)));
+        // With the events reported and Num Lock on, and with alternates.
+        assert_eq!(key("\x1b[98;133:2u"), Some((pressed(2), 10)));
+        assert_eq!(key("\x1b[98:66;5u"), Some((pressed(2), 9)));
+        assert_eq!(
+            key("\x1b[98;5:3u"),
+            Some((
+                KittyKey {
+                    byte: Some(2),
+                    released: true
+                },
+                8
+            ))
+        );
+        // All keys as sequences: text, Enter, Escape, a capital.
+        assert_eq!(key("\x1b[109u"), Some((pressed(b'm'), 5)));
+        assert_eq!(key("\x1b[49;1u"), Some((pressed(b'1'), 6)));
+        assert_eq!(key("\x1b[13u"), Some((pressed(b'\r'), 4)));
+        assert_eq!(key("\x1b[27u"), Some((pressed(0x1b), 4)));
+        assert_eq!(key("\x1b[109;2u"), Some((pressed(b'M'), 7)));
+        assert_eq!(key("\x1b[109;1;77u"), Some((pressed(b'm'), 10)));
+        // Not a key assh reads, or not a key at all.
+        assert_eq!(key("\x1b[57399u").map(|(key, _)| key.byte), Some(None));
+        assert_eq!(key("\x1b[98;3u").map(|(key, _)| key.byte), Some(None));
+        assert_eq!(key("\x1b[?1u"), None);
+        assert_eq!(key("\x1b[1;5A"), None);
+        assert_eq!(key("\x1b[98;5"), None);
+    }
     #[test]
     fn sequences_end_where_the_terminal_ends_them() {
         let length = |bytes: &[u8]| {

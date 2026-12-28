@@ -29,6 +29,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of, so a full-screen program left open goes on drawing in the right
   place. Renaming a tab or browsing files reads plain keys even while a
   program asked for the kitty keyboard's.
+- Shortcuts work while a program uses the kitty keyboard's encoding, as
+  Neovim does in terminals that have it: Ctrl+B, the key after it and a
+  tab's number are read in that encoding too, and the keys let go in
+  between are ignored.
 - In a shared session, the larger window no longer shows half of an
   update a program makes in one go (synchronized output), so
   full-screen programs that use it no longer flicker there.

@@ -2176,3 +2176,26 @@ fn keyboard_modes_follow_the_tab_and_its_dialogs() {
     workspace.wait_text("\x1b[<99u\x1b[>5u\x1b[?1004h");
     workspace.quit();
 }
+
+/// Keys a terminal sends in the kitty keyboard's encoding, as it does for a
+/// program that asked for it, still make shortcuts: the prefix, the key
+/// after it, with the keys let go in between, and none reaches the shell.
+#[test]
+fn shortcuts_work_with_keys_in_the_kitty_encoding() {
+    let dir = fixture(
+        "#!/bin/sh\nprintf '\\033[>9uREADY\\r\\n'\nexec cat >> \"$ASSH_TEST_DIR/typed\"\n",
+        false,
+    );
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text(&open_tab(0));
+    workspace.wait_text("READY");
+    workspace.send(b"\x1b[98;5u\x1b[98;5:3u\x1b[100u\x1b[100;1:3u");
+    workspace.wait_text("SESSIONS");
+    workspace.send(b"0\r");
+    workspace.wait_text(&open_tab(0));
+    workspace.send(b"after\r");
+    let typed = || fs::read_to_string(dir.path().join("typed")).unwrap_or_default();
+    wait_until(|| typed().contains("after"));
+    assert!(!typed().contains('\x1b'), "{:?}", typed());
+    workspace.quit();
+}
