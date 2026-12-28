@@ -1138,7 +1138,18 @@ async fn run_inner(
                         if viewport.active() {
                             live_requested = true;
                         }
-                        let replacement = std::str::from_utf8(&bytes).ok().and_then(local_files);
+                        // Looking the paths up may wait on a slow disk: off
+                        // the runtime.
+                        let replacement = match std::str::from_utf8(&bytes) {
+                            Ok(text) => {
+                                let text = text.to_owned();
+                                tokio::task::spawn_blocking(move || local_files(&text))
+                                    .await
+                                    .ok()
+                                    .flatten()
+                            }
+                            Err(_) => None,
+                        };
                         if let Some(files) = replacement.filter(|_| pending.is_none()) {
                             let config = config.clone();
                             let host = saved.host.clone();
