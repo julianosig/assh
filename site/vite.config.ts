@@ -14,6 +14,9 @@ export default defineConfig({
 			},
 			adapter: adapter({ precompress: true }),
 			csp: { mode: 'hash', directives: csp },
+			// The whole stylesheet (about 7 KB compressed) goes inside each page, so
+			// the first paint waits for no second request.
+			inlineStyleThreshold: 48 * 1024,
 			prerender: {
 				entries: ['*', '/sitemap.xml'],
 				handleHttpError: 'fail',
