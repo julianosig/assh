@@ -1427,3 +1427,25 @@ fn a_smaller_terminal_that_attaches_keeps_the_rows_it_pushes_off() {
         .collect();
     assert_eq!(numbered, (1..=25).collect::<Vec<_>>());
 }
+
+/// A terminal that attaches with the cursor waiting to wrap at the end of
+/// a full line wraps what comes next as the shell does.
+#[test]
+fn attaching_at_the_end_of_a_full_line_wraps_what_comes_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let mut first = Shown::open(&runtime, "wrap", 24, 80);
+    frame(
+        &mut first.socket,
+        b'i',
+        b"clear; printf '%080d' 0; sleep 1; printf WRAPPED; sleep 5\n",
+    );
+    first.wait_for("0000000000");
+    let mut late = Shown::open(&runtime, "wrap", 24, 80);
+    let shell = same_screen(&mut first, &mut late, |shell| {
+        shell.iter().any(|row| row.contains("WRAPPED"))
+    });
+    assert_eq!(shell[0], "0".repeat(80), "{shell:?}");
+    assert!(shell[1].starts_with("WRAPPED"), "{shell:?}");
+}

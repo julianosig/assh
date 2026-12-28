@@ -827,11 +827,10 @@ fn whole(screen: &vt100::Screen, how: Whole<'_>) -> Vec<u8> {
         let (row, col) = saved.cursor_position();
         out.extend(format!("\x1b[{};{}H\x1b[0m", row + 1, col + 1).as_bytes());
         out.extend(saved.attributes_formatted().as_bytes());
-        out.extend(b"\x1b7\x1b[0m");
-        out.extend(screen.attributes_formatted().as_bytes());
+        out.extend(b"\x1b7");
         // Setting the margins moves the cursor too, which goes back where
-        // it was, counted from the top margin in origin mode.
-        let (row, col) = screen.cursor_position();
+        // it was as the screen's own state puts it, waiting to wrap at the
+        // end of a full line included.
         let top = match margins.region {
             Some((top, 0)) => {
                 out.extend(format!("\x1b[{top}r").as_bytes());
@@ -843,13 +842,16 @@ fn whole(screen: &vt100::Screen, how: Whole<'_>) -> Vec<u8> {
             }
             None => 1,
         };
-        let row = if margins.origin {
-            out.extend(b"\x1b[?6h");
-            (row + 1).saturating_sub(top.max(1) - 1)
-        } else {
-            row + 1
-        };
-        out.extend(format!("\x1b[{row};{}H", col + 1).as_bytes());
+        out.extend(b"\x1b[0m");
+        out.extend(screen.cursor_state_formatted().as_bytes());
+        out.extend(screen.attributes_formatted().as_bytes());
+        // Origin mode moves it home as it is set: it goes back counted from
+        // the top margin.
+        if margins.origin {
+            let (row, col) = screen.cursor_position();
+            let row = (row + 1).saturating_sub(top.max(1) - 1);
+            out.extend(format!("\x1b[?6h\x1b[{row};{}H", col + 1).as_bytes());
+        }
     }
     out
 }
