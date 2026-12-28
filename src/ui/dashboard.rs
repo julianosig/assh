@@ -139,17 +139,20 @@ fn section_keys(app: &App) -> bool {
     footer_idle(app) && app.tab_number.is_none()
 }
 
-/// A section's title and, when the dashboard takes keys, its shortcuts after
-/// it, wrapped onto more rows when the column is narrow: no key is dropped.
+/// A section's title and, when the dashboard takes keys, its shortcuts on
+/// the rows under it, wrapped when the column is narrow: no key is dropped.
 fn section_lines(
     title: String,
     color: Color,
     keys: &[(&str, &str)],
     width: usize,
 ) -> Vec<Line<'static>> {
-    let mut lines = vec![];
-    let mut used = 1 + title.width();
-    let mut spans = vec![span(" ", TEXT), bold(title, color)];
+    let mut lines = vec![Line::from(vec![span(" ", TEXT), bold(title, color)])];
+    if keys.is_empty() {
+        return lines;
+    }
+    let mut used = 1;
+    let mut spans = vec![span(" ", TEXT)];
     for (key, label) in keys {
         let mut cell = key.width() + 1 + label.width();
         let gap = hints::GAP.width();
@@ -157,7 +160,7 @@ fn section_lines(
             lines.push(Line::from(std::mem::take(&mut spans)));
             spans.push(span(" ", TEXT));
             used = 1;
-        } else {
+        } else if used > 1 {
             spans.push(span(hints::GAP, TEXT));
             used += gap;
         }
@@ -1393,6 +1396,10 @@ mod tests {
             assert!(rows[0].contains(&format!(" {} · 2", t.servers_title)));
             assert!(rows[0].contains(&format!("{} · 1", t.sessions_title)));
             assert!(rows[0].contains(&format!("{} · 0/0", t.tunnels_title)));
+            // The titles stand alone; each column's keys start on the row
+            // under its title.
+            assert!(!rows[0].contains("↑↓"), "{}", rows[0]);
+            assert_eq!(rows[1].matches("↑↓").count(), 3, "{}", rows[1]);
             // What keeps the tunnels up sits under their title.
             let note = rows[1..4].join("\n");
             assert!(note.contains(&t.tunnels_note[..12]), "{note}");

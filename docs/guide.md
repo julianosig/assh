@@ -53,7 +53,7 @@ them. `assh password` changes it.
 The dashboard has three columns: the servers in your `~/.ssh/config`
 (including `Include` files; patterns such as `Host *.company` are skipped),
 your sessions, and your ports, sorted by server. Under a hundred columns
-the sessions sit under the servers. Each column shows its keys next to its
+the sessions sit under the servers. Each column shows its keys under its
 title. Pick a server and press **Enter**.
 
 `←` and `→` move between the columns, `↑` and `↓` within one; an arrow

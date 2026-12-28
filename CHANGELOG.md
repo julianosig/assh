@@ -10,7 +10,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A cleaner dashboard on the terminal's own background, in three columns
   without lines between them: servers, sessions and tunnels, each with its
-  keys next to its title instead of in the footer (under a hundred columns
+  keys under its title instead of in the footer (under a hundred columns
   the sessions sit under the servers). `←` and `→` move between the
   columns, `↑` and `↓` within one, and an arrow marks the selected row of
   the column you are in; `Space` and `x` act on a tunnel from its column.
