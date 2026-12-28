@@ -121,6 +121,52 @@ pub async fn prepare(config: &Config, host: &str, inspect_sessions: bool) -> Res
     })
 }
 
+/// A shell the server's agent holds open, as the dashboard offers it to
+/// join.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct Shell {
+    pub name: String,
+    /// How many terminals are attached to it now.
+    #[serde(default)]
+    pub clients: usize,
+    #[serde(default)]
+    ended: bool,
+}
+
+/// The most shells a list offers: more than anyone keeps open by hand.
+const SHELLS_SHOWN: usize = 100;
+
+/// The shells open on `host`, after installing or updating its agent as
+/// opening a tab does. An agent that is not running holds none.
+pub async fn shells(config: &Config, host: &str) -> Result<Vec<Shell>> {
+    prepare(config, host, false).await?;
+    let command = remote_command(config, &["agent", "list"]);
+    let output = run_ssh(ssh_command(config, host, &command)?, None).await?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if agent_stopped(output.status.code(), &stderr) {
+            return Ok(vec![]);
+        }
+        bail!((i18n::t().msg.sessions_query_failed)(stderr.trim()));
+    }
+    parse_shells(&output.stdout)
+}
+
+/// The live shells in an agent's list. A name this client would not give a
+/// shell, or one that reads as an option, is not offered: the server chose
+/// it, and it goes into commands.
+fn parse_shells(reply: &[u8]) -> Result<Vec<Shell>> {
+    let shells: Vec<Shell> =
+        serde_json::from_slice(reply).context(i18n::t().msg.agent_response_invalid)?;
+    Ok(shells
+        .into_iter()
+        .filter(|shell| {
+            !shell.ended && crate::agent::valid_name(&shell.name) && !shell.name.starts_with('-')
+        })
+        .take(SHELLS_SHOWN)
+        .collect())
+}
+
 /// Kills the process group of a command left behind, `ProxyCommand`
 /// included; cleared once the command has exited.
 pub(crate) struct ProcessGroup(pub(crate) Option<u32>);
@@ -885,6 +931,30 @@ mod tests {
             assert!(!found.os.is_empty() && !found.arch.is_empty());
             assert_eq!(plan(&found, Some(&digest)), Plan::Mismatch);
         }
+    }
+
+    #[test]
+    fn only_live_shells_with_names_this_client_gives_are_offered() {
+        let reply = br#"[{"name":"assh-1","pid":7,"ended":false,"clients":1},
+            {"name":"assh-2","ended":true,"clients":0},
+            {"name":"bad name; rm -rf ~","ended":false,"clients":0},
+            {"name":"-o","ended":false},
+            {"name":"assh-3"}]"#;
+        let shells = parse_shells(reply).unwrap();
+        let names: Vec<(&str, usize)> = shells
+            .iter()
+            .map(|s| (s.name.as_str(), s.clients))
+            .collect();
+        assert_eq!(names, [("assh-1", 1), ("assh-3", 0)]);
+        let many = format!(
+            "[{}]",
+            (0..150)
+                .map(|i| format!(r#"{{"name":"assh-{i}","ended":false}}"#))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert_eq!(parse_shells(many.as_bytes()).unwrap().len(), SHELLS_SHOWN);
+        assert!(parse_shells(b"READY").is_err());
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -99,6 +99,14 @@ pub struct Ui {
     pub tunnels_note: &'static str,
     /// Beside the name on the dashboard and at start; part of the brand.
     pub workspace_word: &'static str,
+    /// Title of the list of shells open on a server.
+    pub shells_title: &'static str,
+    pub shells_looking: fn(&str) -> String,
+    pub shells_new: &'static str,
+    pub shells_note: &'static str,
+    /// How long ago a shell started, from its minutes; `None` when unknown.
+    pub shells_age: fn(Option<u64>) -> String,
+    pub shells_clients: fn(usize) -> String,
     /// The last row of a sessions column too short for all: how many more.
     pub sessions_more: fn(usize) -> String,
     pub shells_ended: fn(usize) -> String,

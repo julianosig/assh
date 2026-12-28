@@ -73,7 +73,7 @@ Terminal.app.
 | --- | --- |
 | `←` / `→` | Move between servers, sessions and ports |
 | `↑` / `↓` | Select in that column |
-| `Enter` | On a server, a new session there; on a session, open it |
+| `Enter` | On a server, a new session there, or one already open there; on a session, open it |
 | `Tab`, `0`–`99` | Open a saved session |
 | `t` | Open a port of the selected server |
 | `Space` | Pause or resume the selected port (in the ports column) |
@@ -101,6 +101,16 @@ session).
   opens a new one directly.
 - On the server, `~/.local/bin/assh agent list` shows the sessions and
   `~/.local/bin/assh agent kill NAME` ends one.
+- **Sharing a session.** Someone who logs in to the same server with the
+  same user can open the shell you have open there: in their ASSH, Enter
+  on that server lists the sessions already open on it that are not among
+  their tabs, newest first, with how long ago each started and how many
+  terminals are on it. Choosing one opens it as a tab: you both see the
+  same screen and both type into it. The window size is that of whoever
+  connected or resized last. `Ctrl+B` `x` closes only your tab, and the
+  shell goes on for the other; `exit` or `Ctrl+D` ends it for both. A
+  shell that ended between the list and the choice is not started again.
+  `n` on the dashboard always starts a new session without asking.
 - Tabs gone by mistake? `assh recover` lists the last 20 saved states and
   `assh recover NUMBER` adds back the tabs and ports missing now. A tab gets
   its shell back only if that shell still runs. `assh password` deletes these

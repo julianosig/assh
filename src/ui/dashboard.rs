@@ -1,5 +1,5 @@
 //! Dashboard layout. The direct SSH stream keeps its own protocol-aware chrome.
-use super::{App, Column, PortPrompt, render_terminal};
+use super::{App, Column, Picker, PortPrompt, opened_minutes, render_terminal};
 use crate::hints::{self, Row};
 use crate::i18n::Text;
 use crate::remote::ssh::safe_text;
@@ -89,6 +89,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
         if let Some(prompt) = &app.port_prompt {
             modal(prompt, app.text, frame);
         }
+        if let Some(picker) = &app.picker {
+            picker_modal(picker, app.text, frame);
+        }
         return;
     }
     // With no tab open the sessions are a column like the others, under
@@ -143,6 +146,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     if let Some(prompt) = &app.port_prompt {
         modal(prompt, app.text, frame);
     }
+    if let Some(picker) = &app.picker {
+        picker_modal(picker, app.text, frame);
+    }
 }
 
 /// Whether the footer shows only the notice: the dashboard is waiting for
@@ -153,7 +159,7 @@ fn footer_idle(app: &App) -> bool {
             .active
             .is_some_and(|i| app.sessions.get(i).is_some_and(|s| s.process.is_none()));
     let opening = app.direct_requested && app.active.is_some();
-    app.port_prompt.is_none() && !app.prefix && !opening && !failed
+    app.port_prompt.is_none() && app.picker.is_none() && !app.prefix && !opening && !failed
 }
 
 /// Whether the sections show their keys: the dashboard takes them, and no
@@ -742,9 +748,29 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
         && app
             .active
             .is_some_and(|i| app.sessions.get(i).is_some_and(|s| s.process.is_none()));
-    let idle = !dialog && !app.prefix && !opening && !failed;
+    let picking = app.picker.is_some();
+    let idle = !dialog && !picking && !app.prefix && !opening && !failed;
     let (t, k) = (&app.text.ui, &app.text.keys);
-    let (variants, colors): (Vec<Vec<Row>>, Vec<Color>) = if dialog {
+    let (variants, colors): (Vec<Vec<Row>>, Vec<Color>) = if picking {
+        (
+            vec![
+                vec![Row {
+                    title: t.shells_title,
+                    hints: vec![
+                        ("↑↓", k.select),
+                        ("Enter", k.open),
+                        ("n", k.new_session),
+                        ("Esc", k.cancel),
+                    ],
+                }],
+                vec![Row {
+                    title: "",
+                    hints: vec![("Enter", k.open), ("Esc", k.cancel)],
+                }],
+            ],
+            vec![CYAN],
+        )
+    } else if dialog {
         (
             vec![vec![Row {
                 title: t.mirror_port_title,
@@ -965,6 +991,145 @@ fn enter_label(prompt: Option<&PortPrompt>, text: &Text) -> &'static str {
     }
 }
 
+/// How many of the last characters of `name` tell it apart from every other
+/// name in `all`: eight at least, all of it if nothing shorter does.
+fn distinct_tail(name: &str, all: &[&str]) -> usize {
+    let chars: Vec<char> = name.chars().collect();
+    (8..chars.len())
+        .find(|&len| {
+            let tail: String = chars[chars.len() - len..].iter().collect();
+            !all.iter()
+                .any(|other| *other != name && other.ends_with(&tail))
+        })
+        .unwrap_or(chars.len())
+}
+
+/// One shell in the list: when it started and who is on it, then its name,
+/// which tells apart two that started together. On a narrow screen the
+/// name's end, as much of it as differs from the others', stays and the
+/// rest is cut first.
+fn shell_row(
+    name: &str,
+    clients: usize,
+    keep: usize,
+    text: &Text,
+    width: usize,
+) -> Vec<Span<'static>> {
+    let about = format!(
+        "{} · {}",
+        (text.ui.shells_age)(opened_minutes(name, std::time::SystemTime::now())),
+        (text.ui.shells_clients)(clients)
+    );
+    let name = safe_text(name);
+    if about.width() + 2 + name.width() <= width {
+        return vec![span(about, TEXT), span(format!("  {name}"), MUTED)];
+    }
+    let tail: String = {
+        let chars: Vec<char> = name.chars().collect();
+        let keep = chars.len().min(keep);
+        let end: String = chars[chars.len() - keep..].iter().collect();
+        if keep < chars.len() {
+            format!("…{end}")
+        } else {
+            end
+        }
+    };
+    let room = width.saturating_sub(tail.width() + 2);
+    vec![
+        span(fit(&about, room), TEXT),
+        span(format!("  {tail}"), MUTED),
+    ]
+}
+
+/// The shells open on a server, to join one or open a new one.
+fn picker_modal(picker: &Picker, text: &Text, frame: &mut Frame) {
+    let (t, k) = (&text.ui, &text.keys);
+    let screen = frame.area();
+    let width = screen.width.saturating_sub(4).min(76);
+    // Borders, the host, the note, the keys and the rows between them.
+    let wanted = 9 + picker.shells.len() as u16;
+    let height = wanted.min(screen.height);
+    let area = Rect::new(
+        screen.x + (screen.width - width) / 2,
+        screen.y + (screen.height - height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, area);
+    let block = panel(t.shells_title.to_string(), CYAN).border_style(Style::default().fg(CYAN));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let row_width = (inner.width as usize).saturating_sub(4);
+    let names: Vec<&str> = picker.shells.iter().map(|s| s.name.as_str()).collect();
+    let mut rows: Vec<Line> = Vec::with_capacity(picker.shells.len() + 1);
+    for i in 0..=picker.shells.len() {
+        let marker = if i == picker.selected {
+            bold(" ▸ ", CYAN)
+        } else {
+            span("   ", TEXT)
+        };
+        let mut line = vec![marker];
+        match i.checked_sub(1).and_then(|i| picker.shells.get(i)) {
+            None => line.push(bold(fit(t.shells_new, row_width), TEXT)),
+            Some(shell) => line.extend(shell_row(
+                &shell.name,
+                shell.clients,
+                distinct_tail(&shell.name, &names),
+                text,
+                row_width,
+            )),
+        }
+        rows.push(Line::from(line));
+    }
+    // The rows that fit, around the selected one; the rest of the box is
+    // the host, the note and the keys, as room allows.
+    let spare = (inner.height as usize).saturating_sub(rows.len());
+    let mut lines = Vec::new();
+    if spare >= 6 {
+        lines.push(Line::from(""));
+    }
+    if spare >= 4 {
+        lines.push(Line::from(vec![
+            span("  Host  ", MUTED),
+            bold(
+                fit(&picker.host, inner.width.saturating_sub(10) as usize),
+                TEXT,
+            ),
+        ]));
+    }
+    if spare >= 5 {
+        lines.push(Line::from(span(
+            format!(
+                "  {}",
+                fit(t.shells_note, inner.width.saturating_sub(3) as usize)
+            ),
+            MUTED,
+        )));
+    }
+    if spare >= 3 {
+        lines.push(Line::from(""));
+    }
+    let room = (inner.height as usize).saturating_sub(lines.len() + usize::from(spare >= 2) * 2);
+    let room = room.max(1);
+    let first = picker
+        .selected
+        .saturating_sub(room - 1)
+        .min(rows.len().saturating_sub(room));
+    lines.extend(rows.into_iter().skip(first).take(room));
+    if spare >= 2 {
+        lines.push(Line::from(""));
+        lines.push(Line::from(
+            [
+                hint("Enter", k.open, CYAN),
+                hint("n", k.new_session, MUTED),
+                hint("Esc", k.cancel, MUTED),
+            ]
+            .concat(),
+        ));
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
 fn modal(prompt: &PortPrompt, text: &Text, frame: &mut Frame) {
     let (t, k) = (&text.ui, &text.keys);
     let screen = frame.area();
@@ -1111,6 +1276,9 @@ mod tests {
             carried_input: None,
             discarding: None,
             chrome: Default::default(),
+            lookup: None,
+            picker: None,
+            look_up_shells: false,
             port_prompt: None,
         };
         // Full layout: each section's keys by its title, in every
@@ -1223,6 +1391,9 @@ mod tests {
             carried_input: None,
             discarding: None,
             chrome: Default::default(),
+            lookup: None,
+            picker: None,
+            look_up_shells: false,
             port_prompt: Some(PortPrompt {
                 host: "dev".into(),
                 input: String::new(),
@@ -1243,6 +1414,81 @@ mod tests {
                 // Keys the dialog swallows are not offered.
                 for key in ["↑↓", "←→", " l ", " q ", "Tab", " h "] {
                     assert!(!footer.contains(key), "{key:?} in\n{footer}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_open_shells_list_fits_every_size_and_tells_shells_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = tabs_app(dir.path());
+        app.active = None;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        // Two started in the same minute, and one with a long name.
+        let shells: Vec<crate::remote::bootstrap::Shell> = [
+            (format!("assh-{}", now - 1_000_000_000), 1),
+            (format!("assh-{}", now - 2_000_000_000), 0),
+            (format!("shared-{}-work", "x".repeat(60)), 2),
+        ]
+        .into_iter()
+        .map(|(name, clients)| {
+            serde_json::from_value(serde_json::json!({ "name": name, "clients": clients })).unwrap()
+        })
+        .collect();
+        // The ends that differ: the seconds of the first two.
+        let tails: Vec<String> = shells
+            .iter()
+            .zip([10, 10, 8])
+            .map(|(s, keep)| s.name[s.name.len() - keep..].to_string())
+            .collect();
+        assert_ne!(tails[0], tails[1]);
+        for lang in Lang::ALL {
+            app.text = lang.text();
+            let (t, k) = (&app.text.ui, &app.text.keys);
+            for (width, height) in [(120, 40), (80, 24), (60, 20), (50, 16), (40, 14), (30, 10)] {
+                for selected in [0, 3] {
+                    app.picker = Some(Picker {
+                        host: "dev".into(),
+                        shells: shells.clone(),
+                        selected,
+                    });
+                    let rows = screen(&mut app, width, height);
+                    let all = rows.join("\n");
+                    let at = format!("{lang:?} {width}x{height}");
+                    assert!(all.contains(t.shells_title), "{at}\n{all}");
+                    // The selected row is drawn, marked.
+                    let marked = rows
+                        .iter()
+                        .find(|row| row.contains(" ▸ ") && row.contains('│'))
+                        .unwrap_or_else(|| panic!("{at}\n{all}"));
+                    if selected == 0 {
+                        assert!(marked.contains(&fit(t.shells_new, 6)[..4]), "{at}\n{all}");
+                    } else {
+                        assert!(marked.contains(&tails[2]), "{at}\n{all}");
+                    }
+                    if height >= 14 {
+                        // Every row, each with the end of its name.
+                        for tail in &tails {
+                            assert!(all.contains(tail.as_str()), "{at}: {tail}\n{all}");
+                        }
+                        assert!(all.contains("Enter") && all.contains("Esc"), "{at}\n{all}");
+                    }
+                    if width >= 80 {
+                        assert!(all.contains(&(t.shells_age)(Some(0))), "{at}\n{all}");
+                        assert!(all.contains(&(t.shells_clients)(2)), "{at}\n{all}");
+                        assert!(all.contains(t.shells_note), "{at}\n{all}");
+                        // The footer offers only the list's keys.
+                        let footer = rows[usize::from(height) - 4..].join("\n");
+                        assert!(footer.contains(k.new_session), "{at}\n{footer}");
+                        assert!(
+                            !footer.contains("←→") && !footer.contains(" l "),
+                            "{footer}"
+                        );
+                    }
                 }
             }
         }
@@ -1277,6 +1523,9 @@ mod tests {
             carried_input: None,
             discarding: None,
             chrome: Default::default(),
+            lookup: None,
+            picker: None,
+            look_up_shells: false,
             port_prompt: None,
         }
     }
@@ -2021,6 +2270,9 @@ mod tests {
             carried_input: None,
             discarding: None,
             chrome: Default::default(),
+            lookup: None,
+            picker: None,
+            look_up_shells: false,
             port_prompt: None,
         };
         let english = screen(&mut app, 120, 40).join("\n");
@@ -2101,6 +2353,9 @@ mod tests {
             carried_input: None,
             discarding: None,
             chrome: Default::default(),
+            lookup: None,
+            picker: None,
+            look_up_shells: false,
             port_prompt: None,
         };
         for (port, enabled, state) in [
@@ -2270,13 +2525,12 @@ mod tests {
                 carried_input: None,
                 discarding: None,
                 chrome: Default::default(),
+                lookup: None,
+                picker: None,
+                look_up_shells: false,
                 port_prompt: None,
             };
-            for (name, failed) in [
-                ("easi", false),
-                ("web-02-failed", true),
-                ("eveo", false),
-            ] {
+            for (name, failed) in [("easi", false), ("web-02-failed", true), ("eveo", false)] {
                 let mut session = Session::new(SavedSession {
                     host: "eveo".into(),
                     name: name.into(),
@@ -2364,6 +2618,9 @@ mod tests {
             carried_input: None,
             discarding: None,
             chrome: Default::default(),
+            lookup: None,
+            picker: None,
+            look_up_shells: false,
             port_prompt: None,
         };
         for name in ["kept", "broken"] {

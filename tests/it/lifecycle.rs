@@ -1966,3 +1966,67 @@ fn modes_the_shell_set_while_browsing_reach_the_terminal_on_close() {
     assert!(has(b"\x1b="), "keypad left in normal mode");
     workspace.quit();
 }
+
+/// A shell the server lists, opened by someone else with the same login
+/// there: Enter on the server offers it, and choosing it attaches to it by
+/// its name instead of starting a new one.
+#[test]
+fn enter_on_a_server_offers_its_open_shells_and_joins_the_one_chosen() {
+    let dir = fixture(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ASSH_TEST_DIR/starts\"\nprintf 'READY\\r\\n'\nexec sleep 30\n",
+        false,
+    );
+    let theirs = "assh-1700000000000000000";
+    fs::write(
+        dir.path().join("remote-sessions.json"),
+        format!(r#"[{{"name":"{theirs}","ended":false,"clients":1}}]"#),
+    )
+    .unwrap();
+    let mut workspace = Workspace::start(dir.path());
+    workspace.wait_text("SERVERS");
+    workspace.send(b"\r");
+    workspace.wait_text("OPEN SESSIONS");
+    // Down to that shell, then Enter.
+    workspace.send(b"\x1b[B");
+    workspace.wait_text("attached");
+    workspace.send(b"\r");
+    wait_until(|| {
+        fs::read_to_string(dir.path().join("starts"))
+            .unwrap_or_default()
+            .contains(&format!("agent attach {theirs}"))
+    });
+    workspace.wait_text("READY");
+    workspace.quit();
+    assert!(history(dir.path()).contains(theirs));
+    // Only that shell was attached: no new one was started beside it.
+    let starts = fs::read_to_string(dir.path().join("starts")).unwrap();
+    assert_eq!(starts.lines().count(), 1, "{starts}");
+}
+
+/// A shell that ended between the list and the choice is not started anew
+/// under its name: whoever chose it would be typing into a shell alone.
+#[test]
+fn a_listed_shell_that_ended_before_it_was_chosen_is_not_started() {
+    let dir = fixture(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ASSH_TEST_DIR/starts\"\nprintf 'READY\\r\\n'\nexec sleep 30\n",
+        false,
+    );
+    let theirs = "assh-1700000000000000000";
+    let list = dir.path().join("remote-sessions.json");
+    fs::write(
+        &list,
+        format!(r#"[{{"name":"{theirs}","ended":false,"clients":1}}]"#),
+    )
+    .unwrap();
+    let mut workspace = Workspace::start(dir.path());
+    workspace.wait_text("SERVERS");
+    workspace.send(b"\r");
+    workspace.wait_text("OPEN SESSIONS");
+    fs::write(&list, "[]").unwrap();
+    workspace.send(b"\x1b[B");
+    workspace.wait_text("attached");
+    workspace.send(b"\r");
+    workspace.wait_text("ended");
+    workspace.quit();
+    assert!(!dir.path().join("starts").exists());
+}

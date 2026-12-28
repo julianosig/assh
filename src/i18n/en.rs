@@ -76,6 +76,21 @@ pub static TEXT: Text = Text {
         open_and_save: "open and save",
         tunnels_note: "Tunnels stay up while this process is open.",
         workspace_word: "workspace",
+        shells_title: "OPEN SESSIONS",
+        shells_looking: |host: &str| format!("Looking for sessions open on {host}…"),
+        shells_new: "New session",
+        shells_note: "Join one and you both see and type in the same terminal.",
+        shells_age: |minutes: Option<u64>| match minutes {
+            None => "opened earlier".into(),
+            Some(0) => "opened just now".into(),
+            Some(m) if m < 60 => format!("opened {m} min ago"),
+            Some(m) if m < 24 * 60 => format!("opened {} h ago", m / 60),
+            Some(m) => format!("opened {} d ago", m / (24 * 60)),
+        },
+        shells_clients: |n: usize| match n {
+            0 => "nobody attached".into(),
+            n => format!("{n} attached"),
+        },
         sessions_more: |count| format!("+{count} more"),
         shells_ended: |count| {
             if count == 1 {

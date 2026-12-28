@@ -1,4 +1,5 @@
 use crate::i18n::{self, Lang, Text};
+use crate::remote::bootstrap::Shell;
 use crate::terminal::status::SessionStatus;
 use crate::{
     backup::{Background, Job, command::Paths},
@@ -44,8 +45,37 @@ enum Column {
     Tunnels,
 }
 
+/// Asking a server which shells it holds, after Enter on it.
+struct Lookup {
+    host: String,
+    result: tokio::sync::oneshot::Receiver<Result<Vec<Shell>>>,
+    _task: crate::terminal::async_io::Task<()>,
+}
+
+/// The shells open on a server that are not among the tabs: one to join,
+/// as another person with the same login there opened it, or row 0 for a
+/// new one.
+pub(crate) struct Picker {
+    pub(crate) host: String,
+    pub(crate) shells: Vec<Shell>,
+    pub(crate) selected: usize,
+}
+
+/// When a shell named by this client started, from the nanoseconds in its
+/// name, in minutes before `now`. Other names, and times ahead, have none.
+pub(crate) fn opened_minutes(name: &str, now: SystemTime) -> Option<u64> {
+    let start: u128 = name.strip_prefix("assh-")?.parse().ok()?;
+    let now = now.duration_since(UNIX_EPOCH).ok()?.as_nanos();
+    u64::try_from(now.checked_sub(start)? / 60_000_000_000).ok()
+}
+
 struct App {
     port_prompt: Option<PortPrompt>,
+    lookup: Option<Lookup>,
+    picker: Option<Picker>,
+    /// Enter on a server asks it for its open shells first. Off where no
+    /// server may be reached, as in unit tests: a new tab opens at once.
+    look_up_shells: bool,
     config: Config,
     hosts: Vec<String>,
     tunnels: Vec<ManagedTunnel>,
@@ -356,16 +386,137 @@ impl App {
         let Some(host) = self.hosts.get(self.selected_host).cloned() else {
             return Ok(());
         };
+        self.new_tab(host)
+    }
+    /// A tab with a new shell on `host`.
+    fn new_tab(&mut self, host: String) -> Result<()> {
         let id = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        self.sessions.push(Session::new(SavedSession {
+        self.open_named(host, format!("assh-{id}"), false)
+    }
+    /// Opens a tab on the shell `name` at `host`. One joined from the
+    /// server's list attaches only if the server still lists it when the tab
+    /// opens: one that ended since is not started anew under its name.
+    fn open_named(&mut self, host: String, name: String, joined: bool) -> Result<()> {
+        let mut session = Session::new(SavedSession {
             host,
-            name: format!("assh-{id}"),
+            name,
             title: None,
-        }));
+        });
+        session.stopped = true;
+        if joined {
+            crate::remote::bootstrap::refresh_inventory(&self.config, &session.saved.host);
+            session.resume_confirming_end();
+        }
+        self.sessions.push(session);
         self.active = Some(self.sessions.len() - 1);
-        self.sessions.last_mut().unwrap().stopped = true;
         self.direct_requested = true;
         self.save()
+    }
+    /// Enter on a server: asks it for the shells it holds, to offer joining
+    /// one. Where nothing may be asked, a new tab opens at once.
+    fn look_up_shells(&mut self) -> Result<()> {
+        let Some(host) = self.hosts.get(self.selected_host).cloned() else {
+            return Ok(());
+        };
+        if !self.look_up_shells {
+            return self.new_tab(host);
+        }
+        let (tx, result) = tokio::sync::oneshot::channel();
+        let (config, server) = (self.config.clone(), host.clone());
+        let task = tokio::spawn(async move {
+            let _ = tx.send(crate::remote::bootstrap::shells(&config, &server).await);
+            crate::terminal::async_io::changed();
+        });
+        self.message = (self.text.ui.shells_looking)(&host);
+        self.lookup = Some(Lookup {
+            host,
+            result,
+            _task: crate::terminal::async_io::Task(task),
+        });
+        Ok(())
+    }
+    /// The server's answer, once it came. A failed question opens a new tab,
+    /// as Enter did before: the tab then tells what went wrong.
+    fn poll_lookup(&mut self) -> Result<()> {
+        let Some(lookup) = &mut self.lookup else {
+            return Ok(());
+        };
+        let shells = match lookup.result.try_recv() {
+            Ok(result) => result.unwrap_or_default(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => return Ok(()),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => vec![],
+        };
+        let Some(Lookup { host, .. }) = self.lookup.take() else {
+            return Ok(());
+        };
+        self.message.clear();
+        self.found_shells(host, shells)
+    }
+    /// Offers the shells on `host` that are not among the tabs, newest
+    /// first; with none, a new tab opens.
+    fn found_shells(&mut self, host: String, shells: Vec<Shell>) -> Result<()> {
+        let mut shells: Vec<Shell> = shells
+            .into_iter()
+            .filter(|shell| {
+                !self
+                    .sessions
+                    .iter()
+                    .any(|tab| tab.saved.host == host && tab.saved.name == shell.name)
+            })
+            .collect();
+        if shells.is_empty() {
+            return self.new_tab(host);
+        }
+        let now = SystemTime::now();
+        shells.sort_by_key(|shell| opened_minutes(&shell.name, now).unwrap_or(u64::MAX));
+        self.picker = Some(Picker {
+            host,
+            shells,
+            selected: 0,
+        });
+        Ok(())
+    }
+    /// A key while the server is asked, or while its shells are offered.
+    /// Returns `None` when neither is on screen.
+    fn shells_key(&mut self, code: KeyCode) -> Option<Result<bool>> {
+        if self.lookup.is_some() {
+            match code {
+                KeyCode::Esc => {
+                    self.lookup = None;
+                    self.message.clear();
+                }
+                KeyCode::Char('q') => return Some(Ok(false)),
+                _ => {}
+            }
+            return Some(Ok(true));
+        }
+        let picker = self.picker.as_mut()?;
+        match code {
+            KeyCode::Esc => self.picker = None,
+            KeyCode::Up | KeyCode::Char('k') => picker.selected = picker.selected.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => {
+                picker.selected = (picker.selected + 1).min(picker.shells.len());
+            }
+            KeyCode::Char('n') | KeyCode::Enter => {
+                let Picker {
+                    host,
+                    shells,
+                    selected,
+                } = self.picker.take()?;
+                let shell = (code == KeyCode::Enter)
+                    .then(|| selected.checked_sub(1).and_then(|i| shells.get(i)))
+                    .flatten();
+                return Some(
+                    match shell {
+                        Some(shell) => self.open_named(host, shell.name.clone(), true),
+                        None => self.new_tab(host),
+                    }
+                    .map(|()| true),
+                );
+            }
+            _ => {}
+        }
+        Some(Ok(true))
     }
     fn control(&mut self, event: KeyEvent) -> Result<bool> {
         let key = event.code;
@@ -642,6 +793,9 @@ impl App {
         if key.kind == KeyEventKind::Release {
             return Ok(true);
         }
+        if let Some(handled) = self.shells_key(key.code) {
+            return handled;
+        }
         if let Some(prompt) = &mut self.port_prompt {
             match key.code {
                 KeyCode::Esc => self.port_prompt = None,
@@ -721,7 +875,7 @@ impl App {
                     }
                 }
                 KeyCode::Enter => match self.focus {
-                    Column::Servers => self.open()?,
+                    Column::Servers => self.look_up_shells()?,
                     Column::Sessions if !self.sessions.is_empty() => {
                         let i = self.selected_session.min(self.sessions.len() - 1);
                         self.message.clear();
@@ -831,7 +985,11 @@ impl App {
             })
     }
     fn input_pending(&self) -> bool {
-        self.prefix || self.tab_number.is_some() || self.port_prompt.is_some()
+        self.prefix
+            || self.tab_number.is_some()
+            || self.port_prompt.is_some()
+            || self.lookup.is_some()
+            || self.picker.is_some()
     }
     /// Locks the interface. Whatever was half typed is abandoned: a prefix
     /// key or a port being entered must not be waiting behind the lock.
@@ -842,6 +1000,8 @@ impl App {
         self.prefix = false;
         self.port_prompt = None;
         self.tab_number = None;
+        self.lookup = None;
+        self.picker = None;
     }
     /// Applies the idle deadline. Returns whether the interface was locked
     /// just now, in which case whatever input is at hand must be dropped.
@@ -1547,6 +1707,9 @@ pub async fn run(
         prefix_byte: 0,
         direct_requested: active.is_some(),
         port_prompt: None,
+        lookup: None,
+        picker: None,
+        look_up_shells: true,
         message: String::new(),
         text,
         unsaved_language: None,
@@ -1635,6 +1798,9 @@ pub async fn run(
             app.expire_tab_number(Instant::now());
             own_paste(&app, &mut decoder);
             app.drop_unused_watchers();
+            if let Err(error) = app.poll_lookup() {
+                app.message = error.to_string();
+            }
             // A locked interface attaches to nothing, and neither does one in
             // the middle of a key sequence, whose rest is meant for it: the
             // request waits.
@@ -2638,6 +2804,9 @@ mod tests {
             message: "a notice".into(),
             text: Lang::En.text(),
             unsaved_language: None,
+            lookup: None,
+            picker: None,
+            look_up_shells: false,
             port_prompt: Some(PortPrompt {
                 host: "dev".into(),
                 input: "54".into(),
@@ -2682,6 +2851,202 @@ mod tests {
         for &code in keys {
             app.event(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)))
                 .unwrap();
+        }
+    }
+
+    fn shell(name: &str, clients: usize) -> Shell {
+        serde_json::from_value(serde_json::json!({ "name": name, "clients": clients })).unwrap()
+    }
+
+    #[test]
+    fn a_server_with_no_shell_of_another_opens_a_new_tab_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 1);
+        // Only the shell already among the tabs, and one on another host's
+        // name: nothing to join, so a new tab opens.
+        app.found_shells("dev".into(), vec![shell("assh-0", 1)])
+            .unwrap();
+        assert!(app.picker.is_none());
+        assert_eq!(app.sessions.len(), 2);
+        assert_eq!(app.active, Some(1));
+        assert!(app.direct_requested);
+        assert_ne!(app.sessions[1].saved.name, "assh-0");
+        assert_eq!(app.sessions[1].saved.host, "dev");
+        // Without a way to ask the server, Enter opens a new tab at once.
+        app.leave_tab();
+        app.direct_requested = false;
+        app.focus = Column::Servers;
+        type_keys(&mut app, &[KeyCode::Enter]);
+        assert!(app.lookup.is_none() && app.picker.is_none());
+        assert_eq!(app.sessions.len(), 3);
+    }
+
+    #[test]
+    fn a_shell_open_on_the_server_can_be_joined_or_left_for_a_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 1);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let older = format!("assh-{}", now - 3 * 3_600_000_000_000);
+        let newer = format!("assh-{}", now - 120_000_000_000);
+        app.found_shells(
+            "dev".into(),
+            vec![
+                shell(&older, 0),
+                shell("assh-0", 1),
+                shell(&newer, 1),
+                shell("custom", 0),
+            ],
+        )
+        .unwrap();
+        // The tabs' own shell is not offered; the newest comes first, one
+        // with no time in its name last.
+        let picker = app.picker.as_ref().unwrap();
+        let names: Vec<&str> = picker.shells.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, [newer.as_str(), older.as_str(), "custom"]);
+        assert_eq!(picker.selected, 0);
+        assert!(app.input_pending());
+        // The keys move within the list and stop at its ends; nothing else
+        // acts meanwhile, not even a tab number.
+        type_keys(
+            &mut app,
+            &[
+                KeyCode::Up,
+                KeyCode::Char('1'),
+                KeyCode::Down,
+                KeyCode::Down,
+            ],
+        );
+        assert!(app.tab_number.is_none() && app.active.is_none());
+        assert_eq!(app.picker.as_ref().unwrap().selected, 2);
+        type_keys(&mut app, &[KeyCode::Down, KeyCode::Down, KeyCode::Down]);
+        assert_eq!(app.picker.as_ref().unwrap().selected, 3);
+        type_keys(&mut app, &[KeyCode::Char('k'), KeyCode::Char('k')]);
+        assert_eq!(app.picker.as_ref().unwrap().selected, 1);
+        // Enter joins it: a tab on that very shell, saved like any other,
+        // that checks the server still has it before attaching.
+        type_keys(&mut app, &[KeyCode::Enter]);
+        assert!(app.picker.is_none());
+        assert_eq!(app.sessions.len(), 2);
+        assert_eq!(app.active, Some(1));
+        assert!(app.direct_requested);
+        assert_eq!(app.sessions[1].saved.name, newer);
+        assert!(app.sessions[1].check_remote);
+        assert!(needs_ending_mark(&app.sessions[1]));
+        assert!(app.store.load().unwrap().iter().any(|s| s.name == newer));
+        // Row 0, or n anywhere in the list, opens a new shell; Esc nothing.
+        for keys in [
+            &[KeyCode::Enter][..],
+            &[KeyCode::Down, KeyCode::Char('n')],
+            &[KeyCode::Esc],
+        ] {
+            app.leave_tab();
+            app.direct_requested = false;
+            let before = app.sessions.len();
+            app.found_shells("dev".into(), vec![shell(&older, 0)])
+                .unwrap();
+            type_keys(&mut app, keys);
+            assert!(app.picker.is_none());
+            let opened = app.sessions.len() - before;
+            assert_eq!(opened, usize::from(keys != [KeyCode::Esc]), "{keys:?}");
+            if opened == 1 {
+                let tab = &app.sessions.last().unwrap().saved;
+                assert!(tab.name != older && tab.name.starts_with("assh-"));
+                assert!(!app.sessions.last().unwrap().check_remote);
+            }
+        }
+        // The lock drops the list.
+        app.found_shells("dev".into(), vec![shell(&older, 0)])
+            .unwrap();
+        app.engage_lock();
+        assert!(app.picker.is_none());
+    }
+
+    #[test]
+    fn while_the_server_is_asked_only_esc_and_q_act() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = dashboard_with_tabs(dir.path(), 2);
+        // An answer that never comes.
+        let (tx, result) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async {});
+        app.lookup = Some(Lookup {
+            host: "dev".into(),
+            result,
+            _task: crate::terminal::async_io::Task(task),
+        });
+        assert!(app.input_pending());
+        type_keys(
+            &mut app,
+            &[
+                KeyCode::Char('1'),
+                KeyCode::Enter,
+                KeyCode::Char('n'),
+                KeyCode::Tab,
+            ],
+        );
+        assert!(app.lookup.is_some() && app.active.is_none() && app.tab_number.is_none());
+        assert_eq!(app.sessions.len(), 2);
+        app.poll_lookup().unwrap();
+        assert!(app.lookup.is_some());
+        let quit = app
+            .key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
+            .unwrap();
+        assert!(!quit);
+        type_keys(&mut app, &[KeyCode::Esc]);
+        assert!(app.lookup.is_none());
+        // A failed question opens a new tab, which tells what went wrong.
+        let (tx2, result) = tokio::sync::oneshot::channel();
+        app.lookup = Some(Lookup {
+            host: "dev".into(),
+            result,
+            _task: crate::terminal::async_io::Task(tokio::spawn(async {})),
+        });
+        tx2.send(Err(anyhow::anyhow!("down"))).unwrap();
+        app.poll_lookup().unwrap();
+        assert!(app.lookup.is_none() && app.picker.is_none());
+        assert_eq!(app.sessions.len(), 3);
+        drop(tx);
+    }
+
+    #[test]
+    fn a_shells_age_comes_from_its_name() {
+        let now = SystemTime::now();
+        let nanos = now.duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        assert_eq!(
+            opened_minutes(&format!("assh-{}", nanos - 30_000_000_000), now),
+            Some(0)
+        );
+        assert_eq!(
+            opened_minutes(&format!("assh-{}", nanos - 125 * 60_000_000_000), now),
+            Some(125)
+        );
+        for name in [
+            "work",
+            "assh-",
+            "assh-x1",
+            &format!("assh-{}", nanos + 60_000_000_000),
+        ] {
+            assert_eq!(opened_minutes(name, now), None, "{name}");
+        }
+        for lang in Lang::ALL {
+            let text = lang.text();
+            let ages: Vec<String> = [None, Some(0), Some(5), Some(125), Some(3 * 24 * 60)]
+                .into_iter()
+                .map(text.ui.shells_age)
+                .collect();
+            assert_eq!(
+                ages.iter().collect::<std::collections::HashSet<_>>().len(),
+                5
+            );
+            assert!(ages[2].contains('5') && ages[3].contains('2') && ages[4].contains('3'));
+            assert_ne!((text.ui.shells_clients)(1), (text.ui.shells_clients)(2));
         }
     }
 
@@ -3081,6 +3446,9 @@ mod tests {
             message: "a notice in English".into(),
             text: Lang::En.text(),
             unsaved_language: None,
+            lookup: None,
+            picker: None,
+            look_up_shells: false,
             port_prompt: None,
             lock: None,
             idle: Idle::new(Duration::from_secs(300)),
@@ -3149,6 +3517,9 @@ mod tests {
             message: String::new(),
             text: Lang::En.text(),
             unsaved_language: None,
+            lookup: None,
+            picker: None,
+            look_up_shells: false,
             port_prompt: None,
             lock: None,
             idle: Idle::new(Duration::from_secs(300)),
