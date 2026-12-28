@@ -1599,3 +1599,43 @@ fn queries_reach_one_of_two_terminals_of_the_shell_size() {
         String::from_utf8_lossy(&second.raw)
     );
 }
+
+/// `clear` clears the scrollback too: a terminal attaching later gets none
+/// of the lines from before, and one drawn from the screen clears its own.
+#[test]
+fn clearing_the_scrollback_clears_the_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let mut small = Shown::open(&runtime, "cleared", 10, 80);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while clients(&runtime, "cleared") != 1 {
+        assert!(Instant::now() < deadline, "the first never attached");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let mut large = Shown::open(&runtime, "cleared", 20, 100);
+    while clients(&runtime, "cleared") != 2 {
+        assert!(Instant::now() < deadline, "the second never attached");
+        thread::sleep(Duration::from_millis(20));
+    }
+    frame(
+        &mut small.socket,
+        b'i',
+        b"i=0; while [ $i -lt 40 ]; do echo OLD$i; i=$((i+1)); done; printf '\\033[H\\033[2J\\033[3J'; echo CLEARED''-DONE; sleep 5\n",
+    );
+    small.wait_for("CLEARED-DONE");
+    large.wait_for("CLEARED-DONE");
+    let has = |raw: &[u8], text: &[u8]| raw.windows(text.len()).any(|window| window == text);
+    assert!(
+        has(&large.raw, b"\x1b[3J"),
+        "{:?}",
+        String::from_utf8_lossy(&large.raw)
+    );
+    let mut late = Shown::open(&runtime, "cleared", 10, 80);
+    late.wait_for("CLEARED-DONE");
+    assert!(
+        !has(&late.raw, b"OLD3"),
+        "{:?}",
+        String::from_utf8_lossy(&late.raw)
+    );
+}

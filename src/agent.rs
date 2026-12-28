@@ -428,6 +428,7 @@ impl RemoteSession {
             .iter()
             .any(|client| client.drawn.is_none() && !client.stale);
         if !passed.modes
+            && !passed.cleared
             && passed.copies.is_empty()
             && (raw || passed.queries.is_empty() && passed.answers.is_empty())
         {
@@ -438,6 +439,9 @@ impl RemoteSession {
         // that set them came in the read with the screen's change, before
         // or after it, and would apply to the other screen if replayed.
         let mut modes = Vec::new();
+        if passed.cleared {
+            modes.extend(b"\x1b[3J");
+        }
         if passed.modes {
             let alternate = self.parser.screen().alternate_screen();
             modes.extend(self.stream.keyboard(alternate).as_bytes());
@@ -480,6 +484,14 @@ impl RemoteSession {
                 };
                 self.history_bytes -= old.text.len();
             }
+        }
+        // Cleared with what scrolled off in the same read, as the terminals
+        // taking the output as it comes clear theirs; the count of lines
+        // ever kept goes on.
+        if std::mem::take(&mut self.stream.history_cleared) {
+            self.history.clear();
+            self.history_bytes = 0;
+            events.cleared = true;
         }
         events
     }
@@ -529,6 +541,8 @@ struct Events {
     copies: Vec<u8>,
     /// The rows gone off the top of the main screen.
     scrolled: Vec<Line>,
+    /// Whether a program cleared the scrollback (`CSI 3 J`).
+    cleared: bool,
 }
 /// The most bytes kept of each from one read of the output.
 const PASSED_LIMIT: usize = 4096;

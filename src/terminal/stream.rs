@@ -32,6 +32,9 @@ pub struct Stream {
     kitty: [Vec<u16>; 2],
     /// Whether focus changes are reported (`?1004`).
     focus: bool,
+    /// Whether the main screen's scrollback was cleared (`CSI 3 J`, as
+    /// `clear` sends) since whoever keeps a history last took this.
+    pub history_cleared: bool,
     /// The bytes of a sequence or a character the output so far ends in
     /// the middle of, up to [`UNFINISHED`], without the controls in it,
     /// which the screen already shows done: see [`Stream::unfinished`].
@@ -140,6 +143,13 @@ impl Stream {
             }
             // DECSTR, a soft reset, ends them.
             (b'p', Some(b'!')) => self.margins[current] = Margins::default(),
+            // ED and DECSED 3: the alternate screen has no scrollback.
+            (b'J', _) if !self.alternate => {
+                let params = body.strip_prefix(b"?").unwrap_or(body);
+                if numbers(params) == [3] {
+                    self.history_cleared = true;
+                }
+            }
             // The kitty keyboard's flags pushed, popped or set.
             (b'u', Some(&mark @ (b'>' | b'<' | b'='))) => {
                 let params: Vec<u16> = body[1..]
@@ -294,6 +304,20 @@ pub fn raw_state(screen: &vt100::Screen, margins: Margins) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn clearing_the_scrollback_is_followed() {
+        let mut stream = Stream::default();
+        stream.feed(b"\x1b[2J\x1b[1J");
+        assert!(!stream.history_cleared);
+        stream.feed(b"\x1b[H\x1b[2J\x1b[3J");
+        assert!(std::mem::take(&mut stream.history_cleared));
+        // Also the selective form; never on the alternate screen, which
+        // has no scrollback.
+        stream.feed(b"\x1b[?3J");
+        assert!(std::mem::take(&mut stream.history_cleared));
+        stream.feed(b"\x1b[?1049h\x1b[3J\x1b[?1049l");
+        assert!(!stream.history_cleared);
+    }
     #[test]
     fn each_screen_keeps_its_own_keyboard_flags() {
         let mut stream = Stream::default();
