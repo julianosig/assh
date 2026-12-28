@@ -813,23 +813,34 @@ fn the_dashboard_takes_the_mouse_and_lets_go_of_it_for_a_tab() {
 }
 
 #[test]
-fn a_wheel_turn_while_a_tab_opens_never_reaches_it() {
+fn wheel_turns_sent_with_the_enter_stay_on_the_dashboard() {
+    // The shell asks for mouse reports, so the tab would pass a wheel turn
+    // on to it: one sent once the tab is open does arrive.
     let dir = fixture(
-        "#!/bin/sh\nprintf 'READY\\r\\n'\nexec cat >> \"$ASSH_TEST_DIR/typed\"\n",
+        "#!/bin/sh\nprintf '\\033[?1000h\\033[?1006hREADY\\r\\n'\nexec cat >> \"$ASSH_TEST_DIR/typed\"\n",
         false,
     );
     let mut workspace = Workspace::start(dir.path());
     workspace.wait_text("SERVERS");
     // Enter opens the server; the wheel reports in the same read are the
-    // dashboard's, not arrows for the shell.
-    workspace.send(b"\r\x1b[<64;5;5M\x1b[<65;5;5M\x1b[Ma!!");
+    // dashboard's, not arrows or reports for the shell.
+    workspace.send(b"\r\x1b[<64;5;5M\x1b[Ma!!");
     workspace.wait_text("READY");
+    workspace.send(b"\x1b[<65;5;5M");
     workspace.send(b"after\r");
     let typed = || fs::read_to_string(dir.path().join("typed")).unwrap_or_default();
     wait_until(|| typed().contains("after"));
     let typed = typed();
     assert!(
-        !typed.contains('\x1b') && !typed.contains("!!"),
+        typed.contains("\x1b[<65;"),
+        "the later turn is the tab's: {typed:?}"
+    );
+    assert!(
+        !typed.contains("[<64") && !typed.contains("!!"),
+        "{typed:?}"
+    );
+    assert!(
+        !typed.contains("\x1b[A") && !typed.contains("\x1bOA"),
         "{typed:?}"
     );
     workspace.quit();
