@@ -2199,3 +2199,23 @@ fn shortcuts_work_with_keys_in_the_kitty_encoding() {
     assert!(!typed().contains('\x1b'), "{:?}", typed());
     workspace.quit();
 }
+
+/// The Enter typed after a tab's number is the number's also in the kitty
+/// keyboard's encoding: it never reaches the shell.
+#[test]
+fn the_enter_of_a_tab_number_in_the_kitty_encoding_reaches_no_shell() {
+    let dir = fixture(
+        "#!/bin/sh\nprintf '\\033[>9uREADY\\r\\n'\nexec cat >> \"$ASSH_TEST_DIR/typed\"\n",
+        false,
+    );
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text(&open_tab(0));
+    workspace.wait_text("READY");
+    workspace.send(b"\x1b[98;5u\x1b[48u");
+    workspace.send(b"\x1b[13u\x1b[13;1:3u");
+    workspace.send(b"after\r");
+    let typed = || fs::read_to_string(dir.path().join("typed")).unwrap_or_default();
+    wait_until(|| typed().contains("after"));
+    assert!(!typed().contains("13"), "{:?}", typed());
+    workspace.quit();
+}

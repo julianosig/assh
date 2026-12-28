@@ -291,6 +291,9 @@ async fn run_inner(
     };
     let mut awaiting_output = !restoring;
     let mut prefix = false;
+    // A key in the kitty keyboard's encoding assh read, whose release is
+    // not the program's either.
+    let mut read_key: Option<u8> = None;
     // A tab number typed after the prefix, until Enter opens that tab. It
     // lives in this loop, so a number and its Enter that arrive in one read
     // are handled like keys typed one by one.
@@ -698,6 +701,39 @@ async fn run_inner(
             }
             // As of the bytes before this one, which may end here.
             publish(&paste_state, &mut paste_shared, &paste, skipping.as_ref());
+            // A program that asked for the kitty keyboard's encoding gets
+            // keys as sequences, the prefix included: those assh reads, the
+            // prefix and what follows it, are read as the keys they are, and
+            // their releases are not keys. Before the late Enter, which may
+            // be one.
+            if byte == 0x1b
+                && paste.is_idle()
+                && skipping.is_none()
+                && let Some((key, length)) = kitty_key(queue.make_contiguous())
+            {
+                let reading = prefix || tab_number.is_some();
+                // And the Enter a tab's number reserved.
+                let late = late_enter.is_some() && key.byte == Some(b'\r');
+                let read = key.released && key.byte.is_some() && key.byte == read_key;
+                if reading
+                    || late
+                    || read
+                    || key.byte.is_some_and(|key| PREFIX_BYTES.contains(&key))
+                {
+                    if key.released {
+                        if read {
+                            read_key = None;
+                        }
+                        queue.drain(..length);
+                        continue;
+                    }
+                    if let Some(key) = key.byte {
+                        queue.drain(..length);
+                        byte = key;
+                        read_key = Some(key);
+                    }
+                }
+            }
             // Only the very next key may be the late Enter. Replies the
             // terminal sends by itself, such as a mouse report or a colour,
             // are not keys and leave it waiting.
@@ -707,27 +743,6 @@ async fn run_inner(
                     && until.is_some_and(|until| Instant::now() < until)
                 {
                     continue;
-                }
-            }
-            // A program that asked for the kitty keyboard's encoding gets
-            // keys as sequences, the prefix included: those assh reads, the
-            // prefix and what follows it, are read as the keys they are, and
-            // their releases are not keys.
-            if byte == 0x1b
-                && paste.is_idle()
-                && skipping.is_none()
-                && let Some((key, length)) = kitty_key(queue.make_contiguous())
-            {
-                let reading = prefix || tab_number.is_some();
-                if reading || key.byte.is_some_and(|key| PREFIX_BYTES.contains(&key)) {
-                    if key.released {
-                        queue.drain(..length);
-                        continue;
-                    }
-                    if let Some(key) = key.byte {
-                        queue.drain(..length);
-                        byte = key;
-                    }
                 }
             }
             // Neither a skipped sequence nor the Esc that starts one counts
@@ -2298,14 +2313,26 @@ fn publish(
 /// replies the terminal sent by itself, and says whether it did.
 fn take_first_enter(keys: &mut Vec<u8>) -> bool {
     let mut replies = Replies::default();
+    let mut start = 0;
     for (at, &byte) in keys.iter().enumerate() {
         let alone = replies.state == ReplyState::Ground;
+        if alone {
+            start = at;
+        }
         if replies.key_ends(byte) {
             if alone && byte == b'\r' {
                 keys.remove(at);
                 return true;
             }
-            return false;
+            // Enter in the kitty keyboard's encoding.
+            let enter = keys[start] == 0x1b
+                && kitty_key(&keys[start + 1..]).is_some_and(|(key, length)| {
+                    key.byte == Some(b'\r') && !key.released && start + length == at
+                });
+            if enter {
+                keys.drain(start..=at);
+            }
+            return enter;
         }
     }
     false
@@ -2581,6 +2608,13 @@ mod tests {
         // Alt+Enter is not the number's Enter.
         assert_eq!(rest(b"\x1b\r"), (false, b"\x1b\r".to_vec()));
         assert_eq!(rest(b""), (false, vec![]));
+        // Enter in the kitty keyboard's encoding is, past a report too.
+        assert_eq!(rest(b"\x1b[13uls"), (true, b"ls".to_vec()));
+        assert_eq!(
+            rest(b"\x1b[<35;10;5M\x1b[13;1:1uls"),
+            (true, b"\x1b[<35;10;5Mls".to_vec())
+        );
+        assert_eq!(rest(b"\x1b[13;3u"), (false, b"\x1b[13;3u".to_vec()));
     }
 
     #[test]
