@@ -23,6 +23,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   focus reports turns them off, so the next tab and the dashboard get
   plain keys. The shell and a full-screen program each keep their own
   keyboard flags, as the protocol has them for the two screens.
+- Coming back to a tab sets again what its screen keeps to itself: the
+  scroll margins, the cursor a program saved, its keyboard flags and
+  focus reports, and a sequence the output had stopped in the middle
+  of, so a full-screen program left open goes on drawing in the right
+  place. Renaming a tab or browsing files reads plain keys even while a
+  program asked for the kitty keyboard's.
 - In a shared session, the larger window no longer shows half of an
   update a program makes in one go (synchronized output), so
   full-screen programs that use it no longer flicker there.

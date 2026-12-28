@@ -2147,3 +2147,32 @@ fn a_command_typed_right_after_a_resize_sees_the_new_size() {
     }
     workspace.quit();
 }
+
+/// A program's keyboard flags and focus reports are turned off when its
+/// tab is left and while a dialog reads keys, and set again when the tab
+/// comes back, each tab with its own.
+#[test]
+fn keyboard_modes_follow_the_tab_and_its_dialogs() {
+    let dir = fixture(
+        "#!/bin/sh\nfor a; do last=$a; done; name=${last##* }\nif [ \"$name\" = named-session ]; then printf '\\033[>5u\\033[?1004hREADY\\r\\n'; else printf '\\033[>3uOTHER\\r\\n'; fi\nexec sleep 30\n",
+        false,
+    );
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text(&open_tab(0));
+    workspace.wait_text("READY");
+    // A dialog reads plain keys, and gives the program its modes back.
+    workspace.send(b"\x02,");
+    workspace.wait_text("\x1b[<99u\x1b[?1004l");
+    workspace.send(b"\x1b");
+    workspace.wait_text("\x1b[<99u\x1b[>5u\x1b[?1004h");
+    // Leaving the tab turns them off on both screens.
+    workspace.send(b"\x02d");
+    workspace.wait_text("\x1b[<99u\x1b[?1004l\x1b[?1049l\x1b[<99u");
+    workspace.wait_text("SESSIONS");
+    workspace.send(b"n");
+    workspace.wait_text("OTHER");
+    // Back on the first tab, its own flags.
+    workspace.send(b"\x020\r");
+    workspace.wait_text("\x1b[<99u\x1b[>5u\x1b[?1004h");
+    workspace.quit();
+}

@@ -1399,7 +1399,8 @@ mod tests {
         f.output(b"\x1b[>1u\x1b[?1049h", &mut l, &mut stream, &mut out)
             .unwrap();
         // A program that leaves its screen without popping its flags.
-        f.output(b"\x1b[>3u", &mut l, &mut stream, &mut out).unwrap();
+        f.output(b"\x1b[>3u", &mut l, &mut stream, &mut out)
+            .unwrap();
         let mut left = Vec::new();
         f.output(b"\x1b[?1049l", &mut l, &mut stream, &mut left)
             .unwrap();

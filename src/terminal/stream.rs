@@ -32,7 +32,14 @@ pub struct Stream {
     kitty: [Vec<u16>; 2],
     /// Whether focus changes are reported (`?1004`).
     focus: bool,
+    /// The bytes of a sequence or a character the output so far ends in
+    /// the middle of, up to [`UNFINISHED`], without the controls in it,
+    /// which the screen already shows done: see [`Stream::unfinished`].
+    unfinished: Vec<u8>,
 }
+/// The most bytes kept of an unfinished sequence: enough for a terminal to
+/// be in the same one.
+const UNFINISHED: usize = 4096;
 /// The most entries of a kitty keyboard's stack kept, as kitty keeps.
 const KITTY_STACK: usize = 16;
 #[derive(Default)]
@@ -42,6 +49,8 @@ enum Scan {
     Escape,
     /// A control sequence's bytes after `ESC [`, up to its last.
     Csi(Vec<u8>),
+    /// One too long to follow, until its last byte.
+    LongCsi,
     /// A string (OSC, DCS, APC, PM, SOS), until BEL or ST; whether its last
     /// byte was ESC.
     Text(bool),
@@ -87,9 +96,21 @@ impl Stream {
                     sequence.push(byte);
                     Scan::Csi(sequence)
                 }
-                (Scan::Csi(_), _) => Scan::Ground,
+                (Scan::LongCsi, 0x40..=0x7e) => Scan::Ground,
+                (Scan::Csi(_) | Scan::LongCsi, _) => Scan::LongCsi,
             };
+            if self.at_rest() {
+                self.unfinished.clear();
+            } else if (byte >= 0x20 || byte == 0x1b) && self.unfinished.len() < UNFINISHED {
+                self.unfinished.push(byte);
+            }
         }
+    }
+    /// The bytes that bring a terminal to the middle of the sequence or the
+    /// character the output so far ends in, so that what comes next ends
+    /// it there too; none at rest.
+    pub fn unfinished(&self) -> &[u8] {
+        &self.unfinished
     }
     fn csi(&mut self, sequence: &[u8]) {
         let Some((&last, body)) = sequence.split_last() else {
@@ -289,5 +310,30 @@ mod tests {
         stream.feed(b"\x1bc");
         assert_eq!(stream.keyboard(false), "\x1b[<99u");
         assert_eq!(stream.focus(), "\x1b[?1004l");
+    }
+
+    #[test]
+    fn what_the_output_ends_in_the_middle_of_is_kept_without_its_controls() {
+        let mut stream = Stream::default();
+        // A line feed inside a sequence is done at once, on the screen.
+        stream.feed(b"text\x1b[1\n;3");
+        assert_eq!(stream.unfinished(), b"\x1b[1;3");
+        stream.feed(b"1m");
+        assert!(stream.at_rest());
+        assert_eq!(stream.unfinished(), b"");
+        stream.feed("\x1b]0;título\u{7}é".as_bytes());
+        stream.feed(&"é".as_bytes()[..1]);
+        assert_eq!(stream.unfinished(), &"é".as_bytes()[..1]);
+        stream.feed(&"é".as_bytes()[1..]);
+        stream.feed(b"\x1b]2;");
+        assert_eq!(stream.unfinished(), b"\x1b]2;");
+        stream.feed(b"\x07");
+        // A sequence too long to follow is still one until its last byte.
+        stream.feed(b"\x1b[");
+        stream.feed(&[b'1'; 100]);
+        assert!(!stream.at_rest());
+        assert_eq!(stream.unfinished().len(), 102);
+        stream.feed(b"m");
+        assert!(stream.at_rest());
     }
 }

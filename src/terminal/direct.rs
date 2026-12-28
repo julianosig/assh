@@ -282,15 +282,29 @@ async fn run_inner(
     footer.own_screen(session.parser.screen(), &mut output)?;
     footer.reserve(session.parser.screen(), &mut output)?;
     if restoring {
-        let snapshot = session.parser.screen().state_formatted();
+        // The screen, then what it keeps to itself, and the modes of the
+        // terminal a program set; then the sequence or character the output
+        // ends in the middle of, so that what comes next ends it here too.
+        // A throwaway parser takes them: the real one, with its scrollback,
+        // has them already.
+        let screen = session.parser.screen();
+        let alternate = screen.alternate_screen();
         let mut parser = crate::terminal::parser::new_parser(footer.content_rows(), cols);
+        let mut stream = crate::terminal::stream::Stream::default();
+        let mut restored = screen.state_formatted().into_bytes();
+        restored.extend(crate::terminal::stream::raw_state(
+            screen,
+            session.stream.margins(alternate),
+        ));
+        footer.output(&restored, &mut parser, &mut stream, &mut output)?;
+        output.extend(session.stream.keyboard(alternate).as_bytes());
+        output.extend(session.stream.focus().as_bytes());
         footer.output(
-            snapshot.as_bytes(),
+            session.stream.unfinished(),
             &mut parser,
-            &mut crate::terminal::stream::Stream::default(),
+            &mut stream,
             &mut output,
         )?;
-        // Preserve the real parser and its scrollback across tab switches.
     }
     let mut status = if restoring {
         Notice::ok(t.resumed)
@@ -894,7 +908,7 @@ async fn run_inner(
                         let Some(title) = prompt(
                             &(t.tab_name_prompt)(&current_title),
                             &mut footer,
-                            session.parser.screen(),
+                            (session.parser.screen(), &session.stream),
                             (&input, &display),
                             (&mut queue, &mut paste),
                             idle,
@@ -1326,7 +1340,13 @@ async fn modal_start(
     idle: &mut Idle,
 ) -> Result<Option<bool>> {
     let bracketed = screen.bracketed_paste();
-    if !bracketed && !show(display, b"\x1b[?2004h", idle).await? {
+    // Plain keys and no focus reports while assh reads them; `modal_end`
+    // sets the program's again.
+    let mut start = b"\x1b[<99u\x1b[?1004l".to_vec();
+    if !bracketed {
+        start.extend(b"\x1b[?2004h");
+    }
+    if !show(display, &start, idle).await? {
         return Ok(None);
     }
     // Alt+[ means nothing to a prompt, so `ESC [` may wait for the rest of
@@ -1339,7 +1359,7 @@ async fn modal_start(
 /// `output`, which paints back what was drawn over. False when the lock
 /// came.
 async fn modal_end(
-    bracketed: bool,
+    (bracketed, screen, stream): (bool, &vt100::Screen, &crate::terminal::stream::Stream),
     mut output: Vec<u8>,
     display: &crate::terminal::async_io::TerminalFd,
     paste: &mut PasteRouter,
@@ -1349,6 +1369,8 @@ async fn modal_end(
     if !bracketed {
         output.extend(b"\x1b[?2004l");
     }
+    output.extend(stream.keyboard(screen.alternate_screen()).as_bytes());
+    output.extend(stream.focus().as_bytes());
     show(display, &output, idle).await
 }
 
@@ -1357,7 +1379,7 @@ async fn modal_end(
 async fn prompt(
     label: &str,
     footer: &mut crate::terminal::footer::Footer,
-    screen: &vt100::Screen,
+    (screen, stream): (&vt100::Screen, &crate::terminal::stream::Stream),
     terminal: Terminal<'_>,
     (queue, paste): Unread<'_>,
     idle: &mut Idle,
@@ -1375,7 +1397,7 @@ async fn prompt(
     }
     let mut output = Vec::new();
     footer.repaint_prompt_row(screen, &mut output)?;
-    if !modal_end(bracketed, output, display, paste, idle).await? {
+    if !modal_end((bracketed, screen, stream), output, display, paste, idle).await? {
         return Ok(None);
     }
     answer
@@ -1494,7 +1516,15 @@ async fn browse(
         b"\x1b>"
     });
     footer.reserve(screen, &mut output)?;
-    if !modal_end(bracketed, output, display, paste, idle).await? {
+    if !modal_end(
+        (bracketed, screen, &session.stream),
+        output,
+        display,
+        paste,
+        idle,
+    )
+    .await?
+    {
         return Ok(None);
     }
     choice
