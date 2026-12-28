@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- In a shared session, the larger window could show some output twice
+  as a program left the alternate screen, or stay on the wrong screen
+  after a resize, and text a program copied to the clipboard did not
+  reach it.
+
 ## [0.1.5] - 2026-12-28
 
 ### Fixed

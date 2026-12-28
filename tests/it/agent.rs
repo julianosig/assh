@@ -917,7 +917,7 @@ fn queries_reach_one_terminal_when_none_is_the_shell_size() {
     frame(
         &mut first.socket,
         b'i',
-        br#"printf '\033[>c\033]11;?\033\\\033[?2026$p\033[>1u\033[?1004h\033[<u\033[?1004l'; stty raw -echo; printf '\033[5;10H\033[6n\033[7;3H\033[6n\033[9;100Hx\033[6n'; r=$(dd bs=1 count=21 2>/dev/null); stty sane; echo; echo QUERIED-"$r" | tr -d '\033'
+        br#"printf '\033[>c\033]11;?\033\\\033[?2026$p\033[>1u\033[?1004h\033[<u\033[?1004l\033]52;c;dGVzdA==\007'; stty raw -echo; printf '\033[5;10H\033[6n\033[7;3H\033[6n\033[9;100Hx\033[6n'; r=$(dd bs=1 count=21 2>/dev/null); stty sane; echo; echo QUERIED-"$r" | tr -d '\033'
 "#,
     );
     let has = |shown: &Shown, sequence: &[u8]| {
@@ -927,7 +927,14 @@ fn queries_reach_one_terminal_when_none_is_the_shell_size() {
             .any(|window| window == sequence)
     };
     let queries = [&b"\x1b[>c"[..], b"\x1b]11;?\x1b\\", b"\x1b[?2026$p"];
-    let modes = [&b"\x1b[>1u"[..], b"\x1b[?1004h", b"\x1b[<u", b"\x1b[?1004l"];
+    let modes = [
+        &b"\x1b[>1u"[..],
+        b"\x1b[?1004h",
+        b"\x1b[<u",
+        b"\x1b[?1004l",
+        // A copy to the clipboard, as from an editor.
+        b"\x1b]52;c;dGVzdA==\x1b\\",
+    ];
     // The cursor's place is the shell's, whatever the terminal shows, as
     // it was at each question, and on the last column once written.
     let answered = |shown: &Shown| {
@@ -1013,7 +1020,8 @@ fn a_terminal_that_shrinks_to_the_shell_size_keeps_showing_its_screen() {
 
 /// A terminal drawn from the screen changes screens with the shell's, so
 /// that once it takes the output as it comes again, a program leaving the
-/// alternate screen leaves nothing of it behind.
+/// alternate screen leaves nothing of it behind; what the program sends
+/// as it leaves, its screen cleared first, reaches it once.
 #[test]
 fn a_drawn_terminal_follows_the_alternate_screen() {
     let dir = tempfile::tempdir().unwrap();
@@ -1030,7 +1038,7 @@ fn a_drawn_terminal_follows_the_alternate_screen() {
     frame(
         &mut small.socket,
         b'i',
-        b"clear; echo BEFORE; printf '\\033[?1049h\\033[HIN''-ALTERNATE'; sleep 2; printf '\\033[?1049lBACK''-MAIN'; sleep 5\n",
+        b"clear; echo BEFORE; printf '\\033[?1049h\\033[HIN''-ALTERNATE'; sleep 2; printf '\\033[2J\\033[?1049l\\033[?1004lBACK''-MAIN'; sleep 5\n",
     );
     let shows = |shown: &Shown, text: &str| shown.parser.screen().contents().contains(text);
     while !shows(&large, "IN-ALTERNATE") {

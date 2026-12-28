@@ -186,8 +186,12 @@ impl RemoteSession {
                 if !resized && drawn == client.drawn.is_some() {
                     return true;
                 }
+                // One drawn on the other screen than the shell's goes over
+                // to it first, as the redraw does not change screens.
+                let mut sent = screen_change(client.drawn.as_ref(), screen).to_vec();
+                sent.extend(&redraw);
                 client.drawn = drawn.then(|| screen.clone());
-                client.output.try_send(redraw.clone()).is_ok()
+                client.output.try_send(sent).is_ok()
             });
             if self.clients.len() == before {
                 return;
@@ -229,13 +233,14 @@ impl RemoteSession {
         }
     }
     /// Passes on to the terminals drawn from the screen what the shell
-    /// sent that the screen keeps no trace of: the terminal's own modes go
-    /// to each of them, and, with no terminal getting the output as it
+    /// sent that the screen keeps no trace of: the terminal's own modes and
+    /// what is copied to the clipboard go to each of them, and, with no terminal getting the output as it
     /// comes, the questions to one, whose answer goes back as typed, and
     /// where the cursor is is answered here. They are drawn first, so that
     /// what is asked about is what they show.
     fn pass_on(&mut self) {
-        let passed = std::mem::take(self.parser.callbacks_mut());
+        let mut passed = std::mem::take(self.parser.callbacks_mut());
+        passed.modes.append(&mut passed.copies);
         let raw = self.clients.iter().any(|client| client.drawn.is_none());
         if passed.modes.is_empty()
             && (raw || passed.queries.is_empty() && passed.answers.is_empty())
@@ -293,10 +298,19 @@ struct Passed {
     /// Answers the agent gives itself, from the screen when asked: where
     /// the cursor is, wherever the terminal draws it.
     answers: Vec<u8>,
+    /// Text a program copies to the clipboard (OSC 52), up to [`LIMIT`].
+    copies: Vec<u8>,
 }
 /// The most bytes kept of each from one read of the output.
 const PASSED_LIMIT: usize = 4096;
 impl vt100::Callbacks for Passed {
+    fn copy_to_clipboard(&mut self, _: &mut vt100::Screen, kind: &[u8], data: &[u8]) {
+        // Both checked by the parser: selection letters and base64.
+        let copy = [b"\x1b]52;", kind, b";", data, b"\x1b\\"].concat();
+        if self.copies.len() + copy.len() <= LIMIT {
+            self.copies.extend(copy);
+        }
+    }
     fn unhandled_csi(
         &mut self,
         screen: &mut vt100::Screen,
@@ -391,22 +405,32 @@ fn keep(list: &mut Vec<u8>, sequence: &[u8]) {
         list.extend_from_slice(sequence);
     }
 }
+/// What takes a terminal that shows `shown` to the screen, main or
+/// alternate, that `screen` is on: nothing for one that is on it already
+/// or that takes the output as it comes, which changes screens with it.
+fn screen_change(shown: Option<&vt100::Screen>, screen: &vt100::Screen) -> &'static [u8] {
+    match shown {
+        Some(shown) if shown.alternate_screen() != screen.alternate_screen() => {
+            if screen.alternate_screen() {
+                b"\x1b[?1049h"
+            } else {
+                b"\x1b[?1049l"
+            }
+        }
+        _ => b"",
+    }
+}
 /// The screen drawn on a terminal larger than the shell: from nothing, or
 /// with what changed since `before`. Every row is placed where it goes,
 /// as one the shell's width wraps would go on beside it on a wider
 /// terminal. Empty when nothing changed.
 fn render(screen: &vt100::Screen, before: Option<&vt100::Screen>) -> Vec<u8> {
     use std::fmt::Write as _;
-    if let Some(before) = before
-        && before.alternate_screen() != screen.alternate_screen()
-    {
-        // The terminal changes screens with the shell's, so that one taking
-        // the output as it comes again is on the screen the program leaves.
-        let mut out = if screen.alternate_screen() {
-            b"\x1b[?1049h".to_vec()
-        } else {
-            b"\x1b[?1049l".to_vec()
-        };
+    // The terminal changes screens with the shell's, so that one taking the
+    // output as it comes again is on the screen the program leaves.
+    let change = screen_change(before, screen);
+    if !change.is_empty() {
+        let mut out = change.to_vec();
         out.extend(render(screen, None));
         return out;
     }
@@ -531,6 +555,14 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
             let Ok(mut state) = output.lock() else { return };
             state.parser.process(&buf[..n]);
             state.keep(&buf[..n]);
+            // A terminal drawn whole with this read takes the output as it
+            // comes from the next one.
+            let raw: Vec<u64> = state
+                .clients
+                .iter()
+                .filter(|client| client.drawn.is_none())
+                .map(|client| client.id)
+                .collect();
             state.pass_on();
             if !state.changed && state.clients.iter().any(|client| client.drawn.is_some()) {
                 state.changed = true;
@@ -539,7 +571,7 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
             // A stalled client is disconnected instead of blocking every PTY or losing bytes.
             let before = state.clients.len();
             state.clients.retain(|client| {
-                client.drawn.is_some() || client.output.try_send(buf[..n].to_vec()).is_ok()
+                !raw.contains(&client.id) || client.output.try_send(buf[..n].to_vec()).is_ok()
             });
             // Its size no longer holds the others back.
             if state.clients.len() != before {
@@ -900,6 +932,29 @@ pub fn attach(dir: &Path, name: String) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A terminal drawn on one screen goes over to the other with the
+    /// shell, whether it is drawn next by a diff or whole after a resize;
+    /// one on the shell's screen, or taking the output as it comes, stays.
+    #[test]
+    fn a_drawn_terminal_changes_screens_with_the_shell() {
+        let mut main = vt100::Parser::new(5.try_into().unwrap(), 20.try_into().unwrap(), 0);
+        main.process(b"main");
+        let mut alternate = vt100::Parser::new(5.try_into().unwrap(), 20.try_into().unwrap(), 0);
+        alternate.process(b"\x1b[?1049halternate");
+        let (main, alternate) = (main.screen(), alternate.screen());
+        assert_eq!(screen_change(Some(main), alternate), b"\x1b[?1049h");
+        assert_eq!(screen_change(Some(alternate), main), b"\x1b[?1049l");
+        assert_eq!(screen_change(Some(alternate), alternate), b"");
+        assert_eq!(screen_change(None, alternate), b"");
+        // A diff across screens is a change of screens and a whole redraw.
+        let diff = render(alternate, Some(main));
+        assert!(diff.starts_with(b"\x1b[?1049h\x1b[?25l\x1b[?6l\x1b[r\x1b[0m\x1b[2J"));
+        let mut shown = vt100::Parser::new(5.try_into().unwrap(), 20.try_into().unwrap(), 0);
+        shown.process(&render(main, None));
+        shown.process(&diff);
+        assert!(shown.screen().alternate_screen());
+        assert_eq!(shown.screen().contents(), alternate.contents());
+    }
     #[test]
     fn oversized_frames_are_rejected_before_allocation() {
         let mut frame = vec![b'i'];
