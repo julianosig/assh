@@ -8,7 +8,7 @@
 	const tones = ['text-server', 'text-tunnel', 'text-session'];
 </script>
 
-<section class="relative isolate overflow-hidden px-5 pt-20 pb-10 text-center sm:pt-28">
+<section class="relative isolate overflow-hidden px-5 pt-10 pb-10 text-center sm:pt-14">
 	<h1
 		class="mx-auto max-w-6xl text-[clamp(2.5rem,7.5vw,5.25rem)] leading-[1.1] font-semibold tracking-tighter text-balance [word-break:auto-phrase]"
 	>
