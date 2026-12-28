@@ -107,7 +107,8 @@ pub fn read_frame(reader: &mut impl Read) -> Result<(u8, Vec<u8>)> {
 }
 
 struct RemoteSession {
-    master: Box<dyn MasterPty + Send>,
+    /// The PTY, closed once the shell ended.
+    master: Option<Box<dyn MasterPty + Send>>,
     /// Keys for the shell, written by a thread of their own: a shell that
     /// stops reading them must not hold the lock its output needs.
     input: SyncSender<Vec<u8>>,
@@ -222,13 +223,35 @@ impl RemoteSession {
             self.wake.notify_one();
         }
     }
+    /// Lets go of what a shell that ended no longer needs, its terminals,
+    /// PTY, keys, screen and history, as tmux frees a pane: the session
+    /// stays only to be listed as ended.
+    fn end(&mut self) {
+        self.ended = true;
+        self.clients.clear();
+        self.master = None;
+        // The thread writing the keys ends with the last sender.
+        self.input = mpsc::sync_channel(0).0;
+        self.parser = vt100::Parser::new_with_callbacks(
+            std::num::NonZeroU16::MIN,
+            std::num::NonZeroU16::MIN,
+            0,
+            Passed::default(),
+        );
+        self.history = VecDeque::new();
+        self.history_bytes = 0;
+        self.stream = Stream::default();
+        self.wake.notify_one();
+    }
     fn resize(&mut self, (rows, cols): (u16, u16)) -> Result<()> {
-        self.master.resize(PtySize {
-            rows,
-            cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        })?;
+        if let Some(master) = &self.master {
+            master.resize(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })?;
+        }
         // Rows a smaller size pushes off go to the history too.
         self.parser.set_size(rows.try_into()?, cols.try_into()?);
         self.stream.resized();
@@ -837,7 +860,7 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
     // Wakes the thread drawing the terminals larger than the shell.
     let wake = Arc::new(Condvar::new());
     let session = Arc::new(Mutex::new(RemoteSession {
-        master: pair.master,
+        master: Some(pair.master),
         input,
         pid: child.process_id(),
         child: Some(child),
@@ -907,9 +930,7 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
                 thread::sleep(FRAME);
                 continue;
             }
-            state.ended = true;
-            state.clients.clear();
-            state.wake.notify_one();
+            state.end();
             break state.child.take();
         };
         if let Some(mut child) = child {
@@ -1271,6 +1292,52 @@ pub fn attach(dir: &Path, name: String) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A shell that ended keeps no PTY, no thread for its keys, no screen
+    /// and no history, only its place in the list.
+    #[test]
+    fn a_shell_that_ended_lets_go_of_what_it_held() {
+        let size = PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        let pair = portable_pty::native_pty_system().openpty(size).unwrap();
+        let (input, keys) = mpsc::sync_channel(1);
+        let mut session = RemoteSession {
+            master: Some(pair.master),
+            input,
+            child: None,
+            pid: Some(7),
+            parser: vt100::Parser::new_with_callbacks(
+                24.try_into().unwrap(),
+                80.try_into().unwrap(),
+                0,
+                Passed::default(),
+            ),
+            history: VecDeque::from([Line {
+                text: "kept".into(),
+                wrapped: false,
+            }]),
+            history_bytes: 4,
+            scrolled: 1,
+            stream: Stream::default(),
+            clients: vec![],
+            ended: false,
+            size: (24, 80),
+            changed: false,
+            wake: Arc::new(Condvar::new()),
+        };
+        session.end();
+        assert!(session.ended && session.master.is_none());
+        assert!(session.history.is_empty() && session.history_bytes == 0);
+        let (rows, cols) = session.parser.screen().size();
+        assert_eq!((rows.get(), cols.get()), (1, 1));
+        // No sender is left for the thread that writes the keys.
+        assert!(keys.recv().is_err());
+        // A size asked for later changes nothing.
+        session.resize((30, 100)).unwrap();
+    }
     /// A terminal drawn on one screen goes over to the other with the
     /// shell, whether it is drawn next by a diff or whole after a resize;
     /// one on the shell's screen, or taking the output as it comes, stays.

@@ -36,6 +36,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Neovim does in terminals that have it: Ctrl+B, the key after it and a
   tab's number are read in that encoding too, and the keys let go in
   between are ignored, also those let go once another tab opened.
+- A shell that ended on the server no longer keeps its terminal, its
+  screen and up to 1 MiB of history in the agent until it restarts: only
+  its place in the list stays.
 - Leaving the history view of a tab sets again the modes a program
   changed while it was open, such as the kitty keyboard's flags or
   bracketed paste, whose output the view held back.
