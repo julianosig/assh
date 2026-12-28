@@ -2264,5 +2264,17 @@ fn a_tab_number_in_the_kitty_encoding_leaves_nothing_for_the_tab_it_opens() {
     workspace.send(b"again\r");
     wait_until(|| typed_in(1).contains("again"));
     assert_eq!(typed_in(1), "again\n");
+    // To the next tab, its key let go only once there; back to the
+    // previous, its key let go at once.
+    workspace.send(b"\x1b[98;5u\x1b[98;5:3u\x1b[93u");
+    workspace.wait_text(&open_tab(0));
+    workspace.send(b"\x1b[93;1:3umore\r");
+    wait_until(|| typed_in(0).contains("more"));
+    assert_eq!(typed_in(0), "after\nmore\n");
+    workspace.send(b"\x1b[98;5u\x1b[98;5:3u\x1b[91u\x1b[91;1:3u");
+    workspace.wait_text(&open_tab(1));
+    workspace.send(b"last\r");
+    wait_until(|| typed_in(1).contains("last"));
+    assert_eq!(typed_in(1), "again\nlast\n");
     workspace.quit();
 }

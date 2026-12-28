@@ -44,14 +44,11 @@ pub enum Exit {
     /// confirmed with Enter; otherwise the Enter that may follow is still
     /// the number's.
     /// `rest` holds the keys that came after the number in the same read:
-    /// they belong to the tab it opens. `unreleased`, the keys assh read
-    /// whose release, in the kitty keyboard's encoding, is still to come:
-    /// it is no program's either.
+    /// they belong to the tab it opens.
     Select {
         tab: usize,
         typed_enter: bool,
         rest: Vec<u8>,
-        unreleased: Vec<u8>,
     },
     /// The tab frame or the footer was shown or hidden: the caller attaches
     /// this same tab again, which lays the screen out anew as a tab switch
@@ -168,9 +165,11 @@ pub struct Tabs {
     /// Until when an Enter that comes first is taken as meant for the tab
     /// number that opened this tab, and dropped.
     pub late_enter: Option<Instant>,
-    /// Keys read in the tab that opened this one, whose release is still to
-    /// come and is dropped: see [`Exit::Select`].
-    pub unreleased: Vec<u8>,
+    /// The keys assh read, such as those that switch tabs, whose release
+    /// in the kitty keyboard's encoding is still to come: it is no
+    /// program's, and is dropped wherever it comes. Kept here, so the
+    /// caller keeps it whatever ends the attachment.
+    pub unreleased: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
     /// Keys that came after the number, in the read that opened this tab,
     /// and what the dashboard read of a sequence or paste that has begun:
     /// read first, before the terminal.
@@ -242,7 +241,7 @@ async fn run_inner(
         gauges,
         chrome: chosen,
         late_enter: reserved_enter,
-        mut unreleased,
+        unreleased: owed,
         input: mut carried,
         paste_state,
     } = tabs;
@@ -309,6 +308,7 @@ async fn run_inner(
     // Until when an Enter is taken as meant for a number that opened
     // nothing by itself, instead of reaching the shell.
     let mut late_enter: Option<Instant> = reserved_enter;
+    let mut unreleased = Owed::take(owed);
     let mut replies = Replies::default();
     // Since when the number has been waiting for a sequence to settle; one
     // whose end never comes stops being waited for.
@@ -600,7 +600,6 @@ async fn run_inner(
                                     tab: index,
                                     typed_enter: false,
                                     rest,
-                                    unreleased,
                                 });
                             }
                             // This very tab: nothing to switch, but the Enter
@@ -819,7 +818,6 @@ async fn run_inner(
                                 tab: index,
                                 typed_enter: true,
                                 rest: queue.drain(..).collect(),
-                                unreleased,
                             });
                         }
                         continue;
@@ -915,7 +913,6 @@ async fn run_inner(
                                 tab: index,
                                 typed_enter,
                                 rest,
-                                unreleased,
                             });
                         }
                         // Also on this very tab: the Enter that may follow
@@ -2320,6 +2317,39 @@ fn publish(
 
 /// Removes the Enter from `keys` if it is the first key in them, past any
 /// replies the terminal sent by itself, and says whether it did.
+/// The releases still to come of keys assh read, given back to
+/// [`Tabs::unreleased`] however the attachment ends.
+struct Owed {
+    shared: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    keys: Vec<u8>,
+}
+impl Owed {
+    fn take(shared: std::sync::Arc<std::sync::Mutex<Vec<u8>>>) -> Self {
+        let keys = shared
+            .lock()
+            .map(|mut keys| std::mem::take(&mut *keys))
+            .unwrap_or_default();
+        Self { shared, keys }
+    }
+}
+impl std::ops::Deref for Owed {
+    type Target = Vec<u8>;
+    fn deref(&self) -> &Vec<u8> {
+        &self.keys
+    }
+}
+impl std::ops::DerefMut for Owed {
+    fn deref_mut(&mut self) -> &mut Vec<u8> {
+        &mut self.keys
+    }
+}
+impl Drop for Owed {
+    fn drop(&mut self) {
+        if let Ok(mut shared) = self.shared.lock() {
+            *shared = std::mem::take(&mut self.keys);
+        }
+    }
+}
 /// Notes that the release of `key`, which assh read, is still to come.
 fn owe_release(unreleased: &mut Vec<u8>, key: u8) {
     if !unreleased.contains(&key) && unreleased.len() < 8 {
