@@ -25,6 +25,11 @@ const AMBER: Color = Color::Indexed(221);
 const RED: Color = Color::Indexed(210);
 /// Columns between two tabs.
 const TAB_GAP: usize = 3;
+/// Rows of the name over the dashboard: its two and a blank one.
+const NAME_ROWS: u16 = 3;
+/// The screen height from which the name is drawn: shorter ones keep the
+/// rows for the lists.
+const NAME_MIN_ROWS: u16 = 24;
 /// What marks the selected server or tunnel, in place of its bullet.
 const ARROW: &str = "▸";
 
@@ -86,9 +91,17 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
         }
         return;
     }
-    // With no tab open the sessions are a column like the others; an open
-    // tab keeps the tabs row above it.
-    let top = if app.active.is_some() { 2 } else { 0 };
+    // With no tab open the sessions are a column like the others, under
+    // the name when the screen is tall enough for it; an open tab keeps the
+    // tabs row above it.
+    let named = app.active.is_none() && area.height >= NAME_MIN_ROWS;
+    let top = if app.active.is_some() {
+        2
+    } else if named {
+        NAME_ROWS
+    } else {
+        0
+    };
     // The idle footer is the notice alone: the keys sit by their titles.
     let bottom = if footer_idle(app) { 2 } else { 5 };
     let areas = Layout::vertical([
@@ -97,6 +110,15 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
         Constraint::Length(bottom),
     ])
     .split(area);
+    if named {
+        let name = Rect {
+            x: areas[0].x + 1,
+            width: areas[0].width.saturating_sub(1),
+            height: NAME_ROWS - 1,
+            ..areas[0]
+        };
+        frame.render_widget(Paragraph::new(super::lock::wordmark()), name);
+    }
     if let Some(i) = app.active {
         header(app, frame, areas[0]);
         let session = &mut app.sessions[i];
@@ -1389,19 +1411,28 @@ mod tests {
             app.text = lang.text();
             let t = &app.text.ui;
             let rows = screen(&mut app, 120, 30);
-            // The three titles share the top row, in this order.
-            let at = |title: &str| rows[0].find(title).unwrap_or_else(|| panic!("{}", rows[0]));
+            // The three titles share a row, under the name, in this order.
+            let top = rows
+                .iter()
+                .position(|r| r.contains(t.servers_title))
+                .unwrap();
+            assert_eq!(top, usize::from(NAME_ROWS), "{rows:#?}");
+            let at = |title: &str| {
+                rows[top]
+                    .find(title)
+                    .unwrap_or_else(|| panic!("{}", rows[top]))
+            };
             assert!(at(t.servers_title) < at(t.sessions_title));
             assert!(at(t.sessions_title) < at(t.tunnels_title));
-            assert!(rows[0].contains(&format!(" {} · 2", t.servers_title)));
-            assert!(rows[0].contains(&format!("{} · 1", t.sessions_title)));
-            assert!(rows[0].contains(&format!("{} · 0/0", t.tunnels_title)));
+            assert!(rows[top].contains(&format!(" {} · 2", t.servers_title)));
+            assert!(rows[top].contains(&format!("{} · 1", t.sessions_title)));
+            assert!(rows[top].contains(&format!("{} · 0/0", t.tunnels_title)));
             // The titles stand alone; each column's keys start on the row
             // under its title.
-            assert!(!rows[0].contains("↑↓"), "{}", rows[0]);
-            assert_eq!(rows[1].matches("↑↓").count(), 3, "{}", rows[1]);
+            assert!(!rows[top].contains("↑↓"), "{}", rows[top]);
+            assert_eq!(rows[top + 1].matches("↑↓").count(), 3, "{}", rows[top + 1]);
             // What keeps the tunnels up sits under their title.
-            let note = rows[1..4].join("\n");
+            let note = rows[top + 1..top + 4].join("\n");
             assert!(note.contains(&t.tunnels_note[..12]), "{note}");
             // The lists start on the same row, under one blank row.
             let first = rows.iter().position(|r| r.contains("◆ dev")).unwrap();
@@ -1409,7 +1440,7 @@ mod tests {
             assert_eq!(rows[first - 1].trim(), "");
             // No boxes, no numbered titles, no lines between the columns,
             // and the old "selected" block is gone.
-            let body = rows[..28].join("\n");
+            let body = rows[top..28].join("\n");
             for absent in ["╭", "╰", "01 ", "│", "┴", "─ "] {
                 assert!(!body.contains(absent), "{absent:?} in\n{body}");
             }
@@ -1423,6 +1454,60 @@ mod tests {
     }
 
     #[test]
+    fn the_name_heads_the_dashboard_when_there_is_room() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = tabs_app(dir.path());
+        app.sessions = vec![tab("api", SessionStatus::Saved)];
+        let mark = super::super::lock::wordmark();
+        let row_text = |line: &Line| {
+            line.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        };
+        let first = row_text(&mark[0]);
+        let second = row_text(&mark[1]);
+        for lang in Lang::ALL {
+            app.text = lang.text();
+            for (width, height, named) in [
+                (100, 24, true),
+                (120, 30, true),
+                (100, 23, false),
+                (59, 24, false),
+            ] {
+                let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+                terminal.draw(|f| draw(&mut app, f)).unwrap();
+                let buffer = terminal.backend().buffer();
+                let rows: Vec<String> = (0..height)
+                    .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+                    .collect();
+                assert_eq!(
+                    rows[0].starts_with(&format!(" {first}")),
+                    named,
+                    "{width}x{height}"
+                );
+                if !named {
+                    assert!(!rows.iter().any(|r| r.contains(&first)), "{width}x{height}");
+                    continue;
+                }
+                // Two rows with a column of margin, then a blank one; the
+                // columns start under it.
+                assert!(rows[1].starts_with(&format!(" {second}")));
+                assert_eq!(rows[2].trim(), "");
+                assert!(rows[3].contains(app.text.ui.servers_title));
+                // The A in blue, SSH in the terminal's own colour.
+                assert_eq!(buffer[(1, 1)].fg, Color::Indexed(39));
+                assert_eq!(buffer[(9, 1)].fg, Color::Reset);
+            }
+            // An open tab keeps its tabs row on top instead.
+            app.active = Some(0);
+            let rows = screen(&mut app, 120, 30);
+            assert!(!rows.iter().any(|r| r.contains(&first)));
+            app.active = None;
+        }
+    }
+
+    #[test]
     fn under_a_hundred_columns_the_sessions_go_under_the_servers() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = tabs_app(dir.path());
@@ -1432,8 +1517,12 @@ mod tests {
             let t = &app.text.ui;
             for (width, height) in [(60, 20), (99, 30)] {
                 let rows = screen(&mut app, width, height);
-                assert!(rows[0].contains(t.tunnels_title), "{}", rows[0]);
-                assert!(!rows[0].contains(t.sessions_title), "{}", rows[0]);
+                let top = rows
+                    .iter()
+                    .position(|r| r.contains(t.tunnels_title))
+                    .unwrap();
+                assert!(rows[top].contains(t.tunnels_title), "{}", rows[top]);
+                assert!(!rows[top].contains(t.sessions_title), "{}", rows[top]);
                 let title = rows
                     .iter()
                     .position(|r| r.contains(t.sessions_title))
@@ -1442,7 +1531,7 @@ mod tests {
                 let server = rows.iter().position(|r| r.contains("◆ eveo")).unwrap();
                 assert!(server < title && title < tab, "{rows:#?}");
                 // Left of the tunnels' column.
-                let column = rows[0].find(t.tunnels_title).unwrap();
+                let column = rows[top].find(t.tunnels_title).unwrap();
                 assert!(rows[tab].find('■').unwrap() < column, "{}", rows[tab]);
             }
         }
@@ -1765,14 +1854,16 @@ mod tests {
             app.text = lang.text();
             // In the column, the whole hint, wrapped to it. (At 60x20 the
             // servers keep half of the column, and the hint may be cut.)
-            for (width, height) in [(120, 30), (80, 24), (60, 30)] {
+            for (width, height) in [(120, 30), (80, 30), (60, 30)] {
                 let rows = screen(&mut app, width, height);
                 let title = app.text.ui.sessions_title;
                 let y = rows.iter().position(|r| r.contains(title)).unwrap();
                 let x = rows[y][..rows[y].find(title).unwrap()].chars().count();
                 // The column ends where the tunnels' starts, or at 30%.
                 let end = if width >= 100 {
-                    rows[0][..rows[0].find(app.text.ui.tunnels_title).unwrap()]
+                    let tunnels = app.text.ui.tunnels_title;
+                    let top = rows.iter().position(|r| r.contains(tunnels)).unwrap();
+                    rows[top][..rows[top].find(tunnels).unwrap()]
                         .chars()
                         .count()
                 } else {

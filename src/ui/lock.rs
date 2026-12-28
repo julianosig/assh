@@ -38,10 +38,13 @@ fn wordmark_width() -> u16 {
 }
 
 /// The wordmark as lines: the A blue, SSH in the terminal's own text colour,
-/// so it is white on a dark background and black on a light one.
-fn wordmark() -> Vec<Line<'static>> {
+/// so it is white on a dark background and black on a light one, whatever
+/// colour is drawn under it.
+pub(super) fn wordmark() -> Vec<Line<'static>> {
     let a = Style::default().fg(BLUE).add_modifier(Modifier::BOLD);
-    let ssh = Style::default().add_modifier(Modifier::BOLD);
+    let ssh = Style::default()
+        .fg(Color::Reset)
+        .add_modifier(Modifier::BOLD);
     WORDMARK
         .iter()
         .map(|row| {

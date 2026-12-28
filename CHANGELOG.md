@@ -19,7 +19,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   port in blue, its name and its state, sorted by server. The summary
   boxes, the sessions list, the selected-server block and the coloured
   selection bars are gone; the footer starts with its keys, and the
-  startup tip is now one line under the tunnels' title. Leaving a tab says
+  startup tip is now one line under the tunnels' title. The name from the
+  lock screen heads the dashboard when the window has 24 rows or more. Leaving a tab says
   it was kept in the notice row.
 - Inside a session the tabs on top look like the dashboard's: plain text
   on the terminal's background, the current one in bold, without the box
