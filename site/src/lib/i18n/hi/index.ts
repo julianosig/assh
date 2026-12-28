@@ -13,10 +13,6 @@ export const hi: Dictionary = {
 	nav: {
 		skip: 'सीधे कंटेंट पर जाएँ',
 		home: 'ASSH होम',
-		primary: 'मुख्य मेन्यू',
-		features: 'फ़ीचर्स',
-		install: 'इंस्टॉल',
-		docs: 'डॉक्स',
 		language: 'भाषा'
 	},
 	hero: {
@@ -24,7 +20,7 @@ export const hi: Dictionary = {
 		lead: 'आपके और ',
 		emphasis: 'आपके एजेंट्स के लिए।',
 		summary:
-			'Wi-Fi चला जाए, लैपटॉप स्लीप में जाए: आपके shell और एजेंट्स सर्वर पर चलते रहते हैं। आपके SSH के ऊपर बना, उसकी जगह नहीं।',
+			'कनेक्शन टूटते ही आपका सेशन खत्म, और साथ में आपके एजेंट का काम भी। अब और नहीं। ASSH के साथ shell और एजेंट्स सर्वर पर तब तक चलते रहते हैं, जब तक आप लौट न आएँ।',
 		badges: [
 			{ icon: 'license', strong: 'Open source', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'आपका OpenSSH', rest: '~/.ssh/config' },

@@ -13,10 +13,6 @@ export const ja: Dictionary = {
 	nav: {
 		skip: '本文へスキップ',
 		home: 'ASSH ホーム',
-		primary: 'メイン',
-		features: '機能',
-		install: 'インストール',
-		docs: 'ドキュメント',
 		language: '言語'
 	},
 	hero: {
@@ -24,7 +20,7 @@ export const ja: Dictionary = {
 		lead: 'いま、',
 		emphasis: 'あなたとエージェントのために。',
 		summary:
-			'Wi-Fi が切れても、ノート PC がスリープしても、シェルとエージェントはサーバーで動き続けます。SSH を置き換えず、その上に構築。',
+			'接続が切れると、セッションもエージェントの作業も消えてしまう。もう終わりです。ASSH なら、シェルもエージェントもあなたが戻るまでサーバーで動き続けます。',
 		badges: [
 			{ icon: 'license', strong: 'オープンソース', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'あなたの OpenSSH', rest: '~/.ssh/config' },

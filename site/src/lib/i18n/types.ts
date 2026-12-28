@@ -32,10 +32,6 @@ export interface Dictionary {
 	nav: {
 		skip: string;
 		home: string;
-		primary: string;
-		features: string;
-		install: string;
-		docs: string;
 		language: string;
 	};
 	hero: {

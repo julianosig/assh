@@ -13,10 +13,6 @@ export const es: Dictionary = {
 	nav: {
 		skip: 'Saltar al contenido',
 		home: 'Inicio de ASSH',
-		primary: 'Principal',
-		features: 'Funciones',
-		install: 'Instalar',
-		docs: 'Docs',
 		language: 'Idioma'
 	},
 	hero: {
@@ -24,7 +20,7 @@ export const es: Dictionary = {
 		lead: 'para ',
 		emphasis: 'ti y tus agentes.',
 		summary:
-			'Se cae el Wi-Fi, el portátil se suspende: tus shells y agentes siguen en marcha en el servidor. Construido sobre tu SSH, no en su lugar.',
+			'Una caída de conexión mata tu sesión, y el trabajo de tu agente con ella. Se acabó. Con ASSH, shells y agentes siguen corriendo en el servidor hasta que vuelvas.',
 		badges: [
 			{ icon: 'license', strong: 'Código abierto', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'Tu OpenSSH', rest: '~/.ssh/config' },

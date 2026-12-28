@@ -13,10 +13,6 @@ export const id: Dictionary = {
 	nav: {
 		skip: 'Langsung ke konten',
 		home: 'Beranda ASSH',
-		primary: 'Menu utama',
-		features: 'Fitur',
-		install: 'Instal',
-		docs: 'Dokumentasi',
 		language: 'Bahasa'
 	},
 	hero: {
@@ -24,7 +20,7 @@ export const id: Dictionary = {
 		lead: 'untuk ',
 		emphasis: 'Anda dan agen Anda.',
 		summary:
-			'Wi-Fi putus, laptop tertidur: shell dan agen Anda tetap berjalan di server. Dibangun di atas SSH Anda, bukan menggantikannya.',
+			'Koneksi putus, sesi Anda mati, dan pekerjaan agen Anda ikut hilang. Tidak lagi. Dengan ASSH, shell dan agen tetap berjalan di server sampai Anda kembali.',
 		badges: [
 			{ icon: 'license', strong: 'Open source', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'OpenSSH Anda', rest: '~/.ssh/config' },

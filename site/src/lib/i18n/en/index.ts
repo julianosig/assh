@@ -13,10 +13,6 @@ export const en: Dictionary = {
 	nav: {
 		skip: 'Skip to content',
 		home: 'ASSH home',
-		primary: 'Primary',
-		features: 'Features',
-		install: 'Install',
-		docs: 'Docs',
 		language: 'Language'
 	},
 	hero: {
@@ -24,7 +20,7 @@ export const en: Dictionary = {
 		lead: 'for ',
 		emphasis: 'you and your agents.',
 		summary:
-			'Wi-Fi drops, the laptop sleeps: your shells and agents keep running on the server. Built on your SSH, not instead of it.',
+			"A dropped connection kills your session, and your agent's work with it. Not anymore. With ASSH, shells and agents keep running on the server until you come back.",
 		badges: [
 			{ icon: 'license', strong: 'Open source', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'Your OpenSSH', rest: '~/.ssh/config' },

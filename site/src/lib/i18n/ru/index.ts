@@ -13,10 +13,6 @@ export const ru: Dictionary = {
 	nav: {
 		skip: 'Перейти к содержимому',
 		home: 'ASSH, главная',
-		primary: 'Основное меню',
-		features: 'Возможности',
-		install: 'Установка',
-		docs: 'Документация',
 		language: 'Язык'
 	},
 	hero: {
@@ -24,7 +20,7 @@ export const ru: Dictionary = {
 		lead: 'которой не хватало ',
 		emphasis: 'вам и вашим агентам.',
 		summary:
-			'Пропал Wi-Fi, ноутбук уснул, а ваши shell-сессии и агенты на сервере не останавливаются. Работает поверх вашего SSH, а не вместо него.',
+			'Обрыв связи убивает вашу сессию, а вместе с ней и работу агента. Хватит. С ASSH shell-сессии и агенты продолжают работать на сервере, пока вы не вернётесь.',
 		badges: [
 			{ icon: 'license', strong: 'Открытый код', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'Ваш OpenSSH', rest: '~/.ssh/config' },

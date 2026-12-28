@@ -13,10 +13,6 @@ export const zhCn: Dictionary = {
 	nav: {
 		skip: '跳到正文',
 		home: 'ASSH 首页',
-		primary: '主导航',
-		features: '功能',
-		install: '安装',
-		docs: '文档',
 		language: '语言'
 	},
 	hero: {
@@ -24,7 +20,7 @@ export const zhCn: Dictionary = {
 		lead: '献给',
 		emphasis: '你和你的智能体。',
 		summary:
-			'Wi-Fi 断了，笔记本休眠了：你的 shell 和智能体仍在服务器上运行。构建在你的 SSH 之上，而不是取而代之。',
+			'连接一断，会话就没了，智能体的工作也跟着没了。从此不再如此。有了 ASSH，shell 和智能体会一直在服务器上运行，直到你回来。',
 		badges: [
 			{ icon: 'license', strong: '开源', rest: 'MIT' },
 			{ icon: 'terminal', strong: '你的 OpenSSH', rest: '~/.ssh/config' },

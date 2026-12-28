@@ -13,10 +13,6 @@ export const ptBr = {
 	nav: {
 		skip: 'Pular para o conteúdo',
 		home: 'Início do ASSH',
-		primary: 'Principal',
-		features: 'Recursos',
-		install: 'Instalar',
-		docs: 'Docs',
 		language: 'Idioma'
 	},
 	hero: {
@@ -24,7 +20,7 @@ export const ptBr = {
 		lead: 'para ',
 		emphasis: 'você e seus agentes.',
 		summary:
-			'O Wi-Fi caiu, o notebook dormiu: seus terminais e agentes continuam rodando no servidor. Feito sobre o seu SSH, não no lugar dele.',
+			'Uma queda de conexão mata sua sessão, e o trabalho do seu agente junto. Acabou. Com o ASSH, terminais e agentes continuam rodando no servidor até você voltar.',
 		badges: [
 			{ icon: 'license', strong: 'Código aberto', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'Seu OpenSSH', rest: '~/.ssh/config' },

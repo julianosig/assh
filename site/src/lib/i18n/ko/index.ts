@@ -13,10 +13,6 @@ export const ko: Dictionary = {
 	nav: {
 		skip: '본문으로 건너뛰기',
 		home: 'ASSH 홈',
-		primary: '주 메뉴',
-		features: '기능',
-		install: '설치',
-		docs: '문서',
 		language: '언어'
 	},
 	hero: {
@@ -24,7 +20,7 @@ export const ko: Dictionary = {
 		lead: '이제 ',
 		emphasis: '나와 내 에이전트를 위해.',
 		summary:
-			'Wi-Fi가 끊기고 노트북이 잠들어도, 셸과 에이전트는 서버에서 계속 실행됩니다. SSH를 대신하지 않고, 그 위에 만들었습니다.',
+			'연결이 끊기면 세션도, 에이전트의 작업도 함께 사라집니다. 이제 그만. ASSH와 함께라면 셸과 에이전트가 돌아올 때까지 서버에서 계속 실행됩니다.',
 		badges: [
 			{ icon: 'license', strong: '오픈 소스', rest: 'MIT' },
 			{ icon: 'terminal', strong: '내 OpenSSH', rest: '~/.ssh/config' },
