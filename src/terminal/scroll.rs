@@ -215,13 +215,14 @@ mod tests {
         let Mouse::Remote(bytes) = view.mouse(b"\x1b[<64;10;5M", p.screen(), &f) else {
             panic!()
         };
-        assert_eq!(bytes, b"\x1b[<64;10;2M");
+        // Two rows of tabs above the shell: the fifth row is its third.
+        assert_eq!(bytes, b"\x1b[<64;10;3M");
         assert!(!view.active());
         p.process(b"\x1b[?1006l");
         let Mouse::Remote(bytes) = view.mouse(b"\x1b[<65;10;5M", p.screen(), &f) else {
             panic!()
         };
-        assert_eq!(bytes, vec![27, b'[', b'M', 97, 42, 34]);
+        assert_eq!(bytes, vec![27, b'[', b'M', 97, 42, 35]);
         p.process(b"\x1b[?1005h");
         let Mouse::Remote(bytes) = view.mouse(b"\x1b[<64;300;5M", p.screen(), &f) else {
             panic!()

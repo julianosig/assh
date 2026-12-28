@@ -704,50 +704,30 @@ impl Footer {
         if height == 0 {
             return Ok(());
         }
-        let count = self.tabs.len().max(1);
-        let index = self.current_tab.min(count - 1);
-        let title = self.tabs.get(index).map(String::as_str).unwrap_or(host);
-        let legend = format!(" {} ", (self.text.term.tab_legend)(index, count, title));
-        let inner = self.cols.saturating_sub(3);
-        let title = fit(&legend, inner);
-        let padding = usize::from(inner).saturating_sub(text_width(&title));
-        let top = format!("╭{}{}╮", title, "─".repeat(padding));
-        write!(
-            out,
-            "\x1b[1;1H\x1b[2K\x1b[0;1;38;5;81;48;5;235m{}",
-            fit(&top, self.cols.saturating_sub(1))
-        )?;
-        // The last column stays free, as everywhere in the frame: on a
-        // terminal too narrow for a border, the border is what goes.
-        let (left, right) = (self.cols >= 2, self.cols >= 3);
+        // The dashboard's tabs: on the terminal's own background, the
+        // selected one bold in purple, the rest grey, then a blank row.
+        let fallback = [host.to_string()];
+        let titles = if self.tabs.is_empty() {
+            &fallback[..]
+        } else {
+            &self.tabs[..]
+        };
+        let index = self.current_tab.min(titles.len() - 1);
+        out.write_all(b"\x1b[1;1H\x1b[0m\x1b[2K")?;
+        let width = usize::from(self.cols.saturating_sub(1));
+        for piece in tab_strip(titles, index, width) {
+            out.write_all(if piece.active {
+                TAB_SELECTED
+            } else {
+                TAB_OTHER
+            })?;
+            out.write_all(piece.text.as_bytes())?;
+        }
         if height >= 2 {
-            write!(out, "\x1b[2;1H\x1b[2K\x1b[0;38;5;81;48;5;235m")?;
-            if left {
-                out.write_all("│".as_bytes())?;
-            }
-            let mut remaining = usize::from(inner);
-            for piece in tab_strip(&self.tabs, index, remaining) {
-                remaining = remaining.saturating_sub(text_width(&piece.text));
-                if piece.active {
-                    out.write_all(b"\x1b[1;38;5;159;48;5;24m")?;
-                } else {
-                    out.write_all(b"\x1b[0;38;5;246;48;5;235m")?;
-                }
-                out.write_all(piece.text.as_bytes())?;
-            }
-            write!(out, "\x1b[0;38;5;81;48;5;235m{}", " ".repeat(remaining))?;
-            if right {
-                out.write_all("│".as_bytes())?;
-            }
+            out.write_all(b"\x1b[2;1H\x1b[0m\x1b[2K")?;
         }
-        if height >= 3 {
-            let bottom = format!("╰{}╯", "─".repeat(usize::from(inner)));
-            write!(
-                out,
-                "\x1b[3;1H\x1b[2K\x1b[0;38;5;81;48;5;235m{}",
-                fit(&bottom, self.cols.saturating_sub(1))
-            )?;
-        }
+        // The footer is drawn next, in its own colours.
+        out.write_all(b"\x1b[0m\x1b[48;5;236m\x1b[38;5;252m")?;
         Ok(())
     }
     fn draw_help_row(
@@ -975,8 +955,12 @@ fn header_rows(rows: u16, chrome: Chrome) -> u16 {
     if !chrome.header {
         return 0;
     }
-    3.min(rows.saturating_sub(5))
+    2.min(rows.saturating_sub(5))
 }
+/// The selected tab's colours, and the others': the dashboard's purple and
+/// grey on the terminal's own background.
+const TAB_SELECTED: &[u8] = b"\x1b[0;1;38;5;141m";
+const TAB_OTHER: &[u8] = b"\x1b[0;38;5;245m";
 /// The fewest rows a terminal needs for the gauges to get a row.
 const GAUGES_MIN_ROWS: u16 = 12;
 fn footer_rows(rows: u16, gauges: bool, chrome: Chrome) -> u16 {
@@ -1079,18 +1063,27 @@ struct Piece {
 /// The label of tab `number`, no wider than `cap`: ` 2: name `, with
 /// brackets around the current one. A name that does not fit ends in `…`,
 /// then goes altogether, and what is left is cut as a last resort.
+/// A tab as the dashboard draws it: a column of margin, its number, its
+/// name cut to [`TAB_NAME`] columns, and two columns that, with the next
+/// tab's margin, keep tabs three apart. The selected one differs only in
+/// its colour.
 fn tab_label(number: usize, name: &str, active: bool, cap: usize) -> String {
-    let (open, close) = if active { (" [", "] ") } else { (" ", " ") };
+    let (open, close) = (" ", "  ");
     let name: String = name.chars().filter(|c| !c.is_control()).collect();
-    let full = format!("{open}{number}: {name}{close}");
+    let name = if text_width(&name) > TAB_NAME {
+        format!("{}…", fit(&name, cells(TAB_NAME - 1)))
+    } else {
+        name
+    };
+    let full = format!("{open}{number} {name}{close}");
     if text_width(&full) <= cap {
         return full;
     }
     let bare = bare_tab_label(number, active);
-    // What the name may take: the label less the number, `: ` and the `…`.
-    let room = cap.saturating_sub(text_width(&bare) + 3);
+    // What the name may take: the label less the space and the `…`.
+    let room = cap.saturating_sub(text_width(&bare) + 2);
     let cut = fit(&name, cells(room));
-    let shortened = format!("{open}{number}: {cut}…{close}");
+    let shortened = format!("{open}{number} {cut}…{close}");
     // A name is shown by something that can be seen, and a mark that
     // takes no cell of its own is not that.
     if text_width(&cut) > 0 && text_width(&shortened) <= cap {
@@ -1106,13 +1099,11 @@ fn cells(width: usize) -> u16 {
 }
 
 /// The label of a tab without its name.
-fn bare_tab_label(number: usize, active: bool) -> String {
-    if active {
-        format!(" [{number}] ")
-    } else {
-        format!(" {number} ")
-    }
+fn bare_tab_label(number: usize, _active: bool) -> String {
+    format!(" {number}  ")
 }
+/// The most a tab's name takes, as on the dashboard.
+const TAB_NAME: usize = 20;
 
 /// The tab row for `width` cells, as a browser lays its tabs out: all of
 /// them, in order, while they fit; then with the long names shortened; and
@@ -1148,8 +1139,8 @@ fn tab_strip(titles: &[String], current: usize, width: usize) -> Vec<Piece> {
                 .map(cluster_width)
                 .find(|width| *width > 0)
                 .unwrap_or(0);
-            // The bare label, `: `, what starts the name and the `…`.
-            let shortest = text_width(&bare_tab_label(i, i == current)) + 3 + first;
+            // The bare label, the space, what starts the name and the `…`.
+            let shortest = text_width(&bare_tab_label(i, i == current)) + 2 + first;
             full[i].min(shortest)
         })
         .collect();
@@ -1324,26 +1315,14 @@ mod tests {
             vt100::MouseProtocolEncoding::Sgr
         );
         assert!(p.screen().contents().contains("MAIN VIEW"));
-        assert!(
-            p.screen()
-                .rows(0, 90)
-                .next()
-                .unwrap()
-                .contains("Tab 0 · 1 open")
-        );
+        assert!(p.screen().rows(0, 90).next().unwrap().contains(" 0 eveo  "));
         assert!(p.screen().rows(0, 90).nth(12).unwrap().contains("Ctrl+B"));
         let mut view = l.screen().clone();
         view.set_scrollback(1);
         let mut out = Vec::new();
         f.paint_view(&view, &mut out).unwrap();
         p.process(&out);
-        assert!(
-            p.screen()
-                .rows(0, 90)
-                .next()
-                .unwrap()
-                .contains("Tab 0 · 1 open")
-        );
+        assert!(p.screen().rows(0, 90).next().unwrap().contains(" 0 eveo  "));
         assert!(p.screen().rows(0, 90).nth(12).unwrap().contains("Ctrl+B"));
         let mut out = Vec::new();
         f.select_locally(true, l.screen(), &mut out).unwrap();
@@ -1457,18 +1436,10 @@ mod tests {
     #[test]
     fn frame_and_prefix_chip_are_translated() {
         let english = drawn(80, 24, "dev", Lang::En);
-        assert!(
-            english[0].contains("Tab 0 · 1 open: dev"),
-            "{:?}",
-            english[0]
-        );
+        assert!(english[0].starts_with(" 0 dev"), "{:?}", english[0]);
         assert!(english[21].contains("Ctrl+B → key"), "{:?}", english[21]);
         let portuguese = drawn(80, 24, "dev", Lang::PtBr);
-        assert!(
-            portuguese[0].contains("Aba 0 · 1 abertas: dev"),
-            "{:?}",
-            portuguese[0]
-        );
+        assert!(portuguese[0].starts_with(" 0 dev"), "{:?}", portuguese[0]);
         assert!(
             portuguese[21].contains("Ctrl+B → tecla"),
             "{:?}",
@@ -1600,7 +1571,6 @@ mod tests {
                 numbers.push(digits(&piece.text));
                 if piece.active {
                     assert_eq!(active.replace(digits(&piece.text)), None);
-                    assert!(piece.text.starts_with(" ["), "{:?}", piece.text);
                 }
             }
         }
@@ -1614,18 +1584,16 @@ mod tests {
             let pieces = tab_strip(&tabs, current, 87);
             let row = row(&pieces);
             for (i, name) in tabs.iter().enumerate() {
-                let label = if i == current {
-                    format!(" [{}: {name}] ", i)
-                } else {
-                    format!(" {}: {name} ", i)
-                };
+                // Every tab alike, as on the dashboard; the current one
+                // differs only in its colour.
+                let label = format!(" {i} {name}  ");
                 assert!(row.contains(&label), "{current}: {label:?} in {row:?}");
             }
             assert!(!row.contains(['‹', '›', '…']), "{row:?}");
         }
         // Nothing to show and a position past the end are both tolerated.
         assert_eq!(tab_strip(&[], 3, 87), []);
-        assert_eq!(row(&tab_strip(&titles(&["web"]), 9, 87)), " [0: web] ");
+        assert_eq!(row(&tab_strip(&titles(&["web"]), 9, 87)), " 0 web  ");
         assert_eq!(tab_strip(&tabs, 0, 0), []);
     }
 
@@ -1647,7 +1615,7 @@ mod tests {
                 assert_eq!(piece.text.contains('…'), name == long, "{piece:?}");
                 assert_eq!(piece.text.contains(name.as_str()), name != long);
                 if name == long {
-                    assert!(piece.text.contains(": prod"), "{piece:?}");
+                    assert!(piece.text.contains(" prod"), "{piece:?}");
                     cut.push(text_width(&piece.text));
                 }
             }
@@ -1682,51 +1650,42 @@ mod tests {
 
     #[test]
     fn the_counts_are_dropped_exactly_when_the_current_tab_cannot_keep_them() {
-        // The narrowest the current tab gets is nine cells; a count on
-        // each side takes two more.
+        // The narrowest the current tab gets with a name is seven cells; a
+        // count on each side takes two more.
         let tabs = titles(&["abcdefghij"; 5]);
-        assert_eq!(
-            tab_strip(&tabs, 2, 13)
-                .iter()
-                .map(|piece| piece.text.as_str())
-                .collect::<Vec<_>>(),
-            ["‹2", " [2: a…] ", "2›"]
-        );
-        // Short of that the name goes, and the counts stay for as long
-        // as the tab's number fits between them.
         let texts = |pieces: &[Piece]| -> Vec<String> {
             pieces.iter().map(|piece| piece.text.clone()).collect()
         };
-        for width in 9..=12 {
-            assert_eq!(texts(&tab_strip(&tabs, 2, width)), ["‹2", " [2] ", "2›"]);
+        assert_eq!(texts(&tab_strip(&tabs, 2, 11)), ["‹2", " 2 a…  ", "2›"]);
+        // Short of that the name goes, and the counts stay for as long
+        // as the tab's number fits between them.
+        for width in 8..=10 {
+            assert_eq!(texts(&tab_strip(&tabs, 2, width)), ["‹2", " 2  ", "2›"]);
         }
-        let alone = tab_strip(&tabs, 2, 8);
-        assert_eq!(texts(&alone), [" [2] "]);
+        let alone = tab_strip(&tabs, 2, 7);
+        assert_eq!(texts(&alone), [" 2 a…  "]);
         assert!(alone[0].active);
         // At either end there is one count to keep, not two.
-        assert_eq!(texts(&tab_strip(&tabs, 0, 7)), [" [0] ", "4›"]);
-        assert_eq!(texts(&tab_strip(&tabs, 4, 7)), ["‹4", " [4] "]);
+        assert_eq!(texts(&tab_strip(&tabs, 0, 7)), [" 0  ", "4›"]);
+        assert_eq!(texts(&tab_strip(&tabs, 4, 7)), ["‹4", " 4  "]);
         // A tab is hidden only when it would not fit with one character
-        // of its name: sixteen cells hold two tabs, fifteen do not.
+        // of its name: fourteen cells hold two tabs, thirteen do not.
         let two = titles(&["abcdefghij"; 2]);
-        assert_eq!(row(&tab_strip(&two, 1, 16)), " 0: a…  [1: a…] ");
-        assert_eq!(row(&tab_strip(&two, 1, 15)), "‹1 [1: abcde…] ");
+        assert_eq!(row(&tab_strip(&two, 1, 14)), " 0 a…   1 a…  ");
+        assert_eq!(row(&tab_strip(&two, 1, 13)), "‹1 1 abcde…  ");
         // Numbers with more digits need more, and get it.
         let tabs = vec!["abcdefghij".to_string(); 1200];
         assert_eq!(
-            tab_strip(&tabs, 1000, 21)
-                .iter()
-                .map(|piece| piece.text.as_str())
-                .collect::<Vec<_>>(),
-            ["‹1000", " [1000: a…] ", "199›"]
+            texts(&tab_strip(&tabs, 1000, 19)),
+            ["‹1000", " 1000 a…  ", "199›"]
         );
-        for width in [17, 20] {
-            assert_eq!(row(&tab_strip(&tabs, 1000, width)), "‹1000 [1000] 199›");
+        for width in [16, 18] {
+            assert_eq!(row(&tab_strip(&tabs, 1000, width)), "‹1000 1000  199›");
         }
-        assert_eq!(row(&tab_strip(&tabs, 1000, 16)), " [1000: abcde…] ");
+        assert_eq!(row(&tab_strip(&tabs, 1000, 15)), " 1000 abcdef…  ");
         // Less than a whole label: the name goes, then the label is cut.
-        assert_eq!(row(&tab_strip(&tabs, 1000, 8)), " [1000] ");
-        assert_eq!(row(&tab_strip(&tabs, 1000, 3)), " [1");
+        assert_eq!(row(&tab_strip(&tabs, 1000, 8)), " 1000  ");
+        assert_eq!(row(&tab_strip(&tabs, 1000, 3)), " 10");
     }
 
     #[test]
@@ -1735,23 +1694,23 @@ mod tests {
         // takes a cell more to keep a character that is two cells wide.
         let mut tabs = vec!["abcdefghijk".to_string(); 9];
         tabs.push("服务器服务器".into());
-        let narrowest = 9 * 7 + 10;
+        let narrowest = 9 * 7 + 8;
         let pieces = tab_strip(&tabs, 9, narrowest);
         assert_eq!(pieces.len(), 10, "{pieces:?}");
-        assert_eq!(pieces[9].text, " [9: 服…] ");
-        assert_eq!(pieces[0].text, " 0: a… ");
+        assert_eq!(pieces[9].text, " 9 服…  ");
+        assert_eq!(pieces[0].text, " 0 a…  ");
         // One cell short, and a tab leaves the row instead of a name.
         let pieces = tab_strip(&tabs, 9, narrowest - 1);
         assert!(pieces[0].text.starts_with('‹'), "{pieces:?}");
         assert!(row(&pieces).contains("服"), "{pieces:?}");
 
-        // A cap of eleven cuts the wide name to ten cells, not eleven.
-        // The row is charged the ten, so the cap is not lowered to ten
-        // and the other name keeps a character it has room for.
+        // An odd cap cuts the wide name to an even width, one cell short.
+        // The row is charged what was drawn, so the other name keeps the
+        // character the spare cell has room for.
         let tabs = titles(&["服务器服务器", "abcdefghijk"]);
         let pieces = tab_strip(&tabs, 0, 21);
-        assert_eq!(pieces[0].text, " [0: 服…] ");
-        assert_eq!(pieces[1].text, " 1: abcde… ");
+        assert_eq!(pieces[0].text, " 0 服务…  ");
+        assert_eq!(pieces[1].text, " 1 abcde…  ");
         assert_eq!(text_width(&row(&pieces)), 21);
     }
 
@@ -1932,39 +1891,52 @@ mod tests {
     }
 
     #[test]
-    fn the_frame_lists_every_tab_between_its_borders_in_every_language() {
+    fn the_tab_row_lists_every_tab_as_the_dashboard_does_in_every_language() {
         let names = ["web", "db", "logs", "cache", "queue", "deploy"];
         for lang in Lang::ALL {
             // On the last tab, where the first ones used to vanish.
             let (mut footer, logical, mut physical) = framed((90, 15), lang, &names, 5);
             let tabs = |physical: &vt100::Parser, cols: u16| -> String {
-                let row = physical.screen().rows(0, cols).nth(1).unwrap();
-                let cells: Vec<char> = row.chars().collect();
-                // The borders sit at both ends, the last column stays free.
-                assert_eq!(cells[0], '│', "{row:?}");
-                assert_eq!(cells.len(), usize::from(cols) - 1, "{row:?}");
-                assert_eq!(cells[cells.len() - 1], '│', "{row:?}");
-                row
+                let rows: Vec<String> = physical.screen().rows(0, cols).collect();
+                // No box: the tabs, then a blank row; the last column free.
+                assert!(rows[0].width() < usize::from(cols), "{rows:?}");
+                assert!(!rows[0].contains(['│', '─', '[']), "{rows:?}");
+                assert_eq!(rows[1], "", "{rows:?}");
+                rows[0].clone()
             };
             let row = tabs(&physical, 90);
             assert!(
-                row.contains(" 0: web  1: db  2: logs  3: cache  4: queue  [5: deploy] "),
+                row.starts_with(" 0 web   1 db   2 logs   3 cache   4 queue   5 deploy"),
                 "{row:?}"
             );
-            // The current tab is the one in the current tab's colours.
-            let cell = physical.screen().cell(1, row.find('[').unwrap() as u16);
-            assert_eq!(cell.unwrap().bgcolor(), vt100::Color::Idx(24));
+            // The current tab is bold purple, the others grey, all on the
+            // terminal's own background.
+            let screen = physical.screen();
+            let at = |col: usize| screen.cell(0, col as u16).unwrap();
+            let current = at(row.find('5').unwrap());
+            assert!(current.bold());
+            assert_eq!(current.fgcolor(), vt100::Color::Idx(141));
+            let other = at(row.find('0').unwrap());
+            assert!(!other.bold());
+            assert_eq!(other.fgcolor(), vt100::Color::Idx(245));
+            for col in 0..89 {
+                assert_eq!(at(col).bgcolor(), vt100::Color::Default, "{col}");
+                assert_eq!(
+                    screen.cell(1, col as u16).unwrap().bgcolor(),
+                    vt100::Color::Default
+                );
+            }
 
             footer.rename_current("deploy-production".into());
             redraw(&mut footer, &logical, &mut physical);
-            assert!(tabs(&physical, 90).contains(" 4: queue  [5: deploy-production] "));
+            assert!(tabs(&physical, 90).contains("   4 queue   5 deploy-production"));
 
             // Narrower: the long name shortens, every tab stays.
             footer.resize(60, 15);
             let mut physical = crate::terminal::parser::new_parser(15, 60);
             redraw(&mut footer, &logical, &mut physical);
             let row = tabs(&physical, 60);
-            for label in [" 0: web ", " 1: db ", " 4: queue ", " [5: deplo…] "] {
+            for label in [" 0 web ", " 1 db ", " 4 queue ", " 5 deploy-pr…"] {
                 assert!(row.contains(label), "{label:?} in {row:?}");
             }
 
@@ -1973,31 +1945,32 @@ mod tests {
             let mut physical = crate::terminal::parser::new_parser(15, 30);
             redraw(&mut footer, &logical, &mut physical);
             let row = tabs(&physical, 30);
-            assert_eq!(row, "│‹3 3: ca…  4: qu…  [5: d…] │");
+            assert!(row.starts_with('‹') && row.contains(" 5 d"), "{row:?}");
         }
     }
 
     #[test]
-    fn a_frame_too_narrow_for_its_borders_stays_on_its_own_rows() {
+    fn a_tab_row_too_narrow_for_a_tab_stays_on_its_own_row() {
         for lang in Lang::ALL {
-            for (cols, tab_row, bottom) in [(1, "", ""), (2, "│", "╰"), (3, "││", "╰╯")]
-            {
+            for cols in 1..=4 {
                 let (mut footer, mut logical, mut physical) =
                     framed((cols, 15), lang, &["web", "db"], 1);
                 feed(&mut footer, &mut logical, &mut physical, b"\x1b[Hx");
                 let rows: Vec<String> = physical.screen().rows(0, cols).collect();
-                assert_eq!(rows[1], tab_row, "{cols}: {rows:?}");
-                assert_eq!(rows[2], bottom, "{cols}: {rows:?}");
+                assert!(
+                    rows[0].width() < usize::from(cols.max(2)),
+                    "{cols}: {rows:?}"
+                );
+                assert_eq!(rows[1], "", "{cols}: {rows:?}");
                 // Nothing spilled into the shell's first row.
-                assert_eq!(rows[3], "x", "{cols}: {rows:?}");
+                assert_eq!(rows[2], "x", "{cols}: {rows:?}");
             }
         }
     }
 
     #[test]
-    fn a_name_that_takes_no_cell_cannot_push_the_frame_into_the_shell() {
-        // A frame of two rows, so the shell starts right under the tabs,
-        // and a name that begins with a mark drawn over what precedes it.
+    fn a_name_that_takes_no_cell_cannot_push_the_tabs_into_the_shell() {
+        // A name that begins with a mark drawn over what precedes it.
         for lang in Lang::ALL {
             for cols in 4..=14 {
                 let (mut footer, mut logical, mut physical) =
@@ -2005,9 +1978,9 @@ mod tests {
                 assert_eq!(footer.header_rows(), 2);
                 feed(&mut footer, &mut logical, &mut physical, b"\x1b[Hx");
                 let rows: Vec<String> = physical.screen().rows(0, cols).collect();
-                let tabs: Vec<char> = rows[1].chars().filter(|c| *c != '\u{301}').collect();
-                assert_eq!(tabs.len(), usize::from(cols) - 1, "{cols}: {rows:?}");
-                assert_eq!((tabs[0], tabs[tabs.len() - 1]), ('│', '│'), "{rows:?}");
+                let tabs = rows[0].chars().filter(|c| *c != '\u{301}').count();
+                assert!(tabs < usize::from(cols), "{cols}: {rows:?}");
+                assert_eq!(rows[1], "", "{cols}: {rows:?}");
                 assert_eq!(rows[2], "x", "{cols}: {rows:?}");
             }
         }
@@ -2045,15 +2018,15 @@ mod tests {
         // One letter, and tied to it more than the row can hold.
         let tied = format!("a{}", "\u{200d}b".repeat(14));
         let pieces = tab_strip(&[tied], 0, 12);
-        assert_eq!(row(&pieces), " [0] ");
+        assert_eq!(row(&pieces), " 0  ");
         // The same with room for it is the name itself.
         let tied = format!("a{}", "\u{200d}b".repeat(2));
         let pieces = tab_strip(std::slice::from_ref(&tied), 0, 12);
-        assert_eq!(row(&pieces), format!(" [0: {tied}] "));
+        assert_eq!(row(&pieces), format!(" 0 {tied}  "));
     }
 
     #[test]
-    fn a_name_drawn_wider_than_its_characters_keeps_the_frame_in_place() {
+    fn a_name_drawn_wider_than_its_characters_keeps_the_tabs_in_place() {
         // The terminal gives each of these hearts two cells, and draws
         // the joined pair as two pictures.
         let cases: [(&[&str], usize); 3] = [
@@ -2072,15 +2045,10 @@ mod tests {
                 feed(&mut footer, &mut logical, &mut physical, b"\x1b[Hshell");
                 let screen = physical.screen();
                 let rows: Vec<String> = screen.rows(0, cols).collect();
-                // The right border is where it always is, the last column
-                // is free, and the shell's row is the shell's.
-                assert_eq!(screen.cell(1, 0).unwrap().contents(), "│", "{rows:?}");
-                assert_eq!(
-                    screen.cell(1, cols - 2).unwrap().contents(),
-                    "│",
-                    "{rows:?}"
-                );
-                assert_eq!(screen.cell(1, cols - 1).unwrap().contents(), "", "{rows:?}");
+                // The last column is free, the blank row stays blank, and
+                // the shell's row is the shell's.
+                assert_eq!(screen.cell(0, cols - 1).unwrap().contents(), "", "{rows:?}");
+                assert_eq!(rows[1], "", "{rows:?}");
                 assert!("shell".starts_with(rows[2].as_str()), "{cols}: {rows:?}");
                 assert!(!rows[2].is_empty(), "{cols}: {rows:?}");
             }
@@ -2088,7 +2056,7 @@ mod tests {
     }
 
     #[test]
-    fn title_frame_active_tab_and_terminal_replies_use_reserved_geometry() {
+    fn tabs_active_tab_and_terminal_replies_use_reserved_geometry() {
         let (mut f, mut l, mut p) = setup();
         f.set_tabs(
             1,
@@ -2096,12 +2064,12 @@ mod tests {
         );
         feed(&mut f, &mut l, &mut p, b"\x1b[Hshell");
         let rows = p.screen().rows(0, 90).collect::<Vec<_>>();
-        assert!(rows[0].contains("Tab 1 · 3 open: Banco principal"));
-        assert!(rows[1].contains("[1: Banco principal]"));
-        assert!(rows[3].starts_with("shell"));
-        assert_eq!(f.input(b"\x1b[5;10R").unwrap(), b"\x1b[2;10R");
-        assert_eq!(f.input(b"\x1b[8;15;90t").unwrap(), b"\x1b[8;9;90t");
-        assert_eq!(f.input(b"\x1b[<0;10;5M").unwrap(), b"\x1b[<0;10;2M");
+        assert!(rows[0].starts_with(" 0 Logs   1 Banco principal   2 Web"));
+        assert_eq!(rows[1], "");
+        assert!(rows[2].starts_with("shell"));
+        assert_eq!(f.input(b"\x1b[4;10R").unwrap(), b"\x1b[2;10R");
+        assert_eq!(f.input(b"\x1b[8;15;90t").unwrap(), b"\x1b[8;10;90t");
+        assert_eq!(f.input(b"\x1b[<0;10;4M").unwrap(), b"\x1b[<0;10;2M");
         assert!(f.input(b"\x1b[<0;10;2M").is_none());
         assert!(f.input(b"\x1b[<0;10;14M").is_none());
         f.rename_current("Produção".into());
@@ -2119,13 +2087,13 @@ mod tests {
             }
             f.content_rows()
         };
-        assert_eq!(content(true, true, false), 24);
+        assert_eq!(content(true, true, false), 25);
         assert_eq!(content(false, true, false), 27);
-        assert_eq!(content(true, false, false), 27);
+        assert_eq!(content(true, false, false), 28);
         assert_eq!(content(false, false, false), 30);
         // The gauges belong to the footer and go with it.
-        assert_eq!(content(true, true, true), 23);
-        assert_eq!(content(true, false, true), 27);
+        assert_eq!(content(true, true, true), 24);
+        assert_eq!(content(true, false, true), 28);
         // Tiny terminals keep at least one row of shell, whatever is shown.
         for rows in 1..8 {
             for header in [false, true] {
@@ -2146,7 +2114,8 @@ mod tests {
     }
     fn what_is_hidden_is_not_drawn_in(lang: Lang) {
         let text = lang.text();
-        let legend = (text.term.tab_legend)(0, 1, "web");
+        // The header is the tab row: the one tab, as the dashboard draws it.
+        let legend = " 0 web  ".to_string();
         let chip = text.term.prefix_hint;
         let screen = |chrome: Chrome| {
             // With the gauges' row too, which goes with the footer.

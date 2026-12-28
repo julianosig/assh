@@ -17,6 +17,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   local port in blue, its name and its state, sorted by server. The
   summary boxes, the sessions list and the coloured selection bars are
   gone. Leaving a tab says it was kept in the notice row.
+- Inside a session the tabs on top look like the dashboard's: plain text
+  on the terminal's background, the current one in bold, without the box
+  and its `Tab 0 · 3 open` title; the shell gains a row.
 - The mouse wheel moves through the servers instead of scrolling the
   terminal's history past the dashboard.
 - The README is now a short introduction: install, first use and the main

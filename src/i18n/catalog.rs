@@ -137,8 +137,6 @@ pub struct Status {
 
 /// The chrome around an attached terminal.
 pub struct Term {
-    /// The legend of the tab frame: position, tab count and title.
-    pub tab_legend: fn(usize, usize, &str) -> String,
     /// The server's gauges: processors with their count, memory, disk.
     pub metrics_cpu: &'static str,
     pub metrics_memory: &'static str,

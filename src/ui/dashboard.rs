@@ -2032,7 +2032,13 @@ mod tests {
             .draw(|f| render_terminal(f, f.area(), physical.screen()))
             .unwrap();
         let text = physical.screen().contents();
-        assert!(text.contains("Tab 1 · 3 open"));
+        let tabs = physical.screen().rows(0, width).next().unwrap();
+        assert!(tabs.contains(" 1 Logs de aplic"), "{tabs:?}");
+        let selected = physical
+            .screen()
+            .cell(0, tabs.find('1').unwrap() as u16)
+            .unwrap();
+        assert!(selected.bold() && selected.fgcolor() == vt100::Color::Idx(141));
         assert!(text.contains("Logs de aplicação"));
         assert!(text.contains("Validação do workspace SSH"));
         assert!(text.contains("Ctrl+B"));
