@@ -10,7 +10,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use crossterm::{
-    event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
+    event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind},
     execute,
 };
 use ratatui::{
@@ -867,7 +867,23 @@ impl App {
                     text.zeroize();
                 }
             }
-            Event::Mouse(_) => self.idle.touch(),
+            Event::Mouse(mouse) => {
+                self.idle.touch();
+                // The wheel moves through the servers, on the dashboard only:
+                // never while a tab, a dialog or a key sequence has the keys.
+                let code = match mouse.kind {
+                    MouseEventKind::ScrollUp => KeyCode::Up,
+                    MouseEventKind::ScrollDown => KeyCode::Down,
+                    _ => return Ok(true),
+                };
+                if self.active.is_none()
+                    && self.port_prompt.is_none()
+                    && !self.prefix
+                    && !self.input_pending()
+                {
+                    return self.key(KeyEvent::new(code, KeyModifiers::NONE));
+                }
+            }
             _ => {}
         }
         Ok(true)
@@ -979,9 +995,23 @@ fn encode_key(key: KeyEvent, application: bool) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// Mouse reports for the dashboard: buttons and the wheel, in SGR form.
+/// Taken, the wheel moves the selection instead of the terminal scrolling
+/// its own history past the dashboard. Motion is not asked for.
+const MOUSE_ON: &[u8] = b"\x1b[?1000h\x1b[?1006h";
+const MOUSE_OFF: &[u8] = b"\x1b[?1006l\x1b[?1000l";
+
+fn mouse(on: bool) -> io::Result<()> {
+    use std::io::Write;
+    let mut out = io::stdout();
+    out.write_all(if on { MOUSE_ON } else { MOUSE_OFF })?;
+    out.flush()
+}
+
 struct TerminalGuard;
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
+        let _ = mouse(false);
         let _ = execute!(io::stdout(), event::DisableBracketedPaste);
         ratatui::restore();
     }
@@ -1472,6 +1502,7 @@ pub async fn run(
     let mut terminal = ratatui::init();
     let _guard = TerminalGuard;
     execute!(io::stdout(), event::EnableBracketedPaste)?;
+    mouse(true)?;
     terminal.draw(|frame| app.draw(frame))?;
     let mut events = Some(crate::terminal::async_io::TerminalFd::duplicate(0)?);
     let mut refresh = tokio::time::interval(Duration::from_millis(100));
@@ -1612,6 +1643,7 @@ pub async fn run(
                     // terminal still marks pastes, however long that takes.
                     let carried = hand_over(keys, &mut decoder);
                     paste_state.store(input::handoff_state(&carried), Ordering::Relaxed);
+                    mouse(false)?;
                     execute!(io::stdout(), event::DisableBracketedPaste)?;
                     events.take();
                     ratatui::restore();
@@ -1767,6 +1799,7 @@ pub async fn run(
                     terminal = ratatui::init();
                     events = Some(crate::terminal::async_io::TerminalFd::duplicate(0)?);
                     execute!(io::stdout(), event::EnableBracketedPaste)?;
+                    mouse(true)?;
                     match result {
                         Ok(crate::terminal::direct::Exit::SessionEnded) => {
                             // Removed once the server confirms the shell ended.

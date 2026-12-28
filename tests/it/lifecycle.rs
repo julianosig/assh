@@ -781,6 +781,61 @@ fn the_frame_and_the_footer_hide_and_the_choice_is_kept() {
 }
 
 #[test]
+fn the_dashboard_takes_the_mouse_and_lets_go_of_it_for_a_tab() {
+    const ON: &[u8] = b"\x1b[?1000h\x1b[?1006h";
+    const OFF: &[u8] = b"\x1b[?1006l\x1b[?1000l";
+    const LEAVE: &[u8] = b"\x1b[?1049l";
+    let find = |haystack: &[u8], needle: &[u8], from: usize| {
+        haystack[from..]
+            .windows(needle.len())
+            .position(|window| window == needle)
+            .map(|at| at + from)
+    };
+    let dir = fixture("#!/bin/sh\nprintf 'READY\\r\\n'\nexec sleep 30\n", false);
+    let mut workspace = Workspace::start(dir.path());
+    workspace.wait_text("SERVERS");
+    let on = find(&workspace.seen, ON, 0).expect("the dashboard asks for the wheel");
+    // Opening a tab lets go of the mouse before the dashboard leaves its
+    // screen, so the tab starts without it.
+    workspace.send(b"\r");
+    workspace.wait_text("READY");
+    let leave = find(&workspace.seen, LEAVE, on).expect("the dashboard leaves its screen");
+    let off = find(&workspace.seen, OFF, on).expect("the mouse is let go");
+    assert!(off < leave, "mouse released after leaving the screen");
+    // Back on the dashboard, it takes the mouse again.
+    workspace.send(b"\x02d");
+    workspace.wait_text("SERVERS");
+    assert!(
+        find(&workspace.seen, ON, leave).is_some(),
+        "wheel not taken back"
+    );
+    workspace.quit();
+}
+
+#[test]
+fn a_wheel_turn_while_a_tab_opens_never_reaches_it() {
+    let dir = fixture(
+        "#!/bin/sh\nprintf 'READY\\r\\n'\nexec cat >> \"$ASSH_TEST_DIR/typed\"\n",
+        false,
+    );
+    let mut workspace = Workspace::start(dir.path());
+    workspace.wait_text("SERVERS");
+    // Enter opens the server; the wheel reports in the same read are the
+    // dashboard's, not arrows for the shell.
+    workspace.send(b"\r\x1b[<64;5;5M\x1b[<65;5;5M\x1b[Ma!!");
+    workspace.wait_text("READY");
+    workspace.send(b"after\r");
+    let typed = || fs::read_to_string(dir.path().join("typed")).unwrap_or_default();
+    wait_until(|| typed().contains("after"));
+    let typed = typed();
+    assert!(
+        !typed.contains('\x1b') && !typed.contains("!!"),
+        "{typed:?}"
+    );
+    workspace.quit();
+}
+
+#[test]
 fn ctrl_d_closes_tab_but_dashboard_detach_keeps_it() {
     let dir = fixture(
         "#!/bin/sh\nprintf '%s\\n' \"$$\" >> \"$ASSH_TEST_DIR/starts\"\nexec /bin/sh -i\n",

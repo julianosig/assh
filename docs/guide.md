@@ -54,7 +54,10 @@ The dashboard lists the servers in your `~/.ssh/config` (including `Include`
 files; patterns such as `Host *.company` are skipped) beside your ports. Your
 sessions are the tabs on the top row. Pick a server and press **Enter**.
 
-An arrow marks the selected server and port.
+An arrow marks the selected server and port. The mouse wheel moves through
+the servers; to select text while the dashboard is open, hold your
+terminal's bypass key (Option in iTerm2) or turn off View → Allow Mouse
+Reporting in Terminal.app.
 
 | Key | In the dashboard |
 | --- | --- |

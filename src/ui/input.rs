@@ -7,7 +7,7 @@
 //! keeps every byte in view, so what has begun can be handed to the tab
 //! that opens, or dropped up to its end.
 
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use std::time::{Duration, Instant};
 use zeroize::Zeroize;
 
@@ -798,7 +798,7 @@ fn parse_csi(bytes: &[u8]) -> Parsed {
             Parsed::Incomplete
         } else {
             Parsed::Done {
-                event: None,
+                event: wheel(u16::from(bytes[3]).saturating_sub(32)),
                 len: 6,
             }
         };
@@ -826,7 +826,16 @@ fn parse_csi(bytes: &[u8]) -> Parsed {
 /// terminal sends by itself (mouse, cursor position, focus, attributes)
 /// and anything else the dashboard has no use for.
 fn csi(params: &[u8], last: u8) -> Option<Event> {
-    if matches!(params.first(), Some(b'<' | b'?' | b'>' | b'=')) {
+    // An SGR mouse report: only a turn of the wheel means something.
+    if let Some(report) = params.strip_prefix(b"<") {
+        let button = std::str::from_utf8(report).ok()?.split(';').next()?;
+        return if last == b'M' {
+            wheel(button.parse().ok()?)
+        } else {
+            None
+        };
+    }
+    if matches!(params.first(), Some(b'?' | b'>' | b'=')) {
         return None;
     }
     let text = std::str::from_utf8(params).ok()?;
@@ -867,6 +876,24 @@ fn csi(params: &[u8], last: u8) -> Option<Event> {
         _ => return None,
     };
     Some(key(code, modifiers))
+}
+
+/// A turn of the wheel, whatever modifier is held, as a mouse event and not
+/// a key: only the server list acts on it, so it never reaches a tab as an
+/// arrow. Other buttons mean nothing here.
+fn wheel(button: u16) -> Option<Event> {
+    // Bits 2 to 4 are Shift, Alt and Control.
+    let kind = match button & !0b1_1100 {
+        64 => MouseEventKind::ScrollUp,
+        65 => MouseEventKind::ScrollDown,
+        _ => return None,
+    };
+    Some(Event::Mouse(MouseEvent {
+        kind,
+        column: 0,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    }))
 }
 
 fn ss3(last: u8) -> Option<Event> {
@@ -1353,6 +1380,40 @@ mod tests {
         decoder.feed(b"\x1bO\x1b[200~ls\x1b[201~", Instant::now());
         let events: Vec<_> = std::iter::from_fn(|| decoder.next()).collect();
         assert_eq!(events.last(), Some(&Event::Paste("ls".into())));
+    }
+
+    #[test]
+    fn the_wheel_moves_the_selection_and_other_mouse_reports_mean_nothing() {
+        let (up, down) = (MouseEventKind::ScrollUp, MouseEventKind::ScrollDown);
+        let scroll = |kind| {
+            Event::Mouse(MouseEvent {
+                kind,
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        // SGR reports, one with Control held, then the legacy encoding.
+        assert_eq!(
+            decode(b"\x1b[<64;10;5M\x1b[<65;10;5M\x1b[<80;1;1M\x1b[M`!!\x1b[Ma!!"),
+            [up, down, up, up, down].map(scroll).to_vec()
+        );
+        // Clicks, releases and motion are not keys.
+        assert_eq!(
+            decode(b"\x1b[<0;3;4M\x1b[<0;3;4m\x1b[<35;3;4M\x1b[<64;3;4m\x1b[M !!\x1b[MC!!"),
+            vec![]
+        );
+        // A report split across reads is still one turn of the wheel.
+        for report in [&b"\x1b[<65;10;5M"[..], b"\x1b[Ma!!"] {
+            for at in 1..report.len() {
+                let now = Instant::now();
+                let mut decoder = Decoder::default();
+                decoder.feed(&report[..at], now);
+                decoder.feed(&report[at..], now);
+                assert_eq!(decoder.next(), Some(scroll(down)), "{at}");
+                assert_eq!(decoder.next(), None);
+            }
+        }
     }
 
     #[test]

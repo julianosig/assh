@@ -1211,6 +1211,35 @@ mod tests {
     }
 
     #[test]
+    fn the_wheel_moves_through_the_servers_only_on_the_dashboard() {
+        use crossterm::event::{Event, MouseEvent, MouseEventKind};
+        let scroll = |kind| {
+            Event::Mouse(MouseEvent {
+                kind,
+                column: 0,
+                row: 0,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            })
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = tabs_app(dir.path());
+        app.event(scroll(MouseEventKind::ScrollDown)).unwrap();
+        assert_eq!(app.selected_host, 1);
+        app.event(scroll(MouseEventKind::ScrollUp)).unwrap();
+        assert_eq!(app.selected_host, 0);
+        // With a tab selected, or a dialog or the prefix waiting, it is
+        // nobody's: the selection stays where it was.
+        app.sessions = vec![tab("api", SessionStatus::Saved)];
+        app.active = Some(0);
+        app.event(scroll(MouseEventKind::ScrollDown)).unwrap();
+        assert_eq!(app.selected_host, 0);
+        app.active = None;
+        app.prefix = true;
+        app.event(scroll(MouseEventKind::ScrollDown)).unwrap();
+        assert_eq!(app.selected_host, 0);
+    }
+
+    #[test]
     fn without_tabs_the_top_row_says_how_to_open_one() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = tabs_app(dir.path());

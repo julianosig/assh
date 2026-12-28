@@ -15,6 +15,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   selected one; a healthy tunnel takes two rows. The summary boxes, the
   sessions list and the coloured selection bars are gone. Leaving a tab
   says it was kept in the notice row.
+- The mouse wheel moves through the servers instead of scrolling the
+  terminal's history past the dashboard.
 - The README is now a short introduction: install, first use and the main
   keys. The full manual moved to `docs/guide.md`.
 - Install with one line, `curl -fsSL https://assh.space/install.sh | sh`,
