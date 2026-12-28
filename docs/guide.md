@@ -46,7 +46,8 @@ tells you to run `assh deploy HOST --binary FILE` instead. Set
 assh
 ```
 
-You choose a password of at least 12 characters. It seals your saved tabs,
+ASSH starts with its name and asks for the password. You choose one of at
+least 12 characters the first time. It seals your saved tabs,
 ports and backup settings. **There is no recovery:** forget it and you lose
 them. `assh password` changes it.
 

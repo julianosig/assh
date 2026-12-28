@@ -23,6 +23,14 @@ use zeroize::Zeroizing;
 /// keeps a mistyped password from ending the program at once.
 const ATTEMPTS: usize = 3;
 
+/// Shows the name above the first prompt, when a person is there to see
+/// both: a password piped in, or messages sent to a file, get nothing new.
+pub fn banner() {
+    if std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
+        eprint!("{}", crate::ui::wordmark_ansi());
+    }
+}
+
 /// Asks for the password of `store` and unlocks it, creating the vault the
 /// first time. Returns the local key for work that needs more than the
 /// saved state.

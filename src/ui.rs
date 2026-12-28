@@ -23,6 +23,7 @@ use zeroize::{Zeroize, Zeroizing};
 mod dashboard;
 mod discarding;
 pub(crate) mod input;
+pub(crate) use lock::wordmark_ansi;
 mod lock;
 use std::{
     io,

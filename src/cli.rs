@@ -650,6 +650,7 @@ async fn workspace(
 ) -> Result<()> {
     let store = state::Store::open(&paths.state_dir)?;
     // Nothing saved can be read, and nothing starts, before the password.
+    access::banner();
     let local = access::unlock(&store).await?;
     let running = Arc::new(AtomicBool::new(true));
     let signal = running.clone();

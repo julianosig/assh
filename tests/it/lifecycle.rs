@@ -1335,6 +1335,13 @@ fn the_dashboard_opens_only_after_the_right_password_and_never_echoes_it() {
     second.quit();
     for workspace in [&first, &second] {
         let seen = String::from_utf8_lossy(&workspace.seen);
+        // The name heads the first prompt once, retries included; the
+        // dashboard draws its own afterwards.
+        let banner = "\x1b[1;38;5;39m▄▄▀▀██\x1b[0;1m";
+        let prompt = seen.find("assword: ").unwrap();
+        let dashboard = seen.find("SERVERS").unwrap();
+        assert!(seen.find(banner).unwrap() < prompt, "{seen}");
+        assert_eq!(seen[..dashboard].matches(banner).count(), 1, "{seen}");
         assert!(!seen.contains(PASSWORD), "the password was echoed");
         assert!(!seen.contains("not the right password"));
         assert!(!seen.contains("too short"));

@@ -60,6 +60,25 @@ pub(super) fn wordmark() -> Vec<Line<'static>> {
         .collect()
 }
 
+/// The wordmark for a plain terminal, before the dashboard exists: the same
+/// rows with the same margin and colours, then a blank line.
+pub(crate) fn wordmark_ansi() -> String {
+    let mut out = String::new();
+    for row in WORDMARK {
+        let split = row
+            .char_indices()
+            .nth(A_WIDTH)
+            .map_or(row.len(), |(at, _)| at);
+        out.push_str(&format!(
+            " \x1b[1;38;5;39m{}\x1b[0;1m{}\x1b[0m\n",
+            &row[..split],
+            &row[split..]
+        ));
+    }
+    out.push('\n');
+    out
+}
+
 #[derive(Default)]
 pub(super) struct Lock {
     /// The person asked for a backup, which needs the password; nobody was
@@ -501,6 +520,26 @@ mod tests {
     }
 
     /// Rows of the text alone: from the title to the keys.
+    #[test]
+    fn the_plain_wordmark_matches_the_drawn_one() {
+        let text = wordmark_ansi();
+        let rows: Vec<&str> = text.split('\n').collect();
+        // Two rows, a blank line, and nothing after it.
+        assert_eq!(rows.len(), 4, "{text:?}");
+        assert_eq!((rows[2], rows[3]), ("", ""));
+        for (row, mark) in rows.iter().zip(WORDMARK) {
+            // A column of margin, the A blue, SSH in the terminal's colour,
+            // and the colours reset before the line ends.
+            assert!(row.starts_with(" \x1b[1;38;5;39m"), "{row:?}");
+            assert!(row.ends_with("\x1b[0m"), "{row:?}");
+            let glyphs: String = row
+                .replace("\x1b[1;38;5;39m", "")
+                .replace("\x1b[0;1m", "")
+                .replace("\x1b[0m", "");
+            assert_eq!(glyphs, format!(" {mark}"));
+        }
+    }
+
     fn lock_height(lock: &Lock, lang: Lang) -> u16 {
         let text = lang.text();
         let title = if lock.cancellable {
