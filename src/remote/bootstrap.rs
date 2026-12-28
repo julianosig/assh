@@ -132,6 +132,27 @@ impl Drop for ProcessGroup {
     }
 }
 
+/// The most a command run here may print on each stream: what the server
+/// answers is read whole, so a server that never stops is cut off.
+const OUTPUT_LIMIT: u64 = 4 << 20;
+
+/// Reads `reader` to its end into `into`, or stops the command's process
+/// group past [`OUTPUT_LIMIT`], which ends the other stream and the wait.
+async fn bounded(
+    reader: &mut (impl tokio::io::AsyncRead + Unpin),
+    into: &mut Vec<u8>,
+    pid: Option<u32>,
+) -> std::io::Result<()> {
+    reader.take(OUTPUT_LIMIT + 1).read_to_end(into).await?;
+    if into.len() as u64 > OUTPUT_LIMIT {
+        if let Some(pid) = pid {
+            crate::platform::kill_process_group(pid);
+        }
+        return Err(std::io::Error::other(i18n::t().msg.ssh_output_too_long));
+    }
+    Ok(())
+}
+
 async fn run_ssh(mut command: Command, payload: Option<Payload>) -> Result<Output> {
     use std::os::unix::process::CommandExt;
     command
@@ -164,10 +185,11 @@ async fn run_ssh(mut command: Command, payload: Option<Payload>) -> Result<Outpu
         }
         Ok::<_, std::io::Error>(())
     };
+    let pid = child.id();
     let (status, read_out, read_err, sent) = tokio::join!(
         child.wait(),
-        stdout.read_to_end(&mut out),
-        stderr.read_to_end(&mut err),
+        bounded(&mut stdout, &mut out, pid),
+        bounded(&mut stderr, &mut err, pid),
         send
     );
     let status = status?;
@@ -863,6 +885,29 @@ mod tests {
             assert!(!found.os.is_empty() && !found.arch.is_empty());
             assert_eq!(plan(&found, Some(&digest)), Plan::Mismatch);
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_command_that_prints_without_end_is_cut_off() {
+        // Endless output on stdout, then on stderr: neither is kept whole,
+        // and neither wait hangs.
+        for script in ["yes", "yes >&2"] {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            let started = std::time::Instant::now();
+            let error = run_ssh(command, None).await.unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains(i18n::t().msg.ssh_output_too_long),
+                "{error}"
+            );
+            assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        }
+        // Under the limit, all of it.
+        let mut command = Command::new("sh");
+        command.args(["-c", "printf done"]);
+        assert_eq!(run_ssh(command, None).await.unwrap().stdout, b"done");
     }
 
     #[test]

@@ -204,6 +204,7 @@ pub static TEXT: Text = Text {
         tunnel_duplicate: "Duplicate tunnel in the history",
         agent_response_invalid: "Invalid response from the remote agent",
         ssh_no_stdout: "SSH has no stdout",
+        ssh_output_too_long: "The server sent more than this client reads",
         ssh_no_stderr: "SSH has no stderr",
         ssh_no_stdin: "SSH has no stdin",
         remote_version_mismatch: "The existing remote binary does not match this client's version; use deploy explicitly to update it",

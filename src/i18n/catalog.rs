@@ -213,6 +213,7 @@ pub struct Messages {
     pub tunnel_duplicate: &'static str,
     pub agent_response_invalid: &'static str,
     pub ssh_no_stdout: &'static str,
+    pub ssh_output_too_long: &'static str,
     pub ssh_no_stderr: &'static str,
     pub ssh_no_stdin: &'static str,
     pub remote_version_mismatch: &'static str,

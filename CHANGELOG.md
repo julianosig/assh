@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Whatever a server sends back to a command ASSH runs there is read up to
+  4 MiB per stream; past that the command is stopped.
+
 ## [0.1.1] - 2026-12-28
 
 ### Changed
