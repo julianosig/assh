@@ -749,9 +749,27 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
             .active
             .is_some_and(|i| app.sessions.get(i).is_some_and(|s| s.process.is_none()));
     let picking = app.picker.is_some();
+    let retrying = app
+        .picker
+        .as_ref()
+        .is_some_and(|picker| !picker.new_allowed);
     let idle = !dialog && !picking && !app.prefix && !opening && !failed;
     let (t, k) = (&app.text.ui, &app.text.keys);
-    let (variants, colors): (Vec<Vec<Row>>, Vec<Color>) = if picking {
+    let (variants, colors): (Vec<Vec<Row>>, Vec<Color>) = if retrying {
+        (
+            vec![
+                vec![Row {
+                    title: t.shells_title,
+                    hints: vec![("Enter", k.retry), ("Esc", k.cancel)],
+                }],
+                vec![Row {
+                    title: "",
+                    hints: vec![("Enter", k.retry), ("Esc", k.cancel)],
+                }],
+            ],
+            vec![CYAN],
+        )
+    } else if picking {
         (
             vec![
                 vec![Row {
@@ -1183,8 +1201,10 @@ fn picker_modal(picker: &Picker, text: &Text, frame: &mut Frame) {
             MUTED,
         ))],
     };
-    // Borders, blank rows, the host, the notes, the keys and the rows.
-    let wanted = 8 + notes.len() as u16 + picker.shells.len() as u16;
+    // Borders, blank rows, the host, the notes, the keys and the rows:
+    // with no row at all, no blank row before the keys either.
+    let listed = picker.shells.len() + usize::from(picker.new_allowed);
+    let wanted = notes.len() as u16 + if listed > 0 { 7 + listed as u16 } else { 6 };
     let height = wanted.min(screen.height);
     let area = Rect::new(
         screen.x + (screen.width - width) / 2,
@@ -1199,7 +1219,8 @@ fn picker_modal(picker: &Picker, text: &Text, frame: &mut Frame) {
     let row_width = (inner.width as usize).saturating_sub(4);
     let names: Vec<&str> = picker.shells.iter().map(|s| s.name.as_str()).collect();
     let mut rows: Vec<Line> = Vec::with_capacity(picker.shells.len() + 1);
-    for i in 0..=picker.shells.len() {
+    // Row 0, a new session, only where a tab could open.
+    for i in usize::from(!picker.new_allowed)..=picker.shells.len() {
         let marker = if i == picker.selected {
             bold(" ▸ ", CYAN)
         } else {
@@ -1233,7 +1254,7 @@ fn picker_modal(picker: &Picker, text: &Text, frame: &mut Frame) {
     let keys = fits(2);
     let (notes_on, gap, host) = if picker.error.is_some() {
         let notes_on = fits(notes.len());
-        let gap = fits(1);
+        let gap = listed > 0 && fits(1);
         (notes_on, gap, fits(1))
     } else {
         let gap = fits(1);
@@ -1269,14 +1290,16 @@ fn picker_modal(picker: &Picker, text: &Text, frame: &mut Frame) {
     lines.extend(rows.into_iter().skip(first).take(room));
     if keys {
         lines.push(Line::from(""));
-        lines.push(Line::from(
+        lines.push(Line::from(if picker.new_allowed {
             [
                 hint("Enter", k.open, CYAN),
                 hint("n", k.new_session, MUTED),
                 hint("Esc", k.cancel, MUTED),
             ]
-            .concat(),
-        ));
+            .concat()
+        } else {
+            [hint("Enter", k.retry, CYAN), hint("Esc", k.cancel, MUTED)].concat()
+        }));
     }
     frame.render_widget(Paragraph::new(lines), inner);
 }
@@ -1630,6 +1653,7 @@ mod tests {
                     .collect(),
                 selected: 0,
                 error: None,
+                new_allowed: true,
             });
             let rows = screen(&mut app, 120, 40);
             let shown: std::collections::HashSet<&str> = rows
@@ -1649,6 +1673,7 @@ mod tests {
                         shells: shells.clone(),
                         selected,
                         error: None,
+                        new_allowed: true,
                     });
                     let rows = screen(&mut app, width, height);
                     let all = rows.join("\n");
@@ -1776,27 +1801,33 @@ mod tests {
         let mut app = tabs_app(dir.path());
         app.active = None;
         let reason = "ssh: connect to host dev port 22: Connection refused";
-        app.picker = Some(Picker {
-            host: "dev".into(),
-            shells: vec![],
-            selected: 0,
-            error: Some(reason.into()),
-        });
-        for lang in Lang::ALL {
-            app.text = lang.text();
-            let t = &app.text.ui;
-            for (width, height) in [(120, 40), (80, 24), (60, 20), (40, 14)] {
-                let rows = screen(&mut app, width, height);
-                let all = rows.join("\n");
-                let at = format!("{lang:?} {width}x{height}");
-                // The reason whole, wrapped, and the one way on.
-                for word in reason.split_whitespace() {
-                    assert!(all.contains(word), "{at}: {word}\n{all}");
-                }
-                assert!(all.contains(t.shells_new), "{at}\n{all}");
-                if width >= 60 {
-                    for word in t.shells_failed.split_whitespace() {
+        // Only listing failed: a new tab may still open. Preparing failed:
+        // a new tab would fail too, so Enter asks again instead.
+        for new_allowed in [true, false] {
+            app.picker = Some(Picker {
+                host: "dev".into(),
+                shells: vec![],
+                selected: 0,
+                error: Some(reason.into()),
+                new_allowed,
+            });
+            for lang in Lang::ALL {
+                app.text = lang.text();
+                let (t, k) = (&app.text.ui, &app.text.keys);
+                for (width, height) in [(120, 40), (80, 24), (60, 20), (40, 14)] {
+                    let rows = screen(&mut app, width, height);
+                    let all = rows.join("\n");
+                    let at = format!("{lang:?} {width}x{height} new={new_allowed}");
+                    // The reason whole, wrapped, and the one way on.
+                    for word in reason.split_whitespace() {
                         assert!(all.contains(word), "{at}: {word}\n{all}");
+                    }
+                    assert_eq!(all.contains(t.shells_new), new_allowed, "{at}\n{all}");
+                    assert_eq!(all.contains(k.retry), !new_allowed, "{at}\n{all}");
+                    if width >= 60 {
+                        for word in t.shells_failed.split_whitespace() {
+                            assert!(all.contains(word), "{at}: {word}\n{all}");
+                        }
                     }
                 }
             }

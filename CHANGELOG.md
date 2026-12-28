@@ -15,6 +15,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- When a server cannot even be logged in to or set up, such as one that
+  refuses the SSH key, the list of open sessions no longer offers a new
+  one, which would fail the same way: Enter asks the server again.
 - A tunnel no longer shows how often it reconnected under its row; the
   second row appears only to say why it failed.
 

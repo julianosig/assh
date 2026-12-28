@@ -179,10 +179,28 @@ pub struct Shell {
     ended: bool,
 }
 
+/// Why the shells on a server could not be listed.
+#[derive(Debug)]
+pub enum ShellsError {
+    /// The server could not be prepared, as opening a tab there needs: a
+    /// new tab would fail the same way.
+    Unprepared(anyhow::Error),
+    /// The server is ready, but its list could not be read.
+    Unlisted(anyhow::Error),
+}
+
 /// The shells open on `host`, after installing or updating its agent as
 /// opening a tab does. An agent that is not running holds none.
-pub async fn shells(config: &Config, host: &str) -> Result<Vec<Shell>> {
-    prepare(config, host, false).await?;
+pub async fn shells(config: &Config, host: &str) -> Result<Vec<Shell>, ShellsError> {
+    prepare(config, host, false)
+        .await
+        .map_err(ShellsError::Unprepared)?;
+    list_shells(config, host)
+        .await
+        .map_err(ShellsError::Unlisted)
+}
+
+async fn list_shells(config: &Config, host: &str) -> Result<Vec<Shell>> {
     let command = remote_command(config, &["agent", "list"]);
     let output = run_ssh(ssh_command(config, host, &command)?, None).await?;
     if !output.status.success() {

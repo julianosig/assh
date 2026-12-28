@@ -26,6 +26,7 @@ pub static TEXT: Text = Text {
         cancel: "cancel",
         dashboard: "dashboard",
         new_session: "new session",
+        retry: "try again",
         switch_tab: "switch tab",
         open_tab: "open tab",
         tunnel: "tunnel",

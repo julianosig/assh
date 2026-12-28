@@ -42,6 +42,8 @@ pub struct Keys {
     pub cancel: &'static str,
     pub dashboard: &'static str,
     pub new_session: &'static str,
+    /// Asking a server again, after it could not be asked.
+    pub retry: &'static str,
     pub switch_tab: &'static str,
     pub open_tab: &'static str,
     // Short forms for narrow screens.

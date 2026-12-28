@@ -114,8 +114,11 @@ session).
   While the server is asked, a box in the middle of the screen turns to
   show it is working, and says when the server is first getting this
   version of ASSH, which takes longest; `Esc` gives up waiting.
-  If the server cannot be asked, the list says why and offers only a new
-  session; `n` on the dashboard always starts one without asking.
+  If the server cannot be asked, the list says why. When ASSH could not
+  even log in or set up there, as for a key the server refuses, a new
+  session would fail the same way, so none is offered: Enter asks again,
+  once you have fixed what failed. When only the list could not be read,
+  it offers a new session; `n` on the dashboard always starts one without asking.
 - Tabs gone by mistake? `assh recover` lists the last 20 saved states and
   `assh recover NUMBER` adds back the tabs and ports missing now. A tab gets
   its shell back only if that shell still runs. `assh password` deletes these

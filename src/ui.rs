@@ -1,5 +1,5 @@
 use crate::i18n::{self, Lang, Text};
-use crate::remote::bootstrap::Shell;
+use crate::remote::bootstrap::{Shell, ShellsError};
 use crate::terminal::status::SessionStatus;
 use crate::{
     backup::{Background, Job, command::Paths},
@@ -52,7 +52,7 @@ struct Lookup {
     started: Instant,
     /// Whether the server is being sent this version's agent first.
     updating: bool,
-    result: tokio::sync::oneshot::Receiver<Result<Vec<Shell>>>,
+    result: tokio::sync::oneshot::Receiver<Result<Vec<Shell>, ShellsError>>,
     _task: crate::terminal::async_io::Task<()>,
 }
 
@@ -63,8 +63,11 @@ pub(crate) struct Picker {
     pub(crate) host: String,
     pub(crate) shells: Vec<Shell>,
     pub(crate) selected: usize,
-    /// Why the server could not be asked: then only row 0 is offered.
+    /// Why the server could not be asked: then no shell is offered.
     pub(crate) error: Option<String>,
+    /// Whether a new tab may open there. Not when the server could not be
+    /// prepared, as a tab would fail the same way: Enter asks again.
+    pub(crate) new_allowed: bool,
 }
 
 /// The most shells the list offers: more than anyone keeps open by hand.
@@ -438,6 +441,10 @@ impl App {
         if !self.look_up_shells {
             return self.new_tab(host);
         }
+        self.ask_shells(host)
+    }
+    /// Asks `host` for its shells in the background.
+    fn ask_shells(&mut self, host: String) -> Result<()> {
         let (tx, result) = tokio::sync::oneshot::channel();
         let (config, server) = (self.config.clone(), host.clone());
         let task = tokio::spawn(async move {
@@ -464,9 +471,9 @@ impl App {
         let result = match lookup.result.try_recv() {
             Ok(result) => result,
             Err(tokio::sync::oneshot::error::TryRecvError::Empty) => return Ok(()),
-            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
-                Err(anyhow::anyhow!(self.text.msg.remote_check_interrupted))
-            }
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => Err(ShellsError::Unlisted(
+                anyhow::anyhow!(self.text.msg.remote_check_interrupted),
+            )),
         };
         let Some(Lookup { host, .. }) = self.lookup.take() else {
             return Ok(());
@@ -474,11 +481,16 @@ impl App {
         match result {
             Ok(shells) => self.found_shells(host, shells),
             Err(error) => {
+                let (error, new_allowed) = match error {
+                    ShellsError::Unprepared(error) => (error, false),
+                    ShellsError::Unlisted(error) => (error, true),
+                };
                 self.picker = Some(Picker {
                     host,
                     shells: vec![],
                     selected: 0,
                     error: Some(format!("{error:#}")),
+                    new_allowed,
                 });
                 Ok(())
             }
@@ -508,6 +520,7 @@ impl App {
             shells,
             selected: 0,
             error: None,
+            new_allowed: true,
         });
         Ok(())
     }
@@ -529,6 +542,15 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') => {
                 picker.selected = (picker.selected + 1).min(picker.shells.len());
             }
+            // A tab could not open there either: Enter asks again, as after
+            // fixing what failed.
+            KeyCode::Enter if !picker.new_allowed => {
+                let host = self.picker.take()?.host;
+                if self.look_up_shells {
+                    return Some(self.ask_shells(host).map(|()| true));
+                }
+            }
+            KeyCode::Char('n') if !picker.new_allowed => {}
             KeyCode::Char('n') | KeyCode::Enter => {
                 let Picker {
                     host,
@@ -3056,15 +3078,38 @@ mod tests {
             result,
             _task: crate::terminal::async_io::Task(tokio::spawn(async {})),
         });
-        tx2.send(Err(anyhow::anyhow!("connection refused")))
-            .unwrap();
+        tx2.send(Err(ShellsError::Unlisted(anyhow::anyhow!(
+            "connection refused"
+        ))))
+        .unwrap();
         app.poll_lookup().unwrap();
         assert!(app.lookup.is_none());
         assert_eq!(app.sessions.len(), 2);
         let picker = app.picker.as_ref().unwrap();
-        assert!(picker.shells.is_empty());
+        assert!(picker.shells.is_empty() && picker.new_allowed);
         assert_eq!(picker.error.as_deref(), Some("connection refused"));
         type_keys(&mut app, &[KeyCode::Down, KeyCode::Enter]);
+        assert!(app.picker.is_none());
+        assert_eq!(app.sessions.len(), 3);
+        // A server that could not be prepared would fail a new tab the same
+        // way: none is offered, and neither `n` nor Enter opens one.
+        let (tx3, result) = tokio::sync::oneshot::channel();
+        app.lookup = Some(Lookup {
+            host: "dev".into(),
+            started: Instant::now(),
+            updating: false,
+            result,
+            _task: crate::terminal::async_io::Task(tokio::spawn(async {})),
+        });
+        tx3.send(Err(ShellsError::Unprepared(anyhow::anyhow!(
+            "Permission denied (publickey)."
+        ))))
+        .unwrap();
+        app.poll_lookup().unwrap();
+        assert!(!app.picker.as_ref().unwrap().new_allowed);
+        type_keys(&mut app, &[KeyCode::Char('n'), KeyCode::Down]);
+        assert!(app.picker.is_some());
+        type_keys(&mut app, &[KeyCode::Enter]);
         assert!(app.picker.is_none());
         assert_eq!(app.sessions.len(), 3);
         drop(tx);

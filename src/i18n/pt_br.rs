@@ -26,6 +26,7 @@ pub static TEXT: Text = Text {
         cancel: "cancelar",
         dashboard: "painel",
         new_session: "nova sessão",
+        retry: "tentar de novo",
         switch_tab: "trocar aba",
         open_tab: "abrir aba",
         tunnel: "túnel",
