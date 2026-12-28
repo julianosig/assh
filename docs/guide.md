@@ -183,7 +183,9 @@ ssh-agent login; otherwise it shows dashes.
 
 Your terminal is untouched: colors, the mouse, links and images pass straight
 through. The mouse wheel scrolls the session's history; `Esc` returns to the
-live screen. In Terminal.app keep **View › Allow Mouse Reporting** on.
+live screen. The shell keeps running meanwhile: if a program changed the
+terminal's modes, such as its keyboard settings, the tab is set up again
+with them on the way back. In Terminal.app keep **View › Allow Mouse Reporting** on.
 
 ## Files
 

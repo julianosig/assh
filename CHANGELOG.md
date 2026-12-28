@@ -35,7 +35,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Shortcuts work while a program uses the kitty keyboard's encoding, as
   Neovim does in terminals that have it: Ctrl+B, the key after it and a
   tab's number are read in that encoding too, and the keys let go in
-  between are ignored.
+  between are ignored, also those let go once another tab opened.
+- Leaving the history view of a tab sets again the modes a program
+  changed while it was open, such as the kitty keyboard's flags or
+  bracketed paste, whose output the view held back.
 - In a shared session, the larger window no longer shows half of an
   update a program makes in one go (synchronized output), so
   full-screen programs that use it no longer flicker there.

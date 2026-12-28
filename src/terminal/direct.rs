@@ -303,6 +303,11 @@ async fn run_inner(
     let mut tab_number: Option<String> = None;
     // Whether a change of the frame waits to be applied.
     let mut relayout = false;
+    // The terminal's modes as a frozen view began: output while it lasts
+    // reaches no terminal, so a change to them attaches the tab again as
+    // it ends, as a tab switch does.
+    let mut frozen_modes: Option<Modes> = None;
+    let mut modes_changed = false;
     // When the number opens by itself, if no other digit comes first.
     let mut number_due: Option<Instant> = None;
     // Until when an Enter is taken as meant for a number that opened
@@ -383,6 +388,16 @@ async fn run_inner(
             && viewport.active()
         {
             footer.draw_gauges_only(&mut output)?;
+        }
+        match (&frozen_modes, viewport.active()) {
+            (None, true) => {
+                frozen_modes = Some(terminal_modes(session.parser.screen(), &session.stream));
+            }
+            (Some(modes), false) => {
+                modes_changed |= *modes != terminal_modes(session.parser.screen(), &session.stream);
+                frozen_modes = None;
+            }
+            _ => {}
         }
         if let Some(process) = &mut session.process {
             for _ in 0..4 {
@@ -530,7 +545,7 @@ async fn run_inner(
         // A change of the frame asked for is applied once what the shell
         // sent so far is on screen, the stream is at a safe point, and no
         // paste or transfer would be cut short by attaching again.
-        if relayout
+        if (relayout || modes_changed)
             && footer.boundary()
             && pending.is_none()
             && paste.is_idle()
@@ -2317,6 +2332,24 @@ fn publish(
 
 /// Removes the Enter from `keys` if it is the first key in them, past any
 /// replies the terminal sent by itself, and says whether it did.
+/// What a terminal showing `screen`, whose output `stream` followed, keeps
+/// besides its cells: the screen it is on, its margins, and its modes.
+fn terminal_modes(screen: &vt100::Screen, stream: &crate::terminal::stream::Stream) -> Modes {
+    let [main, alternate] =
+        [false, true].map(|alternate| (stream.margins(alternate), stream.keyboard(alternate)));
+    (
+        screen.input_mode_formatted(),
+        screen.alternate_screen(),
+        [main, alternate],
+        stream.focus(),
+    )
+}
+type Modes = (
+    String,
+    bool,
+    [(crate::terminal::stream::Margins, String); 2],
+    &'static str,
+);
 /// The releases still to come of keys assh read, given back to
 /// [`Tabs::unreleased`] however the attachment ends.
 struct Owed {

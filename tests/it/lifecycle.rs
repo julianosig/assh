@@ -2278,3 +2278,26 @@ fn a_tab_number_in_the_kitty_encoding_leaves_nothing_for_the_tab_it_opens() {
     assert_eq!(typed_in(1), "again\nlast\n");
     workspace.quit();
 }
+
+/// Modes a program sets while the tab's history is being read reach the
+/// terminal once it is live again, though its output did not.
+#[test]
+fn modes_set_while_reading_the_history_reach_the_terminal_after() {
+    let dir = fixture(
+        "#!/bin/sh\ni=0; while [ $i -lt 80 ]; do printf 'history line %s\\r\\n' \"$i\"; i=$((i+1)); done\nprintf 'SCROLL_READY\\r\\n'\nwhile [ ! -f \"$ASSH_TEST_DIR/go\" ]; do sleep 0.05; done\nprintf '\\033[>5u\\033[?2004h'\ntouch \"$ASSH_TEST_DIR/done\"\nexec sleep 30\n",
+        false,
+    );
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text("SCROLL_READY");
+    workspace.send(b"\x1b[<64;10;6M");
+    workspace.wait_text("HISTORY · 3 lines");
+    fs::write(dir.path().join("go"), "").unwrap();
+    wait_until(|| dir.path().join("done").exists());
+    // Read by the time a later wheel turn is.
+    workspace.send(b"\x1b[<64;10;6M");
+    workspace.wait_text("HISTORY · 6 lines");
+    workspace.send(b"\x1b");
+    workspace.wait_text("\x1b[?2004h");
+    workspace.wait_text("\x1b[<99u\x1b[>5u");
+    workspace.quit();
+}
