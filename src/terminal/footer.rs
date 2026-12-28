@@ -242,11 +242,29 @@ impl Footer {
     }
     /// Draw only the application rows. The live parser and its scrollback
     /// remain untouched, and the header/footer never enter terminal history.
-    pub fn paint_view(&self, screen: &vt100::Screen, out: &mut impl Write) -> io::Result<()> {
+    /// With the terminal's `autowrap` on, a row that goes on in the next is
+    /// written into it, as tmux redraws one, so that the terminal copies a
+    /// long line selected across them as one.
+    pub fn paint_view(
+        &self,
+        screen: &vt100::Screen,
+        autowrap: bool,
+        out: &mut impl Write,
+    ) -> io::Result<()> {
         out.write_all(b"\x1b[?25l\x1b[?6l\x1b]8;;\x1b\\\x1b[0m")?;
+        // Margins of all the rows, so that a row written into the next one
+        // never scrolls a program's region instead.
+        let header = self.header_rows();
+        write!(out, "\x1b[{};{}r", header + 1, header + self.content_rows())?;
         let mut previous = None;
+        // Whether the row before was written to its last column, leaving
+        // the cursor waiting to wrap.
+        let mut filled = false;
         for row in 0..self.content_rows() {
-            write!(out, "\x1b[{};1H", row + self.header_rows() + 1)?;
+            if !(autowrap && filled && row > 0 && screen.row_wrapped(row - 1)) {
+                write!(out, "\x1b[{};1H", row + self.header_rows() + 1)?;
+            }
+            let mut written = 0;
             for col in 0..self.cols {
                 let Some(cell) = screen.cell(row, col) else {
                     continue;
@@ -285,8 +303,17 @@ impl Footer {
                 } else {
                     b" "
                 })?;
+                written += if cell.is_wide() { 2 } else { 1 };
             }
+            filled = written == self.cols;
         }
+        let margin = self.margins[self.alternate];
+        write!(
+            out,
+            "\x1b[{};{}r",
+            margin.top + header,
+            margin.bottom + header
+        )?;
         self.restore(screen, out)
     }
     pub fn reset_stream(&mut self, out: &mut impl Write) -> io::Result<()> {
@@ -461,7 +488,7 @@ impl Footer {
                             }
                         }
                         self.alternate = usize::from(set);
-                        self.paint_view(screen, out)?;
+                        self.paint_view(screen, stream.autowrap(), out)?;
                         self.reserve(screen, out)?;
                         // The terminal stays on one screen: each of the
                         // shell's has its own keyboard flags, set here.
@@ -1440,6 +1467,47 @@ mod tests {
         assert!(left.ends_with("\x1b[<99u\x1b[>1u"), "{left:?}");
     }
     #[test]
+    fn a_long_line_painted_again_goes_on_in_the_next_row() {
+        let (mut f, mut l, _) = setup();
+        let mut p = crate::terminal::parser::new_parser(15, 90);
+        let mut stream = Stream::default();
+        // A program's region set after a long line, on whose last row it
+        // wraps: kept while painting, the row written into the next would
+        // scroll it.
+        let mut text = b"\x1b[3;1H".to_vec();
+        text.extend([b'A'; 100]);
+        text.extend(b"\x1b[1;3r");
+        f.output(&text, &mut l, &mut stream, &mut Vec::new())
+            .unwrap();
+        assert!(l.screen().row_wrapped(2));
+        // Painted on a terminal with nothing on it but the region.
+        let mut out = Vec::new();
+        f.reserve(l.screen(), &mut out).unwrap();
+        f.paint_view(l.screen(), true, &mut out).unwrap();
+        p.process(&out);
+        let first = f.header_rows();
+        let rows: Vec<String> = p.screen().rows(0, 90).collect();
+        for (row, shown) in l.screen().rows(0, 90).enumerate() {
+            let row = u16::try_from(row).unwrap();
+            assert_eq!(
+                rows[usize::from(first + row)].trim_end(),
+                shown,
+                "row {row}"
+            );
+            assert_eq!(
+                p.screen().row_wrapped(first + row),
+                l.screen().row_wrapped(row),
+                "row {row}"
+            );
+        }
+        // With autowrap off, each row on its own.
+        let (f, _, mut p) = setup();
+        let mut out = Vec::new();
+        f.paint_view(l.screen(), false, &mut out).unwrap();
+        p.process(&out);
+        assert!(!p.screen().row_wrapped(f.header_rows() + 2));
+    }
+    #[test]
     fn a_tab_brought_back_on_the_alternate_screen_keeps_both_screens_apart() {
         let (mut f, mut l, _) = setup();
         let mut stream = Stream::default();
@@ -1493,7 +1561,7 @@ mod tests {
         let mut view = l.screen().clone();
         view.set_scrollback(1);
         let mut out = Vec::new();
-        f.paint_view(&view, &mut out).unwrap();
+        f.paint_view(&view, true, &mut out).unwrap();
         p.process(&out);
         assert!(p.screen().rows(0, 90).next().unwrap().contains(" 0 eveo  "));
         assert!(p.screen().rows(0, 90).nth(12).unwrap().contains("Ctrl+B"));

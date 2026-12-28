@@ -32,6 +32,8 @@ pub struct Stream {
     kitty: [Vec<u16>; 2],
     /// Whether focus changes are reported (`?1004`).
     focus: bool,
+    /// Whether a program turned autowrap off (`?7l`).
+    no_autowrap: bool,
     /// Whether the main screen's scrollback was cleared (`CSI 3 J`, as
     /// `clear` sends) since whoever keeps a history last took this.
     pub history_cleared: bool,
@@ -179,6 +181,7 @@ impl Stream {
                             }
                         }
                         1004 => self.focus = set,
+                        7 => self.no_autowrap = !set,
                         47 | 1047 => self.alternate = set,
                         2026 if set => {
                             self.synchronized.get_or_insert_with(Instant::now);
@@ -190,6 +193,10 @@ impl Stream {
             }
             _ => {}
         }
+    }
+    /// Whether text that reaches the last column goes on in the next row.
+    pub fn autowrap(&self) -> bool {
+        !self.no_autowrap
     }
     /// Whether the output so far ends between sequences and characters, so
     /// that what follows can be taken as it comes.
@@ -305,7 +312,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clearing_the_scrollback_is_followed() {
+    fn clearing_the_scrollback_and_autowrap_are_followed() {
         let mut stream = Stream::default();
         stream.feed(b"\x1b[2J\x1b[1J");
         assert!(!stream.history_cleared);
@@ -317,6 +324,11 @@ mod tests {
         assert!(std::mem::take(&mut stream.history_cleared));
         stream.feed(b"\x1b[?1049h\x1b[3J\x1b[?1049l");
         assert!(!stream.history_cleared);
+        assert!(stream.autowrap());
+        stream.feed(b"\x1b[?7l");
+        assert!(!stream.autowrap());
+        stream.feed(b"\x1b[?7h");
+        assert!(stream.autowrap());
     }
     #[test]
     fn each_screen_keeps_its_own_keyboard_flags() {

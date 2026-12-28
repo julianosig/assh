@@ -39,6 +39,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `clear`, which clears the scrollback too, now clears the history the
   server keeps for reattaching and that of a larger window in a shared
   session: what was cleared no longer comes back.
+- A long line copied from a tab's history or in selection mode is copied
+  as one line: the view keeps where the terminal had wrapped it.
 - In a shared session, of two windows the shell's size only one answers
   what a program asks the terminal, so it no longer gets two answers,
   the second typed into it; the other window is drawn from the screen.

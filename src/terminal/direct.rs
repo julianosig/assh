@@ -99,7 +99,7 @@ fn follow_size(
         // The box was laid out for the old size: the whole shell area is
         // painted back, and the box drawn again where it now goes.
         if overlay.take().is_some() && !viewport.active() {
-            footer.paint_view(session.parser.screen(), output)?;
+            footer.paint_view(session.parser.screen(), session.stream.autowrap(), output)?;
         }
     }
     Ok(())
@@ -487,7 +487,11 @@ async fn run_inner(
             }
             if viewport.dirty {
                 footer.select_locally(viewport.selection, session.parser.screen(), &mut output)?;
-                footer.paint_view(viewport.screen(session.parser.screen()), &mut output)?;
+                footer.paint_view(
+                    viewport.screen(session.parser.screen()),
+                    session.stream.autowrap(),
+                    &mut output,
+                )?;
                 overlay = None;
                 footer.invalidate();
                 let message = if viewport.active() {
