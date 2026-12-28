@@ -1120,25 +1120,42 @@ fn lookup_modal(lookup: &super::Lookup, text: &Text, frame: &mut Frame) {
     let block = panel(t.shells_title.to_string(), CYAN).border_style(Style::default().fg(CYAN));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let mut lines = vec![
-        Line::from(""),
-        Line::from(vec![
-            bold(format!("  {} ", spinner(lookup.started.elapsed())), CYAN),
-            span(fit(&doing, room), TEXT),
-        ]),
-    ];
-    lines.extend(
-        note.into_iter()
-            .map(|line| Line::from(span(format!("    {line}"), MUTED))),
-    );
-    // The keys go last; on a short screen they win over the blank rows.
+    let status = Line::from(vec![
+        bold(format!("  {} ", spinner(lookup.started.elapsed())), CYAN),
+        span(fit(&doing, room), TEXT),
+    ]);
+    let note: Vec<Line> = note
+        .into_iter()
+        .map(|line| Line::from(span(format!("    {line}"), MUTED)))
+        .collect();
     let keys = Line::from(hint("Esc", k.cancel, MUTED));
-    let fits = usize::from(inner.height);
-    if lines.len() + 2 <= fits {
+    // On a short screen the status goes first, then the key, then the
+    // note, and the blank rows only when all of those fit.
+    let mut left = usize::from(inner.height);
+    let mut fits = |rows: usize| {
+        let fits = rows <= left;
+        if fits {
+            left -= rows;
+        }
+        fits
+    };
+    let (status_on, keys_on) = (fits(1), fits(1));
+    let note_on = fits(note.len());
+    let (top, gap) = (fits(1), fits(1));
+    let mut lines = Vec::new();
+    if top {
         lines.push(Line::from(""));
-        lines.push(keys);
-    } else if fits >= 2 {
-        lines.truncate(fits - 1);
+    }
+    if status_on {
+        lines.push(status);
+    }
+    if note_on {
+        lines.extend(note);
+    }
+    if gap {
+        lines.push(Line::from(""));
+    }
+    if keys_on {
         lines.push(keys);
     }
     frame.render_widget(Paragraph::new(lines), inner);
@@ -1726,12 +1743,28 @@ mod tests {
                 }
             }
         }
-        // Another moment, another frame of the spinner.
-        app.lookup = Some(lookup(false, 50));
-        let early = screen(&mut app, 100, 30).join("\n");
-        app.lookup = Some(lookup(false, 150));
-        let later = screen(&mut app, 100, 30).join("\n");
+        // Another moment, another frame of the spinner: half a turn apart,
+        // so a slow draw cannot make them meet.
+        let shown = |app: &mut App, ago: u64| {
+            app.lookup = Some(lookup(false, ago));
+            let all = screen(app, 100, 30).join("\n");
+            SPINNER.iter().find(|s| all.contains(**s)).copied()
+        };
+        let early = shown(&mut app, 0);
+        let later = shown(&mut app, SPIN_EVERY.as_millis() as u64 * 5);
+        assert!(early.is_some() && later.is_some());
         assert_ne!(early, later);
+        // However short the screen, the status shows before anything else.
+        app.lookup = Some(lookup(true, 0));
+        for height in 4..9 {
+            let rows = screen(&mut app, 60, height);
+            let all = rows.join("\n");
+            let start: String = (app.text.ui.shells_updating)("dev")
+                .chars()
+                .take(12)
+                .collect();
+            assert!(all.contains(&start), "{height}: {all}");
+        }
     }
 
     #[test]

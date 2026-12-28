@@ -516,10 +516,7 @@ impl App {
     fn shells_key(&mut self, code: KeyCode) -> Option<Result<bool>> {
         if self.lookup.is_some() {
             match code {
-                KeyCode::Esc => {
-                    self.lookup = None;
-                    self.message.clear();
-                }
+                KeyCode::Esc => self.lookup = None,
                 KeyCode::Char('q') => return Some(Ok(false)),
                 _ => {}
             }

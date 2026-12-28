@@ -48,14 +48,16 @@ static HOSTS: OnceLock<Mutex<HostCache>> = OnceLock::new();
 
 /// The servers whose agent is being sent right now, so that a screen
 /// waiting on one can say it is updating, not stuck.
-static UPDATING: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+/// Each counts the updates under way, as a host forgotten meanwhile may
+/// start a second one.
+static UPDATING: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
 
 /// Whether this client is sending its agent to `host` right now.
 pub fn updating(config: &Config, host: &str) -> bool {
     serde_json::to_string(&(config, host)).is_ok_and(|key| {
         UPDATING
             .get()
-            .is_some_and(|set| set.lock().unwrap().contains(&key))
+            .is_some_and(|set| set.lock().unwrap().contains_key(&key))
     })
 }
 
@@ -69,7 +71,9 @@ impl Updating {
                 .get_or_init(Mutex::default)
                 .lock()
                 .unwrap()
-                .insert(key.clone());
+                .entry(key.clone())
+                .and_modify(|count| *count += 1)
+                .or_insert(1);
         }
         Self(key)
     }
@@ -77,9 +81,13 @@ impl Updating {
 impl Drop for Updating {
     fn drop(&mut self) {
         if let (Some(key), Some(set)) = (&self.0, UPDATING.get()) {
-            set.lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .remove(key);
+            let mut set = set.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let Some(count) = set.get_mut(key) {
+                *count -= 1;
+                if *count == 0 {
+                    set.remove(key);
+                }
+            }
         }
     }
 }
@@ -624,6 +632,20 @@ async fn install(config: &Config, host: &str, payload: Payload) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_is_updating_until_the_last_of_its_updates_ends() {
+        let config = Config::default();
+        let host = "updating-test-host";
+        assert!(!updating(&config, host));
+        let first = Updating::start(&config, host);
+        let second = Updating::start(&config, host);
+        assert!(updating(&config, host) && !updating(&config, "other"));
+        drop(first);
+        assert!(updating(&config, host));
+        drop(second);
+        assert!(!updating(&config, host));
+    }
 
     #[test]
     fn only_the_protocol_marker_means_a_stopped_agent() {
