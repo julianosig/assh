@@ -82,13 +82,31 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
         }
         return;
     }
+    // With no tab open the sessions get a titled section like the others;
+    // an open tab keeps the tabs row alone, so its terminal keeps its size.
+    let titled = app.active.is_none();
+    let title = titled.then(|| sessions_title(app, area.width as usize));
+    let top = title.as_ref().map_or(0, |lines| lines.len() as u16 + 1) + 2;
+    // The idle footer is the notice alone: the keys sit by their titles.
+    let bottom = if footer_idle(app) { 2 } else { 5 };
     let areas = Layout::vertical([
-        Constraint::Length(2),
+        Constraint::Length(top),
         Constraint::Min(4),
-        Constraint::Length(5),
+        Constraint::Length(bottom),
     ])
     .split(area);
-    header(app, frame, areas[0]);
+    let tabs = if let Some(lines) = title {
+        let height = lines.len() as u16;
+        frame.render_widget(Paragraph::new(lines), Rect { height, ..areas[0] });
+        Rect {
+            y: areas[0].y + height + 1,
+            height: 2,
+            ..areas[0]
+        }
+    } else {
+        areas[0]
+    };
+    header(app, frame, tabs);
     if let Some(i) = app.active {
         let session = &mut app.sessions[i];
         let block = panel(
@@ -115,6 +133,70 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     if let Some(prompt) = &app.port_prompt {
         modal(prompt, app.text, frame);
     }
+}
+
+/// Whether the footer shows only the notice: the dashboard is waiting for
+/// its own keys, which sit beside the section titles.
+fn footer_idle(app: &App) -> bool {
+    let failed = !app.direct_requested
+        && app
+            .active
+            .is_some_and(|i| app.sessions.get(i).is_some_and(|s| s.process.is_none()));
+    let opening = app.direct_requested && app.active.is_some();
+    app.port_prompt.is_none() && !app.prefix && !opening && !failed
+}
+
+/// A section's title and, when the dashboard takes keys, its shortcuts after
+/// it, wrapped onto more rows when the column is narrow: no key is dropped.
+fn section_lines(
+    title: String,
+    color: Color,
+    keys: &[(&str, &str)],
+    width: usize,
+) -> Vec<Line<'static>> {
+    let mut lines = vec![];
+    let mut used = 1 + title.width();
+    let mut spans = vec![span(" ", TEXT), bold(title, color)];
+    for (key, label) in keys {
+        let mut cell = key.width() + 1 + label.width();
+        let gap = hints::GAP.width();
+        if used + gap + cell > width && used > 1 {
+            lines.push(Line::from(std::mem::take(&mut spans)));
+            spans.push(span(" ", TEXT));
+            used = 1;
+        } else {
+            spans.push(span(hints::GAP, TEXT));
+            used += gap;
+        }
+        // A key and label wider than the column keep the key, cut the label.
+        let label = if used + cell > width {
+            fit(label, width.saturating_sub(used + key.width() + 1))
+        } else {
+            label.to_string()
+        };
+        cell = key.width() + 1 + label.width();
+        spans.push(bold(key.to_string(), color));
+        spans.push(span(format!(" {label}"), TEXT));
+        used += cell;
+    }
+    lines.push(Line::from(spans));
+    lines
+}
+
+/// The sessions' title, with their keys when the dashboard takes them.
+fn sessions_title(app: &App, width: usize) -> Vec<Line<'static>> {
+    let (t, k) = (&app.text.ui, &app.text.keys);
+    let keys: &[(&str, &str)] = if footer_idle(app) {
+        &[("0–99", k.open), ("Tab", k.next), ("r", k.reconnect)]
+    } else {
+        &[]
+    };
+    section_lines(
+        format!("{} · {}", t.sessions_title, app.sessions.len()),
+        PURPLE,
+        keys,
+        width.saturating_sub(1),
+    )
 }
 
 /// A tab's colour, and the word it adds to its title when it failed: the
@@ -233,13 +315,12 @@ fn header(app: &App, frame: &mut Frame, area: Rect) {
     frame.render_widget(Paragraph::new(Line::from(line)), inner);
 }
 
-/// A column with a bold title on its first row; returns the rows below it.
-fn section(title: String, color: Color, frame: &mut Frame, area: Rect) -> Rect {
-    let rows = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(area);
-    frame.render_widget(
-        Paragraph::new(Line::from(bold(format!(" {title}"), color))),
-        rows[0],
-    );
+/// A column with its title and keys on top and one blank row under them;
+/// returns the rows below.
+fn section(lines: Vec<Line<'static>>, frame: &mut Frame, area: Rect) -> Rect {
+    let height = (lines.len() as u16 + 1).min(area.height);
+    let rows = Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).split(area);
+    frame.render_widget(Paragraph::new(lines), rows[0]);
     rows[1]
 }
 
@@ -269,7 +350,20 @@ fn hosts(app: &App, frame: &mut Frame, area: Rect) {
     } else {
         t.servers_title
     };
-    let inner = section(format!("{label} · {}", app.hosts.len()), CYAN, frame, area);
+    let k = &app.text.keys;
+    let keys: &[(&str, &str)] = if footer_idle(app) {
+        &[
+            ("↑↓", k.select),
+            ("Enter", k.open_ssh),
+            ("t", k.mirror_port),
+            ("h", k.reload),
+        ]
+    } else {
+        &[]
+    };
+    let title = format!("{label} · {}", app.hosts.len());
+    let lines = section_lines(title, CYAN, keys, area.width as usize);
+    let inner = section(lines, frame, area);
     if app.hosts.is_empty() {
         frame.render_widget(
             Paragraph::new(format!(" {}\n {}", t.no_alias, t.check_ssh_config))
@@ -290,11 +384,12 @@ fn hosts(app: &App, frame: &mut Frame, area: Rect) {
         .enumerate()
         .map(|(i, h)| {
             let name = fit(h, width);
-            // The selected server: an arrow for its bullet, bold in cyan.
+            // The selected server: an arrow in front of its bullet, and its
+            // name bold in cyan.
             ListItem::new(Line::from(if i == app.selected_host {
-                vec![bold(format!("  {ARROW} "), CYAN), bold(name, CYAN)]
+                vec![bold(format!(" {ARROW} ◆ "), CYAN), bold(name, CYAN)]
             } else {
-                vec![span("  ◆ ", CYAN), span(name, TEXT)]
+                vec![span("   ◆ ", CYAN), span(name, TEXT)]
             }))
         })
         .collect::<Vec<_>>();
@@ -321,21 +416,24 @@ fn hosts(app: &App, frame: &mut Frame, area: Rect) {
 
 fn tunnels(app: &App, frame: &mut Frame, area: Rect) {
     let t = &app.text.ui;
-    let inner = section(
-        format!(
-            "{} · {}/{}",
-            t.tunnels_title,
-            if app.tunnels.is_empty() {
-                0
-            } else {
-                app.selected_tunnel + 1
-            },
-            app.tunnels.len()
-        ),
-        GREEN,
-        frame,
-        area,
+    let k = &app.text.keys;
+    let keys: &[(&str, &str)] = if footer_idle(app) {
+        &[("←→", k.select), (k.space, k.on_pause), ("x", k.remove)]
+    } else {
+        &[]
+    };
+    let title = format!(
+        "{} · {}/{}",
+        t.tunnels_title,
+        if app.tunnels.is_empty() {
+            0
+        } else {
+            app.selected_tunnel + 1
+        },
+        app.tunnels.len()
     );
+    let lines = section_lines(title, GREEN, keys, area.width as usize);
+    let inner = section(lines, frame, area);
     if app.tunnels.is_empty() {
         frame.render_widget(
             Paragraph::new(vec![
@@ -348,7 +446,15 @@ fn tunnels(app: &App, frame: &mut Frame, area: Rect) {
         );
         return;
     }
-    let width = inner.width.saturating_sub(4) as usize;
+    let width = inner.width as usize;
+    // The local ports line up: the column is as wide as the widest mirror's.
+    let port_width = app
+        .tunnels
+        .iter()
+        .filter_map(|tunnel| tunnel.mirror.as_ref())
+        .map(|m| m.local().to_string().width())
+        .max()
+        .unwrap_or(0);
     let items = app
         .tunnels
         .iter()
@@ -371,39 +477,54 @@ fn tunnels(app: &App, frame: &mut Frame, area: Rect) {
             } else {
                 tunnel.state.text(app.text)
             };
-            let status = status.as_str();
-            let name_width = width.saturating_sub(status.width().min(22) + 5);
-            // The selected tunnel: an arrow in its state's colour for its
-            // bullet, and its name bold in green.
+            let status = fit(&status, 22);
+            // Where it listens, in blue before the name: a mirror's local
+            // port, or a configured forward with its kind, cut so that the
+            // name and the state keep their room.
+            let port = if let Some(m) = &tunnel.mirror {
+                format!("{:>port_width$}", m.local())
+            } else {
+                let spec = safe_text(&format!(
+                    "{} {}",
+                    tunnel.spec.kind.flag(),
+                    tunnel.spec.forward
+                ));
+                fit(
+                    &spec,
+                    width
+                        .saturating_sub(5 + status.width() + 2 + 12)
+                        .clamp(4, 24),
+                )
+            };
+            let name_width = width.saturating_sub(5 + port.width() + 2 + status.width() + 2);
             let name = fit(&tunnel.spec.name, name_width);
-            let first = if i == app.selected_tunnel {
-                vec![bold(format!("  {ARROW} "), color), bold(name, GREEN)]
+            // The selected tunnel: an arrow in front of its bullet, and its
+            // name bold in green.
+            let selected = i == app.selected_tunnel;
+            let mut first = if selected {
+                vec![bold(format!(" {ARROW} "), GREEN), bold("● ", color)]
             } else {
-                vec![span("  ● ", color), span(name, TEXT)]
+                vec![span("   ", TEXT), span("● ", color)]
             };
-            let mut first = first;
-            first.push(span(format!("  {}", fit(status, 22)), color));
+            first.push(span(format!("{port}  "), CYAN));
+            first.push(if selected {
+                bold(name, GREEN)
+            } else {
+                span(name, TEXT)
+            });
+            first.push(span(format!("  {status}"), color));
             let mut lines = vec![Line::from(first)];
-            let route = if let Some(m) = &tunnel.mirror {
-                format!("127.0.0.1:{} → {}:{}", m.local(), m.host, m.remote_port)
-            } else {
-                format!("{} {}", tunnel.spec.kind.flag(), tunnel.spec.forward)
-            };
-            lines.push(Line::from(span(
-                format!("    {}", fit(&route, width.saturating_sub(2))),
-                CYAN,
-            )));
-            // A third row only when it says something: why it failed, or
+            // A second row only when it says something: why it failed, or
             // how often it reconnected. Tunnels sit one after another.
             let detail = if let Some(error) = &tunnel.last_error {
-                Some((fit(&error.text(app.text), width.saturating_sub(2)), RED))
+                Some((fit(&error.text(app.text), width.saturating_sub(5)), RED))
             } else if tunnel.restarts > 0 {
                 Some(((t.reconnections)(tunnel.restarts), MUTED))
             } else {
                 None
             };
-            if let Some((detail, color)) = detail.filter(|_| inner.height >= 8) {
-                lines.push(Line::from(span(format!("    {detail}"), color)));
+            if let Some((detail, color)) = detail {
+                lines.push(Line::from(span(format!("     {detail}"), color)));
             }
             ListItem::new(lines)
         })
@@ -532,56 +653,13 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
             vec![CYAN, GREEN],
         )
     } else {
-        let short = |hosts, tunnels, sessions| {
-            vec![
-                Row {
-                    title: hosts,
-                    hints: vec![
-                        ("↑↓", k.host),
-                        ("Enter", "SSH"),
-                        ("t", k.tunnel),
-                        ("h", k.hosts),
-                    ],
-                },
-                Row {
-                    title: tunnels,
-                    hints: vec![("←→", k.tunnel), (k.space, k.on_off), ("x", k.remove)],
-                },
-                Row {
-                    title: sessions,
-                    hints: vec![("0–99", k.open), ("Tab", k.next), ("r", k.reconnect_short)],
-                },
-            ]
-        };
-        (
-            vec![
-                vec![
-                    Row {
-                        title: t.hosts_title,
-                        hints: vec![
-                            ("↑↓", k.select),
-                            ("Enter", k.open_ssh),
-                            ("t", k.mirror_port),
-                            ("h", k.reload),
-                        ],
-                    },
-                    Row {
-                        title: t.tunnels_title,
-                        hints: vec![("←→", k.select), (k.space, k.on_pause), ("x", k.remove)],
-                    },
-                    Row {
-                        title: t.sessions_title,
-                        hints: vec![("0–99", k.open), ("Tab", k.next), ("r", k.reconnect)],
-                    },
-                ],
-                short(t.hosts_title, t.tunnels_title, t.sessions_title),
-                short("", "", ""),
-            ],
-            vec![CYAN, GREEN, PURPLE],
-        )
+        // The idle full layout: each section shows its own keys by its title.
+        (vec![], vec![])
     };
     // The compact rows are unrelated lists, so they are not aligned as a table.
-    let laid_out = if compact && idle {
+    let laid_out = if variants.is_empty() {
+        vec![]
+    } else if compact && idle {
         hints::flow(&variants, width)
     } else {
         hints::grid(&variants, width)
@@ -831,31 +909,40 @@ mod tests {
             chrome: Default::default(),
             port_prompt: None,
         };
-        // Full layout: every key, grouped, above the notice.
-        for (width, height) in [(60, 20), (80, 24), (120, 40), (200, 50)] {
-            let rows = screen(&mut app, width, height);
-            let footer = rows[usize::from(height) - 4..].join("\n");
-            for key in [
-                "↑↓",
-                "Enter",
-                " t ",
-                " h ",
-                "←→",
-                " x ",
-                "0–99",
-                "Tab",
-                " r ",
-                " b backup",
-                " l language: en",
-                " q ",
-            ] {
-                assert!(
-                    footer.contains(key),
-                    "{width}x{height}: {key:?} in\n{footer}"
-                );
+        // Full layout: each section's keys by its title, in every
+        // language and at every width; the footer keeps the notice and the
+        // keys that belong to no section.
+        for lang in Lang::ALL {
+            app.text = lang.text();
+            let k = &app.text.keys;
+            for (width, height) in [(60, 20), (80, 24), (120, 40), (200, 50)] {
+                let rows = screen(&mut app, width, height);
+                let body = rows[..usize::from(height) - 2].join("\n");
+                for key in [
+                    "↑↓".to_string(),
+                    format!("Enter {}", k.open_ssh),
+                    format!("t {}", k.mirror_port),
+                    format!("h {}", k.reload),
+                    "←→".to_string(),
+                    format!("{} {}", k.space, k.on_pause),
+                    format!("x {}", k.remove),
+                    format!("0–99 {}", k.open),
+                    format!("Tab {}", k.next),
+                    format!("r {}", k.reconnect),
+                ] {
+                    assert!(
+                        body.contains(&key),
+                        "{lang:?} {width}x{height}: {key:?} in\n{body}"
+                    );
+                }
+                let footer = rows[usize::from(height) - 1].as_str();
+                for key in [" b ", " l ", " q ", "NOTICE"] {
+                    assert!(footer.contains(key), "{lang:?} {width}: {footer}");
+                }
+                assert!(rows[usize::from(height) - 2].starts_with('─'));
             }
-            assert!(rows[usize::from(height) - 1].contains("NOTICE"));
         }
+        app.text = Lang::En.text();
         // Compact layout, entered when the screen is narrow or short.
         for (width, height, keys) in [
             (
@@ -988,6 +1075,16 @@ mod tests {
         session
     }
 
+    /// The row the tabs are drawn on: under the sessions' title and a blank
+    /// row on the full dashboard, on top otherwise.
+    fn tabs_y(app: &App, width: u16, height: u16) -> u16 {
+        if width < 60 || height < 20 || app.active.is_some() {
+            0
+        } else {
+            sessions_title(app, width as usize).len() as u16 + 1
+        }
+    }
+
     #[test]
     fn visible_tabs_keep_the_selected_one_and_mark_the_hidden() {
         // Three tabs of 5 and two gaps of 3: 21 columns, no markers.
@@ -1037,14 +1134,15 @@ mod tests {
                     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
                     terminal.draw(|f| draw(&mut app, f)).unwrap();
                     let buffer = terminal.backend().buffer();
+                    let y = tabs_y(&app, width, height);
                     let row = (0..width)
-                        .map(|x| buffer[(x, 0)].symbol())
+                        .map(|x| buffer[(x, y)].symbol())
                         .collect::<String>();
                     let at = |label: &str| {
                         let found = row
                             .find(label)
                             .unwrap_or_else(|| panic!("{label} in {row}"));
-                        &buffer[(row[..found].chars().count() as u16, 0)]
+                        &buffer[(row[..found].chars().count() as u16, y)]
                     };
                     // No dashboard tab, no box, no bar and no background:
                     // tabs are text three columns apart.
@@ -1109,11 +1207,17 @@ mod tests {
             app.text = lang.text();
             let t = &app.text.ui;
             let rows = screen(&mut app, 120, 30);
-            let body = rows[1..25].join("\n");
-            // The tabs, a blank row, then the titles.
-            assert!(rows[0].contains("0 api"), "{}", rows[0]);
-            assert_eq!(rows[1].trim(), "", "{}", rows[1]);
-            assert!(rows[2].contains(t.servers_title) && rows[2].contains(t.tunnels_title));
+            // The sessions' title, a blank row, the tabs, a blank row, then
+            // the columns' titles; the footer's line is the third row from
+            // the bottom.
+            let y = usize::from(tabs_y(&app, 120, 30));
+            assert!(rows[0].contains(t.sessions_title), "{}", rows[0]);
+            assert_eq!(rows[y - 1].trim(), "", "{}", rows[y - 1]);
+            assert!(rows[y].contains("0 api"), "{}", rows[y]);
+            assert_eq!(rows[y + 1].trim(), "", "{}", rows[y + 1]);
+            let top = y + 2;
+            assert!(rows[top].contains(t.servers_title) && rows[top].contains(t.tunnels_title));
+            let body = rows[top..28].join("\n");
             assert!(
                 body.contains(&format!(" {} · 2", t.servers_title)),
                 "{body}"
@@ -1123,20 +1227,20 @@ mod tests {
                 "{body}"
             );
             // No boxes around the columns, no numbered titles, no summary.
-            for absent in ["╭", "╰", "01 ", "02 ", "03 ", t.sessions_title] {
+            for absent in ["╭", "╰", "01 ", "02 ", "03 "] {
                 assert!(!body.contains(absent), "{absent:?} in\n{body}");
             }
             // One vertical line between the columns, on every body row.
-            let divider = rows[2].chars().position(|c| c == '│').unwrap();
-            for row in &rows[2..25] {
+            let divider = rows[top].chars().position(|c| c == '│').unwrap();
+            for row in &rows[top..28] {
                 assert_eq!(row.chars().nth(divider), Some('│'), "{row}");
             }
             // It joins the footer's line, which runs from edge to edge.
-            assert_eq!(rows[25].chars().nth(divider), Some('┴'), "{}", rows[25]);
-            assert!(rows[25].starts_with('─') && rows[25].ends_with('─'));
-            // The selected server has an arrow for its bullet.
-            assert!(body.contains(&format!("  {ARROW} dev")), "{body}");
-            assert!(body.contains("  ◆ eveo"), "{body}");
+            assert_eq!(rows[28].chars().nth(divider), Some('┴'), "{}", rows[28]);
+            assert!(rows[28].starts_with('─') && rows[28].ends_with('─'));
+            // The selected server has an arrow in front of its bullet.
+            assert!(body.contains(&format!(" {ARROW} ◆ dev")), "{body}");
+            assert!(body.contains("   ◆ eveo"), "{body}");
         }
     }
 
@@ -1184,28 +1288,36 @@ mod tests {
                     let x = rows[y][..rows[y].find(text).unwrap()].chars().count();
                     (x as u16, y as u16)
                 };
-                // The selected server and tunnel: an arrow, then a bold name.
+                // The selected server and tunnel: an arrow in front of the
+                // bullet, then a bold name.
                 let name = ["dev", "eveo"][host];
-                let (x, y) = find(&format!("{ARROW} {name}"));
+                let (x, y) = find(&format!("{ARROW} ◆ {name}"));
                 assert_eq!(buffer[(x, y)].fg, CYAN);
-                assert!(buffer[(x + 2, y)].modifier.contains(Modifier::BOLD));
+                assert!(buffer[(x + 4, y)].modifier.contains(Modifier::BOLD));
                 let other = ["eveo", "dev"][host];
-                let (x, y) = find(&format!("◆ {other}"));
-                assert!(!buffer[(x + 2, y)].modifier.contains(Modifier::BOLD));
+                let (x, y) = find(&format!("   ◆ {other}"));
+                assert!(!buffer[(x + 5, y)].modifier.contains(Modifier::BOLD));
+                // A tunnel is one row: bullet, local port in blue, name,
+                // state; only a failure adds a row with its reason.
                 let port = ["eveo:5432", "eveo:8080"][tunnel];
-                let (x, y) = find(&format!("{ARROW} {port}"));
-                assert_eq!(buffer[(x, y)].fg, [GREEN, RED][tunnel], "{port}");
-                assert_eq!(buffer[(x + 2, y)].fg, GREEN);
-                assert!(buffer[(x + 2, y)].modifier.contains(Modifier::BOLD));
+                let local = ["5432", "8080"][tunnel];
+                let (x, y) = find(&format!("{ARROW} ● {local}  {port}"));
+                assert_eq!(buffer[(x, y)].fg, GREEN);
+                assert_eq!(buffer[(x + 2, y)].fg, [GREEN, RED][tunnel], "{port}");
+                assert_eq!(buffer[(x + 4, y)].fg, CYAN);
+                let name_x = x + 4 + local.len() as u16 + 2;
+                assert_eq!(buffer[(name_x, y)].fg, GREEN);
+                assert!(buffer[(name_x, y)].modifier.contains(Modifier::BOLD));
                 let unselected = ["eveo:8080", "eveo:5432"][tunnel];
-                assert!(rows.iter().any(|r| r.contains(&format!("● {unselected}"))));
-                // A healthy tunnel takes two rows: name, then route, and the
-                // next follows at once; only a failure adds its reason.
+                assert!(
+                    rows.iter()
+                        .any(|r| r.contains(&format!("   ● {} ", &unselected[5..])))
+                );
                 let row_of = |text: &str| rows.iter().position(|r| r.contains(text)).unwrap();
                 let first = row_of("eveo:5432");
-                assert_eq!(row_of("127.0.0.1:5432"), first + 1);
-                assert_eq!(row_of("eveo:8080"), first + 2, "{}", rows.join("\n"));
-                assert_eq!(row_of("refused"), first + 4);
+                assert_eq!(row_of("eveo:8080"), first + 1, "{}", rows.join("\n"));
+                assert_eq!(row_of("refused"), first + 2);
+                assert!(!rows.iter().any(|r| r.contains("127.0.0.1")));
             }
         }
     }
@@ -1240,6 +1352,68 @@ mod tests {
     }
 
     #[test]
+    fn section_keys_show_only_while_the_dashboard_takes_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = tabs_app(dir.path());
+        app.sessions = vec![tab("api", SessionStatus::Saved)];
+        let k = &app.text.keys;
+        let keys = [
+            format!("Enter {}", k.open_ssh),
+            format!("x {}", k.remove),
+            format!("Tab {}", k.next),
+        ];
+        let idle = screen(&mut app, 120, 30).join("\n");
+        assert!(keys.iter().all(|key| idle.contains(key)), "{idle}");
+        // With the prefix waiting, the titles stay and their keys go; the
+        // footer says what the prefix takes.
+        app.prefix = true;
+        let rows = screen(&mut app, 120, 30);
+        let body = rows[..25].join("\n");
+        assert!(body.contains(app.text.ui.servers_title), "{body}");
+        assert!(body.contains(app.text.ui.sessions_title), "{body}");
+        assert!(!keys.iter().any(|key| body.contains(key)), "{body}");
+        assert!(rows[25..].join("\n").contains(app.text.ui.prefix_title));
+    }
+
+    #[test]
+    fn a_long_configured_forward_leaves_room_for_the_name_and_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = tabs_app(dir.path());
+        let mut forward = ManagedTunnel::new(crate::config::Tunnel {
+            name: "db".into(),
+            host: "eveo".into(),
+            kind: crate::config::TunnelKind::Remote,
+            forward: "0.0.0.0:15432:database.internal.example:5432".into(),
+            enabled: true,
+        });
+        forward.state = TunnelState::Listening(15432);
+        let mut mirror = ManagedTunnel::mirror(SavedTunnel {
+            host: "eveo".into(),
+            remote_port: 80,
+            local_port: Some(8080),
+            first_local_port: None,
+            enabled: true,
+        });
+        mirror.state = TunnelState::Listening(8080);
+        app.tunnels = vec![forward, mirror];
+        crate::tunnel::sort(&mut app.tunnels);
+        for lang in Lang::ALL {
+            app.text = lang.text();
+            let listening = app.text.ui.listening;
+            let body = screen(&mut app, 60, 20).join("\n");
+            // The forward keeps its kind, cut; its name and state still show,
+            // and the mirror's port column stays as narrow as its own port.
+            let row = body
+                .lines()
+                .find(|r| r.contains(" db "))
+                .unwrap_or_else(|| panic!("{body}"));
+            assert!(row.contains("-R ") && row.contains('…'), "{row}");
+            assert!(row.contains(listening), "{lang:?}: {row}");
+            assert!(body.contains("● 8080  eveo:80"), "{body}");
+        }
+    }
+
+    #[test]
     fn without_tabs_the_top_row_says_how_to_open_one() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = tabs_app(dir.path());
@@ -1250,8 +1424,9 @@ mod tests {
                 // One column of margin, then the hint; a blank row below.
                 let hint = format!(" {}", app.text.ui.sessions_empty);
                 let shown = fit(&hint, usize::from(width) - 1);
-                assert!(rows[0].starts_with(&shown), "{lang:?} {width}: {}", rows[0]);
-                assert_eq!(rows[1].trim(), "", "{lang:?} {width}: {}", rows[1]);
+                let y = usize::from(tabs_y(&app, width, height));
+                assert!(rows[y].starts_with(&shown), "{lang:?} {width}: {}", rows[y]);
+                assert_eq!(rows[y + 1].trim(), "", "{lang:?} {width}: {}", rows[y + 1]);
             }
         }
     }
@@ -1590,14 +1765,15 @@ mod tests {
             // The failed tab says so, in red, on its own tab; the others,
             // not selected, are grey.
             let buffer = terminal.backend().buffer();
+            let y = tabs_y(&app, 100, 30);
             let header = (0..100)
-                .map(|x| buffer[(x, 0)].symbol())
+                .map(|x| buffer[(x, y)].symbol())
                 .collect::<String>();
             let failed = format!("1 easi-hetzner-failed · {}", text.ui.badge_failed);
             assert!(header.contains(&failed), "{header}");
             let color_of = |label: &str| {
                 let at = header.find(label).unwrap();
-                buffer[(header[..at].chars().count() as u16, 0)].fg
+                buffer[(header[..at].chars().count() as u16, y)].fg
             };
             assert_eq!(color_of(&failed), RED);
             assert_eq!(color_of("0 easi"), MUTED);

@@ -44,7 +44,6 @@ pub struct Keys {
     pub open_tab: &'static str,
     // Short forms for narrow screens.
     pub host: &'static str,
-    pub hosts: &'static str,
     pub tunnel: &'static str,
     pub tabs: &'static str,
     pub on_off: &'static str,

@@ -8,13 +8,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- A cleaner dashboard on the terminal's own background: the sessions are
-  plain tabs on the top row, the selected one in bold (red with `failed`
-  when one cannot reconnect, amber while it is checked); servers and
-  tunnels are two columns with one line between them, an arrow marking the
-  selected one; a healthy tunnel takes two rows. The summary boxes, the
-  sessions list and the coloured selection bars are gone. Leaving a tab
-  says it was kept in the notice row.
+- A cleaner dashboard on the terminal's own background, in three sections
+  (sessions, servers, tunnels), each with its keys next to its title
+  instead of in the footer. Sessions are plain tabs, the selected one in
+  bold (red with `failed` when one cannot reconnect, amber while it is
+  checked); servers and tunnels are two columns with one line between
+  them, an arrow in front of the selected one. A tunnel is one row: its
+  local port in blue, its name and its state, sorted by server. The
+  summary boxes, the sessions list and the coloured selection bars are
+  gone. Leaving a tab says it was kept in the notice row.
 - The mouse wheel moves through the servers instead of scrolling the
   terminal's history past the dashboard.
 - The README is now a short introduction: install, first use and the main

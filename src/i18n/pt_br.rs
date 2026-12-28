@@ -28,7 +28,6 @@ pub static TEXT: Text = Text {
         switch_tab: "trocar aba",
         open_tab: "abrir aba",
         host: "host",
-        hosts: "hosts",
         tunnel: "túnel",
         tabs: "abas",
         on_off: "liga",
