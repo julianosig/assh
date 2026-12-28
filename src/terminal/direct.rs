@@ -44,11 +44,14 @@ pub enum Exit {
     /// confirmed with Enter; otherwise the Enter that may follow is still
     /// the number's.
     /// `rest` holds the keys that came after the number in the same read:
-    /// they belong to the tab it opens.
+    /// they belong to the tab it opens. `unreleased`, the keys assh read
+    /// whose release, in the kitty keyboard's encoding, is still to come:
+    /// it is no program's either.
     Select {
         tab: usize,
         typed_enter: bool,
         rest: Vec<u8>,
+        unreleased: Vec<u8>,
     },
     /// The tab frame or the footer was shown or hidden: the caller attaches
     /// this same tab again, which lays the screen out anew as a tab switch
@@ -165,6 +168,9 @@ pub struct Tabs {
     /// Until when an Enter that comes first is taken as meant for the tab
     /// number that opened this tab, and dropped.
     pub late_enter: Option<Instant>,
+    /// Keys read in the tab that opened this one, whose release is still to
+    /// come and is dropped: see [`Exit::Select`].
+    pub unreleased: Vec<u8>,
     /// Keys that came after the number, in the read that opened this tab,
     /// and what the dashboard read of a sequence or paste that has begun:
     /// read first, before the terminal.
@@ -236,6 +242,7 @@ async fn run_inner(
         gauges,
         chrome: chosen,
         late_enter: reserved_enter,
+        mut unreleased,
         input: mut carried,
         paste_state,
     } = tabs;
@@ -291,9 +298,6 @@ async fn run_inner(
     };
     let mut awaiting_output = !restoring;
     let mut prefix = false;
-    // A key in the kitty keyboard's encoding assh read, whose release is
-    // not the program's either.
-    let mut read_key: Option<u8> = None;
     // A tab number typed after the prefix, until Enter opens that tab. It
     // lives in this loop, so a number and its Enter that arrive in one read
     // are handled like keys typed one by one.
@@ -596,6 +600,7 @@ async fn run_inner(
                                     tab: index,
                                     typed_enter: false,
                                     rest,
+                                    unreleased,
                                 });
                             }
                             // This very tab: nothing to switch, but the Enter
@@ -715,24 +720,25 @@ async fn run_inner(
                 // And the Enter a tab's number reserved, which no key let go
                 // takes the place of.
                 let late = late_enter.is_some() && (key.byte == Some(b'\r') || key.released);
-                let read = key.released && key.byte.is_some() && key.byte == read_key;
+                let read = key.released && key.byte.is_some_and(|key| unreleased.contains(&key));
                 if reading
                     || late
                     || read
                     || key.byte.is_some_and(|key| PREFIX_BYTES.contains(&key))
                 {
                     if key.released {
-                        if read {
-                            read_key = None;
-                        }
+                        unreleased.retain(|&owed| Some(owed) != key.byte);
                         queue.drain(..length);
                         continue;
                     }
                     if let Some(key) = key.byte {
                         queue.drain(..length);
                         byte = key;
-                        read_key = Some(key);
+                        owe_release(&mut unreleased, key);
                     }
+                } else if let Some(pressed) = key.byte.filter(|_| !key.released) {
+                    // Pressed again for the program: the release is its.
+                    unreleased.retain(|&owed| owed != pressed);
                 }
             }
             // Only the very next key may be the late Enter. Replies the
@@ -813,6 +819,7 @@ async fn run_inner(
                                 tab: index,
                                 typed_enter: true,
                                 rest: queue.drain(..).collect(),
+                                unreleased,
                             });
                         }
                         continue;
@@ -903,11 +910,12 @@ async fn run_inner(
                             // An Enter typed for the number is used up here,
                             // so it can never reach the tab however long the
                             // tab takes to open.
-                            let typed_enter = take_first_enter(&mut rest);
+                            let typed_enter = take_first_enter(&mut rest, &mut unreleased);
                             return Ok(Exit::Select {
                                 tab: index,
                                 typed_enter,
                                 rest,
+                                unreleased,
                             });
                         }
                         // Also on this very tab: the Enter that may follow
@@ -2312,7 +2320,13 @@ fn publish(
 
 /// Removes the Enter from `keys` if it is the first key in them, past any
 /// replies the terminal sent by itself, and says whether it did.
-fn take_first_enter(keys: &mut Vec<u8>) -> bool {
+/// Notes that the release of `key`, which assh read, is still to come.
+fn owe_release(unreleased: &mut Vec<u8>, key: u8) {
+    if !unreleased.contains(&key) && unreleased.len() < 8 {
+        unreleased.push(key);
+    }
+}
+fn take_first_enter(keys: &mut Vec<u8>, unreleased: &mut Vec<u8>) -> bool {
     let mut replies = Replies::default();
     let mut start = 0;
     let mut at = 0;
@@ -2337,12 +2351,13 @@ fn take_first_enter(keys: &mut Vec<u8>) -> bool {
             .filter(|(_, length)| start + length == at);
         match kitty {
             Some((key, _)) if key.released => {
+                unreleased.retain(|&owed| Some(owed) != key.byte);
                 keys.drain(start..=at);
                 at = start;
             }
             Some((key, _)) if key.byte == Some(b'\r') => {
                 keys.drain(start..=at);
-                // Its release with it.
+                // Its release with it, or when it comes.
                 if let Some((key, length)) = keys
                     .get(start + 1..)
                     .filter(|_| keys.get(start) == Some(&0x1b))
@@ -2351,6 +2366,8 @@ fn take_first_enter(keys: &mut Vec<u8>) -> bool {
                     && key.byte == Some(b'\r')
                 {
                     keys.drain(start..=start + length);
+                } else {
+                    owe_release(unreleased, b'\r');
                 }
                 return true;
             }
@@ -2616,7 +2633,7 @@ mod tests {
     fn the_enter_of_a_number_is_used_up_before_the_rest_reaches_a_tab() {
         let rest = |bytes: &[u8]| {
             let mut keys = bytes.to_vec();
-            let taken = take_first_enter(&mut keys);
+            let taken = take_first_enter(&mut keys, &mut vec![]);
             (taken, keys)
         };
         assert_eq!(rest(b"\rls\r"), (true, b"ls\r".to_vec()));
@@ -2643,6 +2660,11 @@ mod tests {
             (true, b"ls".to_vec())
         );
         assert_eq!(rest(b"\x1b[49;1:3uls"), (false, b"ls".to_vec()));
+        // An Enter whose release is still to come leaves it owed.
+        let mut owed = vec![b'1'];
+        let mut keys = b"\x1b[49;1:3u\x1b[13u".to_vec();
+        assert!(take_first_enter(&mut keys, &mut owed));
+        assert_eq!((keys, owed), (vec![], vec![b'\r']));
     }
 
     #[test]

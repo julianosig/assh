@@ -2256,5 +2256,13 @@ fn a_tab_number_in_the_kitty_encoding_leaves_nothing_for_the_tab_it_opens() {
     wait_until(|| typed_in(0).contains("after"));
     assert_eq!(typed_in(0), "after\n");
     assert_eq!(typed_in(1), "");
+    // Back with the number and its Enter at once, the Enter let go only
+    // once the tab opened.
+    workspace.send(b"\x1b[98;5u\x1b[98;5:3u\x1b[49u\x1b[49;1:3u\x1b[13u");
+    workspace.wait_text(&open_tab(1));
+    workspace.send(b"\x1b[13;1:3u");
+    workspace.send(b"again\r");
+    wait_until(|| typed_in(1).contains("again"));
+    assert_eq!(typed_in(1), "again\n");
     workspace.quit();
 }

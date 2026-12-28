@@ -131,6 +131,8 @@ struct App {
     watchers: std::collections::HashMap<String, crate::remote::metrics::Watcher>,
     /// Until when an Enter belongs to a number that opened nothing.
     late_enter: Option<Instant>,
+    /// Keys read in the tab that opened the next, whose release is not its.
+    unreleased: Vec<u8>,
     /// Keys typed after a number in the read that switched tabs, for the
     /// tab it opens and no other.
     carried_input: Option<Carried>,
@@ -1807,6 +1809,7 @@ pub async fn run(
         last_used: None,
         watchers: Default::default(),
         late_enter: None,
+        unreleased: Vec::new(),
         carried_input: None,
         discarding: None,
         chrome: crate::terminal::footer::Chrome {
@@ -2038,6 +2041,7 @@ pub async fn run(
                                     .late_enter
                                     .take()
                                     .filter(|until| Instant::now() < *until),
+                                unreleased: std::mem::take(&mut app.unreleased),
                                 input: carried,
                                 paste_state: paste_state.clone(),
                             },
@@ -2177,8 +2181,10 @@ pub async fn run(
                             tab: index,
                             typed_enter,
                             rest,
+                            unreleased,
                         }) if index < app.sessions.len() => {
                             app.select_by_number(index, typed_enter);
+                            app.unreleased = unreleased;
                             carry_rest(&mut app, &mut decoder, rest);
                         }
                         Ok(_) => {
@@ -2908,6 +2914,7 @@ mod tests {
             last_used: None,
             watchers: Default::default(),
             late_enter: None,
+            unreleased: Vec::new(),
             carried_input: None,
             discarding: None,
             chrome: Default::default(),
@@ -3643,6 +3650,7 @@ mod tests {
             last_used: None,
             watchers: Default::default(),
             late_enter: None,
+            unreleased: Vec::new(),
             carried_input: None,
             discarding: None,
             chrome: Default::default(),
@@ -3714,6 +3722,7 @@ mod tests {
             last_used: None,
             watchers: Default::default(),
             late_enter: None,
+            unreleased: Vec::new(),
             carried_input: None,
             discarding: None,
             chrome: Default::default(),
