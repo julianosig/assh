@@ -18,6 +18,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         Arc, Condvar, Mutex,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, SyncSender},
     },
     thread,
@@ -136,7 +137,11 @@ struct RemoteSession {
 /// A terminal attached to a shell.
 struct Client {
     id: u64,
-    output: SyncSender<Vec<u8>>,
+    output: SyncSender<Frame>,
+    /// What its writer shares with the session.
+    queue: Arc<Queue>,
+    /// Its frames' generation, a new one each time it falls behind.
+    generation: u64,
     /// Its size, as rows and columns.
     size: (u16, u16),
     /// What it shows, when it is larger than the shell: the screen as it
@@ -152,12 +157,53 @@ struct Client {
     /// [`RemoteSession::scrolled`]) it has in its scrollback.
     lines: u64,
 }
+/// The most frames a terminal's queue holds.
+const OUTPUT_FRAMES: usize = 256;
+/// What a terminal is sent, with what its writer needs to know of it.
+struct Frame {
+    /// The terminal's generation it was sent in: see [`Queue::current`].
+    generation: u64,
+    /// Up to which line of the history the terminal has with it.
+    lines: u64,
+    bytes: Vec<u8>,
+}
+/// What a terminal's writer and the session share of its queue.
+#[derive(Default)]
+struct Queue {
+    /// The frames in it.
+    queued: AtomicUsize,
+    /// The terminal's generation: frames of an earlier one, sent before it
+    /// fell behind, are dropped unwritten, as it is drawn whole anyway.
+    current: AtomicU64,
+    /// Up to which line of the history the frames written, or being
+    /// written, take it.
+    written: AtomicU64,
+}
 impl Client {
-    /// Sends it `bytes`, unless it fell behind or does now.
-    fn send(&mut self, bytes: Vec<u8>) {
-        if !self.stale {
-            self.stale = self.output.try_send(bytes).is_err();
+    /// Sends it `bytes`, which take it up to line `lines` of the history,
+    /// unless it fell behind or does now.
+    fn send(&mut self, bytes: Vec<u8>, lines: u64) {
+        if self.stale {
+            return;
         }
+        let generation = self.generation;
+        self.queue.queued.fetch_add(1, Ordering::Relaxed);
+        if self
+            .output
+            .try_send(Frame {
+                generation,
+                lines,
+                bytes,
+            })
+            .is_ok()
+        {
+            self.lines = lines;
+            return;
+        }
+        self.queue.queued.fetch_sub(1, Ordering::Relaxed);
+        self.stale = true;
+        self.generation += 1;
+        self.queue.current.store(self.generation, Ordering::Relaxed);
     }
 }
 impl RemoteSession {
@@ -229,7 +275,7 @@ impl RemoteSession {
             let mut sent = screen_change(client.drawn.as_ref(), screen).to_vec();
             sent.extend(&redraw);
             client.drawn = drawn.then(|| screen.clone());
-            client.send(sent);
+            client.send(sent, client.lines);
         }
         self.stalled();
     }
@@ -276,9 +322,19 @@ impl RemoteSession {
         for client in clients.iter_mut() {
             // The lines gone off the screen since it was last drawn go to
             // its scrollback first, with the screen then drawn whole.
-            let lines = since(history, scrolled, client.lines);
+            let mut lines = since(history, scrolled, client.lines);
             let raw = takes_raw(client.size, size, screen, stream);
             let frame = if client.stale {
+                // Drawn once its queue has room, from what was written, as
+                // the frames it held are dropped.
+                if client.queue.queued.load(Ordering::Relaxed) >= OUTPUT_FRAMES {
+                    continue;
+                }
+                lines = since(
+                    history,
+                    scrolled,
+                    client.queue.written.load(Ordering::Relaxed),
+                );
                 let how = Whole {
                     shown: None,
                     rows: client.size.0,
@@ -307,11 +363,10 @@ impl RemoteSession {
                 continue;
             };
             if !frame.is_empty() {
-                client.send(synchronized(frame));
+                client.send(synchronized(frame), scrolled);
             }
             if !client.stale {
                 client.drawn = (!raw).then(|| screen.clone());
-                client.lines = scrolled;
             }
         }
         // One that fell behind is tried again in a frame.
@@ -361,7 +416,7 @@ impl RemoteSession {
                 sent.extend(&passed.queries);
             }
             if !sent.is_empty() {
-                client.send(sent);
+                client.send(sent, client.lines);
             }
         }
         self.stalled();
@@ -811,10 +866,7 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
             let scrolled = state.scrolled;
             for client in &mut state.clients {
                 if raw.contains(&client.id) {
-                    client.send(buf[..n].to_vec());
-                    if !client.stale {
-                        client.lines = scrolled;
-                    }
+                    client.send(buf[..n].to_vec(), scrolled);
                 }
             }
             state.stalled();
@@ -908,9 +960,10 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
         }
         sessions[&spec.name].clone()
     };
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let (tx, rx) = mpsc::sync_channel(256);
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = mpsc::sync_channel::<Frame>(OUTPUT_FRAMES);
+    let queue = Arc::new(Queue::default());
     // This terminal's size, which the shell's size takes into account.
     let own = (spec.rows.clamp(1, 500), spec.cols.clamp(1, 1000));
     {
@@ -927,6 +980,8 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
         state.clients.push(Client {
             id,
             output: tx,
+            queue: queue.clone(),
+            generation: 0,
             size: own,
             drawn: None,
             stale: true,
@@ -956,8 +1011,13 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
     let mut writer = socket.try_clone()?;
     writer.set_write_timeout(Some(Duration::from_secs(10)))?;
     thread::spawn(move || {
-        for bytes in rx {
-            if writer.write_all(&bytes).is_err() {
+        for frame in rx {
+            queue.queued.fetch_sub(1, Ordering::Relaxed);
+            if frame.generation < queue.current.load(Ordering::Relaxed) {
+                continue;
+            }
+            queue.written.store(frame.lines, Ordering::Relaxed);
+            if writer.write_all(&frame.bytes).is_err() {
                 break;
             }
         }

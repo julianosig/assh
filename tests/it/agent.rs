@@ -1496,3 +1496,37 @@ fn a_long_line_in_the_history_comes_back_whole() {
     let long: Vec<&String> = lines.iter().filter(|line| line.starts_with('A')).collect();
     assert_eq!(long, [&"A".repeat(120), &"A".repeat(80)], "{lines:?}");
 }
+
+/// A terminal that fell behind is not sent the output it missed: what it
+/// had queued is dropped, and it is drawn whole once it reads again, with
+/// every line that scrolled meanwhile in its scrollback, none missing.
+#[test]
+fn a_terminal_that_falls_behind_skips_what_it_missed_but_no_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let mut fast = Shown::open(&runtime, "skipped", 24, 80);
+    let mut slow = Shown::open(&runtime, "skipped", 24, 80);
+    frame(
+        &mut fast.socket,
+        b'i',
+        b"clear; head -c 6000000 /dev/zero | tr '\\0' x | fold -w 4000; awk 'BEGIN { for (i = 1; i <= 3000; i++) print \"L\" i }'; echo SKIPPED''-DONE; sleep 10\n",
+    );
+    fast.wait_for("SKIPPED-DONE");
+    slow.wait_for("SKIPPED-DONE");
+    assert!(!slow.closed);
+    // The screen and the history, which keeps the last 5000 rows, some
+    // 210 KB here; the queue it had held, 256 frames of the output as it
+    // came, came on top of them before.
+    assert!(slow.raw.len() < 350_000, "{} bytes", slow.raw.len());
+    let numbered: Vec<u32> = slow
+        .lines()
+        .iter()
+        .filter_map(|line| line.strip_prefix('L')?.parse().ok())
+        .collect();
+    assert_eq!(numbered.last(), Some(&3000));
+    assert!(
+        numbered.windows(2).all(|pair| pair[1] == pair[0] + 1),
+        "{numbered:?}"
+    );
+}
