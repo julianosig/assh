@@ -16,11 +16,12 @@ export const id: Dictionary = {
 		language: 'Bahasa'
 	},
 	hero: {
-		title: 'Workspace SSH terenkripsi',
-		lead: 'untuk ',
-		emphasis: 'agen',
+		headline: [
+			{ text: 'Workspace SSH agen', mark: true },
+			{ text: ' terenkripsi', mark: false }
+		],
 		summary:
-			'tmux menjaga satu shell tetap hidup di satu server. ASSH menjaga setiap sesi di setiap server, menyambung ulang sendiri, menaruh screenshot Anda ke prompt agen, dan membuka port-nya di komputer Anda. Tidak ada yang perlu dipasang di server.',
+			'Tempel screenshot langsung ke agen yang berjalan di server Anda. Koneksi putus, mereka tetap bekerja.',
 		badges: [
 			{ icon: 'license', strong: 'Open source', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'OpenSSH Anda', rest: '~/.ssh/config' },

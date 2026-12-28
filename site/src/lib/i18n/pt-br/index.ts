@@ -16,11 +16,12 @@ export const ptBr = {
 		language: 'Idioma'
 	},
 	hero: {
-		title: 'Workspace SSH criptografado',
-		lead: 'para ',
-		emphasis: 'agentes',
+		headline: [
+			{ text: 'Workspace SSH de agentes', mark: true },
+			{ text: ' criptografado', mark: false }
+		],
 		summary:
-			'O tmux mantém um shell vivo em um servidor. O ASSH mantém todas as sessões em todos os servidores, reconecta sozinho, joga seus prints no prompt do agente e abre as portas dele no seu computador. Nada para instalar no servidor.',
+			'Cole prints direto nos agentes que rodam nos seus servidores. A conexão cai, e eles continuam trabalhando.',
 		badges: [
 			{ icon: 'license', strong: 'Código aberto', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'Seu OpenSSH', rest: '~/.ssh/config' },

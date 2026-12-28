@@ -16,11 +16,12 @@ export const fr: Dictionary = {
 		language: 'Langue'
 	},
 	hero: {
-		title: 'Workspace SSH chiffré',
-		lead: 'pour les ',
-		emphasis: 'agents',
+		headline: [
+			{ text: 'Workspace SSH d’agents', mark: true },
+			{ text: ' chiffré', mark: false }
+		],
 		summary:
-			'tmux garde un shell en vie sur un serveur. ASSH garde chaque session sur chaque serveur, se reconnecte tout seul, dépose vos captures dans le prompt de votre agent et ouvre ses ports sur votre ordinateur. Rien à installer sur le serveur.',
+			'Collez vos captures dans les agents qui tournent sur vos serveurs. La connexion tombe, ils continuent.',
 		badges: [
 			{ icon: 'license', strong: 'Open source', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'Votre OpenSSH', rest: '~/.ssh/config' },

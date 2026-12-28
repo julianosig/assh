@@ -28,12 +28,14 @@ describe('dictionaries', () => {
 		}
 	});
 
-	it('end the hero lead with the space its language puts between words', () => {
+	it('mark one headline part and space the two where the language does', () => {
 		// Chinese and Japanese write without spaces; the hero adds none of its own.
 		const unspaced = ['zh-cn', 'ja'];
 		for (const locale of locales) {
-			const lead = dictionary(locale).hero.lead;
-			expect(lead.endsWith(' '), locale).toBe(!unspaced.includes(locale));
+			const [first, second] = dictionary(locale).hero.headline;
+			expect(first.mark !== second.mark, locale).toBe(true);
+			const spaced = first.text.endsWith(' ') || second.text.startsWith(' ');
+			expect(spaced, locale).toBe(!unspaced.includes(locale));
 		}
 	});
 

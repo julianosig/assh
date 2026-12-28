@@ -16,11 +16,12 @@ export const ko: Dictionary = {
 		language: '언어'
 	},
 	hero: {
-		title: '암호화된 SSH 워크스페이스',
-		lead: '이제 ',
-		emphasis: '에이전트를 위해',
+		headline: [
+			{ text: '암호화된 ', mark: false },
+			{ text: '에이전트 SSH 워크스페이스', mark: true }
+		],
 		summary:
-			'tmux는 서버 하나에서 셸 하나를 살려 둘 뿐입니다. ASSH는 모든 서버의 모든 세션을 지키고, 알아서 다시 연결하며, 스크린숏을 에이전트의 프롬프트에 넣고 그 포트를 내 컴퓨터에서 엽니다. 서버에 설치할 것은 없습니다.',
+			'서버에서 돌아가는 에이전트에 스크린숏을 바로 붙여 넣으세요. 연결이 끊겨도 계속 일합니다.',
 		badges: [
 			{ icon: 'license', strong: '오픈 소스', rest: 'MIT' },
 			{ icon: 'terminal', strong: '내 OpenSSH', rest: '~/.ssh/config' },

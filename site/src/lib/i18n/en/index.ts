@@ -16,11 +16,12 @@ export const en: Dictionary = {
 		language: 'Language'
 	},
 	hero: {
-		title: 'Encrypted SSH workspace',
-		lead: 'for ',
-		emphasis: 'agents',
+		headline: [
+			{ text: 'Encrypted ', mark: false },
+			{ text: 'Agent SSH workspace', mark: true }
+		],
 		summary:
-			"tmux keeps one shell alive on one server. ASSH keeps every session on every server, reconnects on its own, drops your screenshots into your agent's prompt and opens its ports on your computer. Nothing to install on the server.",
+			'Paste screenshots into agents running on your servers. Drop the connection, and they keep working.',
 		badges: [
 			{ icon: 'license', strong: 'Open source', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'Your OpenSSH', rest: '~/.ssh/config' },

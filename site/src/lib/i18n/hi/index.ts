@@ -16,11 +16,11 @@ export const hi: Dictionary = {
 		language: 'भाषा'
 	},
 	hero: {
-		title: 'एन्क्रिप्टेड SSH workspace',
-		lead: 'खास ',
-		emphasis: 'एजेंट्स के लिए',
-		summary:
-			'tmux एक सर्वर पर एक shell को ज़िंदा रखता है। ASSH हर सर्वर का हर सेशन ज़िंदा रखता है, खुद दोबारा जुड़ता है, आपके स्क्रीनशॉट आपके एजेंट के prompt में डालता है और उसके पोर्ट आपके कंप्यूटर पर खोलता है। सर्वर पर कुछ इंस्टॉल नहीं करना।',
+		headline: [
+			{ text: 'एन्क्रिप्टेड ', mark: false },
+			{ text: 'एजेंट SSH workspace', mark: true }
+		],
+		summary: 'अपने सर्वर पर चल रहे एजेंट्स में सीधे स्क्रीनशॉट पेस्ट करें। कनेक्शन टूटे, तब भी वे काम करते रहते हैं।',
 		badges: [
 			{ icon: 'license', strong: 'Open source', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'आपका OpenSSH', rest: '~/.ssh/config' },

@@ -1,6 +1,12 @@
 import type { IconName } from '../icons.ts';
 import type { Motif } from './motifs.ts';
 
+/** A space between the parts goes inside one of them, in languages that use spaces. */
+export interface HeadlinePart {
+	text: string;
+	mark: boolean;
+}
+
 export interface Badge {
 	icon: IconName;
 	strong: string;
@@ -35,12 +41,8 @@ export interface Dictionary {
 		language: string;
 	};
 	hero: {
-		/** The first line of the headline. */
-		title: string;
-		/** The second line: a muted start, then the underlined audience. The lead ends
-		 * with a space in languages that put one between words. */
-		lead: string;
-		emphasis: string;
+		/** The headline in two parts, in reading order; the marked one is underlined. */
+		headline: [HeadlinePart, HeadlinePart];
 		summary: string;
 		badges: Badge[];
 	};

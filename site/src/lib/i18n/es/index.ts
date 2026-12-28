@@ -16,11 +16,12 @@ export const es: Dictionary = {
 		language: 'Idioma'
 	},
 	hero: {
-		title: 'Workspace SSH cifrado',
-		lead: 'para ',
-		emphasis: 'agentes',
+		headline: [
+			{ text: 'Workspace SSH de agentes', mark: true },
+			{ text: ' cifrado', mark: false }
+		],
 		summary:
-			'tmux mantiene vivo un shell en un servidor. ASSH mantiene cada sesión en cada servidor, se reconecta solo, pone tus capturas en el prompt de tu agente y abre sus puertos en tu equipo. Nada que instalar en el servidor.',
+			'Pega capturas directamente en los agentes de tus servidores. Si se cae la conexión, siguen trabajando.',
 		badges: [
 			{ icon: 'license', strong: 'Código abierto', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'Tu OpenSSH', rest: '~/.ssh/config' },

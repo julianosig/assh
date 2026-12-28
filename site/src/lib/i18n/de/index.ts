@@ -16,11 +16,12 @@ export const de: Dictionary = {
 		language: 'Sprache'
 	},
 	hero: {
-		title: 'Verschlüsselter SSH-Workspace',
-		lead: 'für ',
-		emphasis: 'Agenten',
+		headline: [
+			{ text: 'Verschlüsselter ', mark: false },
+			{ text: 'Agenten-SSH-Workspace', mark: true }
+		],
 		summary:
-			'tmux hält eine Shell auf einem Server am Leben. ASSH hält jede Session auf jedem Server, verbindet sich selbst neu, legt deine Screenshots in den Prompt deines Agenten und öffnet seine Ports auf deinem Rechner. Nichts auf dem Server zu installieren.',
+			'Füge Screenshots direkt in Agenten auf deinen Servern ein. Bricht die Verbindung ab, arbeiten sie weiter.',
 		badges: [
 			{ icon: 'license', strong: 'Open Source', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'Dein OpenSSH', rest: '~/.ssh/config' },

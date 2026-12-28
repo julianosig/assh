@@ -16,11 +16,12 @@ export const ja: Dictionary = {
 		language: '言語'
 	},
 	hero: {
-		title: '暗号化された SSH ワークスペース',
-		lead: 'いま、',
-		emphasis: 'エージェントのために',
+		headline: [
+			{ text: '暗号化された', mark: false },
+			{ text: 'エージェント SSH 環境', mark: true }
+		],
 		summary:
-			'tmux が守れるのは、1 台のサーバーの 1 つのシェルだけ。ASSH はすべてのサーバーのすべてのセッションを守り、自動で再接続し、スクリーンショットをエージェントのプロンプトに渡し、そのポートをあなたのコンピューターで開きます。サーバーへのインストールは不要です。',
+			'サーバーで動くエージェントに、スクリーンショットをそのまま貼り付け。接続が切れても、作業は止まりません。',
 		badges: [
 			{ icon: 'license', strong: 'オープンソース', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'あなたの OpenSSH', rest: '~/.ssh/config' },

@@ -16,11 +16,11 @@ export const zhCn: Dictionary = {
 		language: '语言'
 	},
 	hero: {
-		title: '加密的 SSH 工作区',
-		lead: '专为',
-		emphasis: '智能体打造',
-		summary:
-			'tmux 只能让一台服务器上的一个 shell 保持运行。ASSH 让每台服务器上的每个会话都保持运行，断线自动重连，把你的截图放进智能体的提示里，并在你的电脑上打开它的端口。服务器上无需安装任何东西。',
+		headline: [
+			{ text: '加密的', mark: false },
+			{ text: '智能体 SSH 工作区', mark: true }
+		],
+		summary: '把截图直接粘贴给服务器上的智能体。断线了，它们照样继续工作。',
 		badges: [
 			{ icon: 'license', strong: '开源', rest: 'MIT' },
 			{ icon: 'terminal', strong: '你的 OpenSSH', rest: '~/.ssh/config' },
