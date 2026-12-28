@@ -188,12 +188,26 @@ async fn run_ssh(mut command: Command, payload: Option<Payload>) -> Result<Outpu
 /// speaks the same protocol with its daemon and with this client.
 const VERSION_LINE: &str = concat!("assh ", env!("CARGO_PKG_VERSION"));
 
+/// The oldest agent this build replaces on its own: from here on the agent
+/// speaks the protocol this build speaks, so a daemon left running on an
+/// older file keeps working with it. A change to that protocol must raise
+/// this to its own version.
+const UPGRADES_FROM: (u64, u64, u64) = (0, 1, 0);
+
+/// The version in a `--version` line: `assh A.B.C` and nothing else.
+fn version(line: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = line.strip_prefix("assh ")?.split('.');
+    let mut next = || parts.next()?.parse::<u64>().ok();
+    let version = (next()?, next()?, next()?);
+    parts.next().is_none().then_some(version)
+}
+
 /// Prints the installed agent's version line (or `ASSH_MISSING`), the
 /// system and architecture, and, when a hashing tool exists, the SHA-256 of
 /// the installed file.
 fn probe_command(destination: &str) -> String {
     format!(
-        "{SHA256} dst={destination}; if [ -e \"$dst\" ]; then \"$dst\" --version; else printf 'ASSH_MISSING\\n'; fi; uname -s; uname -m; if [ -f \"$dst\" ]; then assh_sha256 \"$dst\" | {{ read -r h _ && printf 'ASSH_SHA256 %s\\n' \"$h\"; }} || true; fi"
+        "{SHA256} dst={destination}; if [ -e \"$dst\" ]; then v=$(\"$dst\" --version 2>/dev/null) || v={UNUSABLE}; case \"$v\" in *\"\n\"*|'') v={UNUSABLE};; esac; printf '%s\\n' \"$v\"; else printf 'ASSH_MISSING\\n'; fi; uname -s; uname -m; if [ -f \"$dst\" ]; then assh_sha256 \"$dst\" | {{ read -r h _ && printf 'ASSH_SHA256 %s\\n' \"$h\"; }} || true; fi"
     )
 }
 
@@ -207,6 +221,12 @@ const SHA256: &str = "assh_sha256() { sha256sum < \"$1\" 2>/dev/null || shasum -
 const DIRECTORY: &str = "ASSH_UPDATE_DIRECTORY";
 const DAMAGED: &str = "ASSH_UPDATE_DAMAGED";
 const BROKEN: &str = "ASSH_UPDATE_BROKEN";
+/// The installed agent changed since it was looked at: another client
+/// updated it meanwhile, and its update is not undone.
+const RACED: &str = "ASSH_UPDATE_RACED";
+/// What the probe prints for an installed agent whose `--version` fails or
+/// says more than one line.
+const UNUSABLE: &str = "ASSH_UNUSABLE";
 
 /// What the probe found on the server.
 #[derive(Debug, PartialEq, Eq)]
@@ -252,8 +272,13 @@ enum Plan {
     Install,
     /// The same version but another build: replace it in place.
     Replace,
-    /// Another version: it may speak another protocol with the daemon that
-    /// holds the open sessions, so it is not replaced behind their back.
+    /// An older version that speaks this protocol: replaced by this build.
+    Upgrade,
+    /// A newer version: never replaced by an older one.
+    Newer,
+    /// A version that may speak another protocol with the daemon that holds
+    /// the open sessions, or none that can be read: not replaced behind
+    /// their back.
     Mismatch,
 }
 
@@ -262,7 +287,18 @@ enum Plan {
 fn plan(found: &Found, ours: Option<&str>) -> Plan {
     match (&found.version, ours, &found.sha256) {
         (None, _, _) => Plan::Install,
-        (Some(version), _, _) if version != VERSION_LINE => Plan::Mismatch,
+        (Some(line), _, _) if line != VERSION_LINE => {
+            let (Some(theirs), Some(this)) = (version(line), version(VERSION_LINE)) else {
+                return Plan::Mismatch;
+            };
+            match theirs.cmp(&this) {
+                std::cmp::Ordering::Greater => Plan::Newer,
+                std::cmp::Ordering::Less if theirs >= UPGRADES_FROM && ours.is_some() => {
+                    Plan::Upgrade
+                }
+                _ => Plan::Mismatch,
+            }
+        }
         (Some(_), Some(ours), Some(theirs)) if ours != theirs => Plan::Replace,
         _ => Plan::Keep,
     }
@@ -290,13 +326,19 @@ async fn ensure_remote(config: &Config, host: &str) -> Result<()> {
     match plan(&found, ours.as_deref()) {
         Plan::Keep => Ok(()),
         Plan::Mismatch => bail!(i18n::t().msg.remote_version_mismatch),
+        Plan::Newer => bail!(i18n::t().msg.remote_version_newer),
         Plan::Install => install(config, host, payload?).await,
+        // The old version cannot be used: an upgrade that fails stops here.
+        Plan::Upgrade => {
+            let ours = ours.context(i18n::t().msg.remote_version_mismatch)?;
+            replace(config, host, payload?, &ours, &found).await
+        }
         // The agent there works with this client already: an update that
         // cannot be made (a directory the user may not write, say) leaves it
         // in place instead of stopping the connection.
         Plan::Replace => {
             if let (Some(ours), Ok(payload)) = (ours, payload) {
-                let _ = replace(config, host, payload, &ours).await;
+                let _ = replace(config, host, payload, &ours, &found).await;
             }
             Ok(())
         }
@@ -344,22 +386,39 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Puts this build in place of another build of the same version. The upload
-/// goes to a new private file beside the destination, made by mktemp so it
-/// cannot be a file or link planted in advance; it replaces the destination
-/// only once its digest and its version line are exactly this build's.
-/// Renaming over the destination leaves a running daemon on the old file,
-/// so the sessions it holds stay open.
-fn replace_command(destination: &str, sha256: &str) -> String {
+/// Puts this build in place of `found`, another build of this version or
+/// an older version. The upload goes to a new private file beside the
+/// destination, made by mktemp so it cannot be a file or link planted in
+/// advance; it replaces the destination only once its digest and its
+/// version line are exactly this build's, and only if the destination is
+/// still what the probe found: another client that updated it meanwhile
+/// keeps its update. Renaming over the destination leaves a running daemon
+/// on the old file, so the sessions it holds stay open.
+fn replace_command(destination: &str, sha256: &str, found: &Found) -> String {
     let expected = shell_words::quote(sha256);
     let version = shell_words::quote(VERSION_LINE);
+    let before = shell_words::quote(found.version.as_deref().unwrap_or(UNUSABLE));
+    // Without a digest from the probe, its version line is all there is.
+    let (digest, changed) = match &found.sha256 {
+        Some(digest) => (
+            "c=$(assh_sha256 \"$dst\" | { read -r c _ && printf '%s' \"$c\"; }) || c=; ",
+            format!("[ \"$c\" != {} ]", shell_words::quote(digest)),
+        ),
+        None => ("", "false".to_string()),
+    };
     format!(
-        "set -eu; umask 077; {SHA256} dst={destination}; case \"$dst\" in */*) dir=\"${{dst%/*}}\";; *) dir=.;; esac; if [ -d \"$dst\" ]; then echo {DIRECTORY} >&2; exit 1; fi; tmp=$(mktemp \"$dir/.assh-update.XXXXXX\"); trap 'rm -f -- \"$tmp\"' EXIT; cat > \"$tmp\"; chmod 700 \"$tmp\"; h=$(assh_sha256 \"$tmp\" | {{ read -r h _ && printf '%s' \"$h\"; }}) || h=; if [ \"$h\" != {expected} ]; then echo {DAMAGED} >&2; exit 1; fi; v=$(\"$tmp\" --version) || v=; if [ \"$v\" != {version} ]; then echo {BROKEN} >&2; exit 1; fi; mv -f -- \"$tmp\" \"$dst\"; trap - EXIT; \"$dst\" --version"
+        "set -eu; umask 077; {SHA256} dst={destination}; case \"$dst\" in */*) dir=\"${{dst%/*}}\";; *) dir=.;; esac; if [ -d \"$dst\" ]; then echo {DIRECTORY} >&2; exit 1; fi; tmp=$(mktemp \"$dir/.assh-update.XXXXXX\"); trap 'rm -f -- \"$tmp\"' EXIT; cat > \"$tmp\"; chmod 700 \"$tmp\"; h=$(assh_sha256 \"$tmp\" | {{ read -r h _ && printf '%s' \"$h\"; }}) || h=; if [ \"$h\" != {expected} ]; then echo {DAMAGED} >&2; exit 1; fi; v=$(\"$tmp\" --version) || v=; if [ \"$v\" != {version} ]; then echo {BROKEN} >&2; exit 1; fi; b=$(\"$dst\" --version 2>/dev/null) || b=; {digest}if [ \"$b\" != {before} ] || {changed}; then echo {RACED} >&2; exit 1; fi; mv -f -- \"$tmp\" \"$dst\"; trap - EXIT; \"$dst\" --version"
     )
 }
 
-async fn replace(config: &Config, host: &str, payload: Payload, sha256: &str) -> Result<()> {
-    let command = replace_command(&shell_path(&config.remote_binary), sha256);
+async fn replace(
+    config: &Config,
+    host: &str,
+    payload: Payload,
+    sha256: &str,
+    found: &Found,
+) -> Result<()> {
+    let command = replace_command(&shell_path(&config.remote_binary), sha256, found);
     let output = run_ssh(ssh_command(config, host, &command)?, Some(payload)).await?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -368,6 +427,7 @@ async fn replace(config: &Config, host: &str, payload: Payload, sha256: &str) ->
             (DIRECTORY, msg.agent_update_directory),
             (DAMAGED, msg.agent_update_damaged),
             (BROKEN, msg.agent_update_broken),
+            (RACED, msg.agent_update_raced),
         ]
         .into_iter()
         .find(|(marker, _)| stderr.lines().any(|line| line.trim() == *marker))
@@ -554,11 +614,49 @@ mod tests {
             plan(&found(Some(VERSION_LINE), Some(&theirs)), None),
             Plan::Keep
         );
-        // Another version may speak another protocol with the running daemon.
-        assert_eq!(
-            plan(&found(Some("assh 0.0.9"), Some(&theirs)), Some(&ours)),
-            Plan::Mismatch
-        );
+        // A version before the protocol this build speaks, or one that
+        // cannot be read, may speak another with the running daemon.
+        for line in [
+            "assh 0.0.9",
+            "assh 0.1",
+            "assh 0.1.0.1",
+            "assh 0.1.x",
+            "ASSH_UNUSABLE",
+        ] {
+            assert_eq!(
+                plan(&found(Some(line), Some(&theirs)), Some(&ours)),
+                Plan::Mismatch,
+                "{line}"
+            );
+        }
+        let (major, minor, patch) = version(VERSION_LINE).unwrap();
+        // An older one from that protocol on is upgraded, if there is
+        // something to put in its place; a newer one is never downgraded.
+        if (major, minor, patch) > UPGRADES_FROM {
+            let line = format!(
+                "assh {}.{}.{}",
+                UPGRADES_FROM.0, UPGRADES_FROM.1, UPGRADES_FROM.2
+            );
+            assert_eq!(
+                plan(&found(Some(&line), Some(&theirs)), Some(&ours)),
+                Plan::Upgrade
+            );
+            assert_eq!(plan(&found(Some(&line), None), Some(&ours)), Plan::Upgrade);
+            assert_eq!(
+                plan(&found(Some(&line), Some(&theirs)), None),
+                Plan::Mismatch
+            );
+        }
+        for newer in [
+            format!("assh {major}.{minor}.{}", patch + 1),
+            format!("assh {major}.{}.0", minor + 1),
+            format!("assh {}.0.0", major + 1),
+        ] {
+            assert_eq!(
+                plan(&found(Some(&newer), Some(&theirs)), Some(&ours)),
+                Plan::Newer
+            );
+        }
         // A reply with junk where the digest goes has no digest.
         let reply = "assh 0.1.0\nLinux\nx86_64\nASSH_SHA256 not-a-digest\n";
         assert_eq!(parse_probe(reply).unwrap().sha256, None);
@@ -583,6 +681,8 @@ mod tests {
             std::fs::write(&path, &old).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
             let shell = shell_path(destination);
+            // What the probe found there.
+            let before = found_at(VERSION_LINE, &old);
             let leftovers = |dir: &std::path::Path| {
                 std::fs::read_dir(dir)
                     .unwrap()
@@ -604,7 +704,7 @@ mod tests {
             // Damaged on the way: the old agent stays, nothing is left over.
             let output = run_remote(
                 home.path(),
-                &replace_command(&shell, &digest),
+                &replace_command(&shell, &digest, &before),
                 &new[..new.len() - 3],
             );
             assert!(!output.status.success(), "{destination}");
@@ -619,7 +719,7 @@ mod tests {
             .into_bytes();
             let output = run_remote(
                 home.path(),
-                &replace_command(&shell, &hex(&crate::vault::sha256(&failing))),
+                &replace_command(&shell, &hex(&crate::vault::sha256(&failing)), &before),
                 &failing,
             );
             assert!(!output.status.success(), "{destination}");
@@ -629,13 +729,44 @@ mod tests {
             let wrong = agent("assh 9.9.9");
             let output = run_remote(
                 home.path(),
-                &replace_command(&shell, &hex(&crate::vault::sha256(&wrong))),
+                &replace_command(&shell, &hex(&crate::vault::sha256(&wrong)), &before),
                 &wrong,
             );
             assert!(!output.status.success(), "{destination}");
             assert_eq!(std::fs::read(&path).unwrap(), old, "{destination}");
+            // Another client put another build there since the probe: its
+            // build stays, and nothing is left over.
+            let theirs = agent("assh 99.0.0");
+            std::fs::write(&path, &theirs).unwrap();
+            let output = run_remote(
+                home.path(),
+                &replace_command(&shell, &digest, &before),
+                &new,
+            );
+            assert!(!output.status.success(), "{destination}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains(RACED));
+            assert_eq!(std::fs::read(&path).unwrap(), theirs, "{destination}");
+            assert_eq!(leftovers(path.parent().unwrap()), 0);
+            // The same version line from another file counts as a change
+            // too, when the probe had the file's digest.
+            let same_line = format!(
+                "{}# yet another build\n",
+                String::from_utf8(old.clone()).unwrap()
+            );
+            std::fs::write(&path, &same_line).unwrap();
+            let output = run_remote(
+                home.path(),
+                &replace_command(&shell, &digest, &before),
+                &new,
+            );
+            assert!(String::from_utf8_lossy(&output.stderr).contains(RACED));
+            std::fs::write(&path, &old).unwrap();
             // The right bytes replace it, and it answers with this version.
-            let output = run_remote(home.path(), &replace_command(&shell, &digest), &new);
+            let output = run_remote(
+                home.path(),
+                &replace_command(&shell, &digest, &before),
+                &new,
+            );
             assert!(
                 output.status.success(),
                 "{destination}: {}",
@@ -654,11 +785,72 @@ mod tests {
             &replace_command(
                 &shell_path("~/.local/bin/assh"),
                 &hex(&crate::vault::sha256(&new)),
+                &found_at(VERSION_LINE, &new),
             ),
             &new,
         );
         assert!(!output.status.success());
         assert!(home.path().join(".local/bin/assh").is_dir());
+    }
+
+    /// What the probe reports for `bytes` installed with `line`.
+    fn found_at(line: &str, bytes: &[u8]) -> Found {
+        Found {
+            version: Some(line.into()),
+            os: "Linux".into(),
+            arch: "x86_64".into(),
+            sha256: Some(hex(&crate::vault::sha256(bytes))),
+        }
+    }
+
+    #[test]
+    fn an_older_agent_is_replaced_and_a_newer_one_is_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let shell = shell_path("~/.local/bin/assh");
+        let new = agent(VERSION_LINE);
+        let digest = hex(&crate::vault::sha256(&new));
+        for (old, probed) in [("assh 0.1.0", Some("assh 0.1.0")), ("assh 0.0.1", None)] {
+            let bytes = agent(old);
+            std::fs::write(bin.join("assh"), &bytes).unwrap();
+            std::fs::set_permissions(bin.join("assh"), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+            let found = parse_probe(
+                &String::from_utf8(run_remote(home.path(), &probe_command(&shell), b"").stdout)
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(found.version.as_deref(), Some(old));
+            if probed.is_none() {
+                continue;
+            }
+            // The script takes it only when the probe saw what is there.
+            let output = run_remote(home.path(), &replace_command(&shell, &digest, &found), &new);
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(std::fs::read(bin.join("assh")).unwrap(), new);
+        }
+        // An agent whose --version fails, or says two lines, is unusable,
+        // whatever it printed.
+        for script in [
+            "#!/bin/sh\nprintf '%s\\n' 'assh 0.1.0'\nexit 3\n".to_string(),
+            "#!/bin/sh\nprintf 'assh 0.1.0\\nmore\\n'\n".into(),
+        ] {
+            std::fs::write(bin.join("assh"), &script).unwrap();
+            let found = parse_probe(
+                &String::from_utf8(run_remote(home.path(), &probe_command(&shell), b"").stdout)
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(found.version.as_deref(), Some(UNUSABLE), "{script}");
+            assert!(!found.os.is_empty() && !found.arch.is_empty());
+            assert_eq!(plan(&found, Some(&digest)), Plan::Mismatch);
+        }
     }
 
     #[test]

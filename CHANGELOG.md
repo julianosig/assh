@@ -8,6 +8,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- A server with an older ASSH gets this version on the next connection,
+  checked like a same-version update and with its open sessions kept, in
+  place of the message that asked for `assh deploy`. A newer one there is
+  never downgraded: the message says to update this computer instead.
 - A cleaner dashboard on the terminal's own background, in three columns
   without lines between them: servers, sessions and tunnels, each with its
   keys under its title instead of in the footer, and each title counting

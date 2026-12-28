@@ -235,10 +235,19 @@ fn metrics_stream_samples_and_need_no_runtime() {
     assert!(!runtime.exists(), "the runtime directory was created");
 }
 
-/// A server whose agent is another build of this version gets this build in
-/// its place on the next connection, and the connection goes on with it.
+/// A server whose agent is another build of this version, or an older
+/// version, gets this build in its place on the next connection, and the
+/// connection goes on with it.
 #[test]
 fn an_outdated_agent_is_replaced_by_this_build() {
+    let current = format!("assh {}", env!("CARGO_PKG_VERSION"));
+    replaced_on_connection(&current);
+    if current != "assh 0.1.0" {
+        replaced_on_connection("assh 0.1.0");
+    }
+}
+
+fn replaced_on_connection(version: &str) {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("server");
@@ -255,9 +264,9 @@ fn an_outdated_agent_is_replaced_by_this_build() {
     )
     .unwrap();
     fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
-    // Another build of the same version, already installed.
-    let version = format!("assh {}", env!("CARGO_PKG_VERSION"));
-    let outdated = format!("#!/bin/sh\nprintf '%s\\n' '{version}'\nexit 3\n");
+    // Another build, already installed: it answers like an agent, and only
+    // that.
+    let outdated = format!("#!/bin/sh\nprintf '%s\\n' '{version}'\n");
     fs::write(bin.join("assh"), &outdated).unwrap();
     fs::set_permissions(bin.join("assh"), fs::Permissions::from_mode(0o700)).unwrap();
     fs::write(
