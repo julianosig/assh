@@ -177,9 +177,13 @@ Reverse and SOCKS forwards go in the settings file (see below).
 ## Password, lock and vault
 
 - **Lock.** After five idle minutes (`auto_lock_seconds`), ASSH shows a lock
-  screen: a few centred lines, with the ASSH name on top when the terminal
-  has room. Sessions and ports keep running; nothing you type reaches a
-  server until you unlock. `Ctrl+C` quits from there.
+  screen: the ASSH name, when the terminal has room, a line asking for your
+  password and the keys. Nothing appears as you type, not even dots.
+  Sessions and ports keep running; nothing you type reaches a server until
+  you unlock. `Ctrl+C` quits from there.
+- **Every password prompt** at the start of a command (the workspace,
+  `assh password`, `assh backup`, `assh recover`) begins beside the ASSH
+  name.
 - **Vault.** Tabs, ports, the backup key and the R2 credentials live in one
   file, `~/.local/state/assh/vault`, sealed with XChaCha20-Poly1305 under a
   key that Argon2id derives from your password. The password itself is never

@@ -45,7 +45,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The lock screen is a few centred lines with no box around them, under
   the ASSH name in two rows of block letters, the A in blue and SSH in the
-  terminal's own text colour, when the terminal has room for it.
+  terminal's own text colour, when the terminal has room for it. One line
+  asks for the password and says nothing appears while you type: the
+  `LOCKED` title, the reminder that sessions keep running and the dots
+  that counted the typed characters are gone.
+- Every command that starts by asking for the password shows the
+  narrower ASSH name first, with the prompt beside its second row.
 - The website speaks to agents: three read-only WebMCP tools (install
   command, features, links), the page as Markdown in every language
   (`/index.md`), `/llms.txt`, an agent skill under

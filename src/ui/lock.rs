@@ -84,28 +84,29 @@ fn styled(rows: &[&'static str], a_width: usize) -> Vec<Line<'static>> {
 }
 
 /// The narrower wordmark for a plain terminal, before the dashboard exists:
-/// the dashboard's rows with the same margin and colours, then a blank line.
-pub(crate) fn wordmark_ansi(word: &str) -> String {
-    let mut out = String::new();
-    for (i, row) in SMALL_WORDMARK.iter().enumerate() {
-        let split = row
-            .char_indices()
-            .nth(SMALL_A_WIDTH)
-            .map_or(row.len(), |(at, _)| at);
-        // The word on the second row, as on the dashboard.
-        let after = if i + 1 == SMALL_WORDMARK.len() {
-            format!("  {word}")
-        } else {
-            String::new()
-        };
-        out.push_str(&format!(
-            " \x1b[1;38;5;39m{}\x1b[0;1m{}\x1b[0m{after}\n",
-            &row[..split],
-            &row[split..]
-        ));
+/// the dashboard's rows with the same margin and colours. `inline` ends it
+/// beside the second row, two columns on, for a prompt to follow where the
+/// dashboard has its word; otherwise a blank line follows it.
+pub(crate) fn wordmark_ansi(inline: bool) -> String {
+    let rows: Vec<String> = SMALL_WORDMARK
+        .iter()
+        .map(|row| {
+            let split = row
+                .char_indices()
+                .nth(SMALL_A_WIDTH)
+                .map_or(row.len(), |(at, _)| at);
+            format!(
+                " \x1b[1;38;5;39m{}\x1b[0;1m{}\x1b[0m",
+                &row[..split],
+                &row[split..]
+            )
+        })
+        .collect();
+    if inline {
+        format!("{}  ", rows.join("\n"))
+    } else {
+        format!("{}\n\n", rows.join("\n"))
     }
-    out.push('\n');
-    out
 }
 
 #[derive(Default)]
@@ -207,33 +208,36 @@ impl Lock {
         let area = frame.area();
         frame.render_widget(Clear, area);
         let dim = Style::default().fg(Color::DarkGray);
-        let field = if self.checking.is_some() {
-            Span::styled(text.lock.checking, dim)
-        } else {
-            // The length is shown, never the characters.
-            Span::raw("•".repeat(self.input.chars().count().min(48)))
-        };
-        let (title, reason, enter, leave, leave_key) = if self.cancellable {
+        let (title, prompt, short, enter, leave, leave_key) = if self.cancellable {
             (
-                text.lock.backup_title,
+                Some(text.lock.backup_title),
                 text.lock.backup_reason,
+                text.lock.backup_short,
                 text.keys.backup,
                 text.keys.cancel,
                 "Esc",
             )
         } else {
             (
-                text.lock.title,
-                text.lock.still_running,
+                None,
+                text.lock.type_password,
+                text.lock.type_password_short,
                 text.keys.unlock,
                 text.keys.quit,
                 "Ctrl+C",
             )
         };
+        // One line says what to do and that typing shows nothing: no field,
+        // not even the password's length. A narrow window gets it short.
+        let instruction = if self.checking.is_some() {
+            Span::styled(text.lock.checking, dim)
+        } else if prompt.width() <= usize::from(area.width) {
+            Span::raw(prompt)
+        } else {
+            Span::raw(short)
+        };
         let mut lines = vec![
-            Line::from(Span::styled(reason, dim)),
-            Line::default(),
-            Line::from(vec![Span::raw(text.access.password), field]),
+            Line::from(instruction),
             Line::from(Span::styled(
                 self.problem.clone().unwrap_or_default(),
                 Style::default().fg(Color::Red),
@@ -245,11 +249,11 @@ impl Lock {
                 Span::styled(format!(" {leave}"), dim),
             ]),
         ];
-        // Short terminals keep the password line above all; the others get
-        // the title on top, with no box around any of it.
+        // Short terminals keep the instruction alone; a backup's password
+        // says what it is for in a title above it.
         if area.height < 7 {
-            lines = vec![lines.swap_remove(2)];
-        } else {
+            lines.truncate(1);
+        } else if let Some(title) = title {
             lines.insert(
                 0,
                 Line::from(Span::styled(
@@ -413,32 +417,65 @@ mod tests {
         assert_eq!(key.expose(), local.expose());
     }
 
+    /// What the lock asks, as the screen shows it at `width`: the whole
+    /// instruction, or its short form when the window is narrower.
+    fn instruction(lock: &Lock, text: &Text, width: u16) -> &'static str {
+        let (full, short) = if lock.cancellable {
+            (text.lock.backup_reason, text.lock.backup_short)
+        } else {
+            (text.lock.type_password, text.lock.type_password_short)
+        };
+        if full.width() <= usize::from(width) {
+            full
+        } else {
+            short
+        }
+    }
+
     #[test]
     fn the_view_fits_every_size_in_every_language_and_hides_the_password() {
         for lang in Lang::ALL {
             let text = lang.text();
-            let mut lock = Lock::default();
-            typed(&mut lock, "hunter2 secret");
-            lock.problem = Some(text.access.wrong.into());
-            for (width, height) in [(120, 30), (60, 20), (40, 14), (30, 6), (20, 3)] {
-                let screen = screen(&lock, lang, width, height);
-                assert!(!screen.contains("hunter2"), "{lang:?} {width}x{height}");
-                assert!(!screen.contains("secret"));
-                if width >= 60 {
-                    for expected in [
-                        text.lock.title,
-                        text.lock.still_running,
-                        text.access.password.trim_end(),
-                        text.access.wrong,
-                        text.keys.unlock,
-                        "•••••••••••••• ",
-                    ] {
-                        assert!(
-                            screen.contains(expected),
-                            "{lang:?} {width}x{height}: {expected:?} in\n{screen}"
-                        );
+            for mut lock in [Lock::default(), Lock::for_backup()] {
+                typed(&mut lock, "hunter2 secret");
+                lock.problem = Some(text.access.wrong.into());
+                for (width, height) in [(120, 30), (60, 20), (40, 14), (30, 6), (20, 3)] {
+                    let screen = screen(&lock, lang, width, height);
+                    // Nothing typed shows, not even how much of it.
+                    assert!(!screen.contains("hunter2"), "{lang:?} {width}x{height}");
+                    assert!(!screen.contains("secret") && !screen.contains('•'));
+                    // The instruction is whole, in its long or short form.
+                    let asked = instruction(&lock, text, width);
+                    assert!(
+                        screen.contains(asked),
+                        "{lang:?} {width}x{height}: {asked:?} in\n{screen}"
+                    );
+                    if width >= 60 && height >= 7 {
+                        for expected in [text.access.wrong, "Enter"] {
+                            assert!(screen.contains(expected), "{lang:?} {width}x{height}");
+                        }
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn checking_the_password_takes_the_instructions_place() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        for lang in Lang::ALL {
+            let text = lang.text();
+            let lock = checking();
+            for (width, height) in [(80, 24), (30, 6)] {
+                let screen = screen(&lock, lang, width, height);
+                assert!(screen.contains(text.lock.checking), "{lang:?}\n{screen}");
+                assert!(!screen.contains(text.lock.type_password));
+                assert!(!screen.contains(text.lock.type_password_short));
+                assert_eq!(screen.contains(text.keys.unlock), height >= 7);
             }
         }
     }
@@ -465,7 +502,7 @@ mod tests {
                     "{lang:?}: {expected:?}\n{screen}"
                 );
             }
-            assert!(!screen.contains(text.lock.title), "{screen}");
+            assert!(!screen.contains(text.lock.type_password), "{screen}");
             assert!(!screen.contains("half a password"));
         }
     }
@@ -484,20 +521,14 @@ mod tests {
         for (i, line) in WORDMARK.iter().enumerate() {
             assert!(rows[top + i].contains(line), "{lang:?} {width}x{height}");
         }
-        // One blank row, then the title.
+        // One blank row, then the backup's title, or the instruction.
         let text = lang.text();
-        let title = if lock.cancellable {
-            text.lock.backup_title
-        } else {
-            text.lock.title
-        };
         assert_eq!(rows[top + WORDMARK.len()].trim(), "");
-        // Below 7 rows only the password line is left to follow it.
         let first = &rows[top + WORDMARK.len() + 1];
-        if height < 7 {
-            assert!(first.contains(text.access.password.trim_end()), "{first}");
+        if lock.cancellable && height >= 7 {
+            assert_eq!(first.trim(), text.lock.backup_title);
         } else {
-            assert_eq!(first.trim(), title);
+            assert_eq!(first.trim(), instruction(lock, text, width), "{first}");
         }
         // Both rows are as wide and start with a letter, so the first says
         // where the wordmark begins.
@@ -529,15 +560,18 @@ mod tests {
         assert_eq!(wordmark_width(), 28);
         for lang in Lang::ALL {
             for lock in [Lock::default(), Lock::for_backup()] {
+                // The text and the name with a blank row between them fit
+                // in seven rows; under seven, the instruction alone does
+                // from four.
                 let tall = lock_height(&lock, lang) + WORDMARK.len() as u16 + 1;
-                for (width, height) in [(120, 30), (80, 24), (28, tall), (28, 4), (28, 5), (28, 6)]
-                {
+                assert!(tall <= 7, "{tall}");
+                for (width, height) in [(120, 30), (80, 24), (28, 7), (28, 4), (28, 5), (28, 6)] {
                     assert!(
                         wordmark_at(&lock, lang, width, height).is_some(),
                         "{lang:?} {width}x{height}"
                     );
                 }
-                for (width, height) in [(27, tall), (28, tall - 1), (40, 3)] {
+                for (width, height) in [(27, 30), (27, 7), (40, 3)] {
                     assert_eq!(
                         wordmark_at(&lock, lang, width, height),
                         None,
@@ -551,18 +585,19 @@ mod tests {
     /// Rows of the text alone: from the title to the keys.
     #[test]
     fn the_plain_wordmark_matches_the_dashboards() {
-        let text = wordmark_ansi("workspace");
+        // Inline, the cursor stays two columns past the second row.
+        let inline = wordmark_ansi(true);
+        assert!(inline.ends_with("\x1b[0m  ") && inline.matches('\n').count() == 1);
+        let text = wordmark_ansi(false);
+        assert_eq!(text, format!("{}\n\n", inline.trim_end_matches(' ')));
         let rows: Vec<&str> = text.split('\n').collect();
         // Two rows, a blank line, and nothing after it.
         assert_eq!(rows.len(), 4, "{text:?}");
-        assert!(rows[1].ends_with("\x1b[0m  workspace") && !rows[0].contains("workspace"));
         assert_eq!((rows[2], rows[3]), ("", ""));
         for (row, mark) in rows.iter().zip(SMALL_WORDMARK) {
             // A column of margin, the A blue, SSH in the terminal's colour,
             // and the colours reset before the line ends.
             assert!(row.starts_with(" \x1b[1;38;5;39m"), "{row:?}");
-            // The word follows the reset on the second row only.
-            let row = row.strip_suffix("  workspace").unwrap_or(row);
             assert!(row.ends_with("\x1b[0m"), "{row:?}");
             let glyphs: String = row
                 .replace("\x1b[1;38;5;39m", "")
@@ -574,26 +609,23 @@ mod tests {
 
     fn lock_height(lock: &Lock, lang: Lang) -> u16 {
         let text = lang.text();
-        let title = if lock.cancellable {
+        let first = if lock.cancellable {
             text.lock.backup_title
         } else {
-            text.lock.title
+            text.lock.type_password
         };
         let screen = screen(lock, lang, 120, 30);
         let rows: Vec<&str> = screen.lines().collect();
-        let top = rows.iter().position(|row| row.trim() == title).unwrap();
+        let top = rows.iter().position(|row| row.trim() == first).unwrap();
         let bottom = rows.iter().position(|row| row.contains("Enter")).unwrap();
         (bottom - top + 1) as u16
     }
 
     #[test]
-    fn the_lock_is_text_alone_with_its_title_on_top() {
+    fn the_lock_is_text_alone_and_only_a_backup_has_a_title() {
         for lang in Lang::ALL {
             let text = lang.text();
-            for (lock, title) in [
-                (Lock::default(), text.lock.title),
-                (Lock::for_backup(), text.lock.backup_title),
-            ] {
+            for lock in [Lock::default(), Lock::for_backup()] {
                 for (width, height) in [
                     (120, 30),
                     (60, 20),
@@ -613,12 +645,15 @@ mod tests {
                     for border in ['┌', '┐', '└', '┘', '│', '─'] {
                         assert!(!all.contains(border), "{lang:?} {width}x{height}:\n{all}");
                     }
-                    let password = rows
+                    // No "locked" word and no password field.
+                    assert!(!all.contains(text.access.password.trim_end()), "{all}");
+                    let asked = instruction(&lock, text, width);
+                    let y = rows
                         .iter()
-                        .position(|row| row.contains(text.access.password.trim_end()))
+                        .position(|row| row.contains(asked))
                         .unwrap_or_else(|| panic!("{lang:?} {width}x{height}:\n{all}"));
                     if height < 7 {
-                        // Only the password line, under the name if it fits.
+                        // Only the instruction, under the name if it fits.
                         let shown = rows
                             .iter()
                             .filter(|row| !row.trim().is_empty())
@@ -627,39 +662,35 @@ mod tests {
                         assert_eq!(shown, 1, "{lang:?} {width}x{height}:\n{all}");
                         continue;
                     }
-                    // Everything else is there too, from 7 rows up.
-                    let (reason, enter, leave, key) = if lock.cancellable {
-                        (
-                            text.lock.backup_reason,
-                            text.keys.backup,
-                            text.keys.cancel,
-                            "Esc",
-                        )
+                    // The keys two rows under it, from 7 rows up.
+                    let (enter, leave, key) = if lock.cancellable {
+                        (text.keys.backup, text.keys.cancel, "Esc")
                     } else {
-                        (
-                            text.lock.still_running,
-                            text.keys.unlock,
-                            text.keys.quit,
-                            "Ctrl+C",
-                        )
+                        (text.keys.unlock, text.keys.quit, "Ctrl+C")
                     };
-                    if width >= 60 {
-                        for expected in [reason, enter, leave, key, "Enter"] {
-                            assert!(
-                                all.contains(expected),
-                                "{lang:?} {width}x{height}: {expected}"
-                            );
-                        }
+                    let keys = &rows[y + 2];
+                    for expected in ["Enter", key] {
+                        assert!(keys.contains(expected), "{lang:?} {width}x{height}: {keys}");
                     }
-                    // The title, bold yellow and centred, three rows above
-                    // the password.
-                    let y = password - 3;
-                    let row = &rows[y];
-                    assert_eq!(row.trim(), title, "{lang:?} {width}x{height}");
-                    let left = row.chars().take_while(|&c| c == ' ').count();
-                    let right = row.chars().count() - left - title.width();
-                    assert!(left.abs_diff(right) <= 1, "{lang:?} {width}: {row:?}");
-                    let cell = &buffer[(left as u16, y as u16)];
+                    if width >= 60 {
+                        assert!(keys.contains(enter) && keys.contains(leave), "{keys}");
+                    }
+                    // A backup's title, bold yellow and centred, right above
+                    // the instruction; the lock has none.
+                    let above = &rows[y - 1];
+                    if !lock.cancellable {
+                        assert!(
+                            above.trim().is_empty() || WORDMARK.iter().any(|m| above.contains(m)),
+                            "{lang:?} {width}x{height}: {above:?}"
+                        );
+                        continue;
+                    }
+                    let title = text.lock.backup_title;
+                    assert_eq!(above.trim(), title, "{lang:?} {width}x{height}");
+                    let left = above.chars().take_while(|&c| c == ' ').count();
+                    let right = above.chars().count() - left - title.width();
+                    assert!(left.abs_diff(right) <= 1, "{lang:?} {width}: {above:?}");
+                    let cell = &buffer[(left as u16, (y - 1) as u16)];
                     assert_eq!(cell.fg, Color::Yellow);
                     assert!(cell.modifier.contains(Modifier::BOLD));
                 }

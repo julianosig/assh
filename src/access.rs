@@ -23,14 +23,16 @@ use zeroize::Zeroizing;
 /// keeps a mistyped password from ending the program at once.
 const ATTEMPTS: usize = 3;
 
-/// Shows the name above the first prompt, when a person is there to see
-/// both: a password piped in, or messages sent to a file, get nothing new.
-/// It is only decoration, so a terminal that refuses it stops nothing.
-fn banner() {
+/// Shows the name before the first prompt of every command that asks for
+/// the password, when a person is there to see it: a password piped in, or
+/// messages sent to a file, get nothing new. `inline` leaves the cursor
+/// beside its second row, where the prompt then goes. It is only
+/// decoration, so a terminal that refuses it stops nothing.
+fn banner(inline: bool) {
     if std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
         let mut error = std::io::stderr();
         let _ = error
-            .write_all(crate::ui::wordmark_ansi(i18n::t().ui.workspace_word).as_bytes())
+            .write_all(crate::ui::wordmark_ansi(inline).as_bytes())
             .and_then(|()| error.flush());
     }
 }
@@ -39,30 +41,16 @@ fn banner() {
 /// first time. Returns the local key for work that needs more than the
 /// saved state.
 pub async fn unlock(store: &Store) -> Result<Key> {
-    Ok(unlock_as(store, false).await?.1)
-}
-
-/// Like [`unlock`], with the name above the prompt: how the workspace
-/// starts.
-pub async fn unlock_workspace(store: &Store) -> Result<Key> {
-    Ok(unlock_as(store, true).await?.1)
+    Ok(unlock_with_password(store).await?.1)
 }
 
 /// Like [`unlock`], also returning the password itself, for the one thing
 /// that needs it: wrapping another key under it.
 pub async fn unlock_with_password(store: &Store) -> Result<(Zeroizing<String>, Key)> {
-    unlock_as(store, false).await
-}
-
-async fn unlock_as(store: &Store, named: bool) -> Result<(Zeroizing<String>, Key)> {
     // From here on this process holds a password and keys.
     crate::platform::disable_core_dumps()?;
     let existing = store.vault();
     let (password, created, local) = tokio::task::spawn_blocking(move || {
-        // Written where blocking is allowed, like the prompt under it.
-        if named {
-            banner();
-        }
         match existing {
             Some(vault) => {
                 let (password, local) = ask_password(&vault)?;
@@ -70,6 +58,8 @@ async fn unlock_as(store: &Store, named: bool) -> Result<(Zeroizing<String>, Key
             }
             None => {
                 let text = &i18n::t().access;
+                // The name on its own rows: what to know comes under it.
+                banner(false);
                 eprintln!("{}", (text.intro)(vault::MIN_PASSWORD_CHARS));
                 let password = choose()?;
                 let (vault, local) = VaultFile::create(&password)?;
@@ -128,6 +118,8 @@ pub fn ask(vault: &VaultFile) -> Result<Key> {
 
 fn ask_password(vault: &VaultFile) -> Result<(Zeroizing<String>, Key)> {
     let text = &i18n::t().access;
+    // The first prompt goes beside the name; a retry, on a row of its own.
+    banner(true);
     for _ in 0..attempts() {
         let password = secret(text.password)?;
         if let Some(local) = vault.unlock(&password)? {

@@ -69,6 +69,11 @@ fn lines(path: &Path) -> usize {
     fs::read_to_string(path).unwrap_or_default().lines().count()
 }
 
+/// What the lock shows, in English: a word of the instruction that replaced
+/// its title. One word, as a redraw moves over spaces already on screen
+/// instead of writing them.
+const LOCKED: &str = "appears";
+
 /// What the attached view writes for its selected tab: the tab is open and
 /// drawn, at `index`.
 fn open_tab(index: usize) -> String {
@@ -1341,6 +1346,13 @@ fn the_dashboard_opens_only_after_the_right_password_and_never_echoes_it() {
         let prompt = seen.find("assword: ").unwrap();
         let dashboard = seen.find("SERVERS").unwrap();
         assert!(seen.find(banner).unwrap() < prompt, "{seen}");
+        // An existing vault's first prompt sits beside the name's second
+        // row; a first password is chosen under it.
+        assert_eq!(
+            seen.contains("\x1b[0m  Password: "),
+            std::ptr::eq(workspace, &second),
+            "{seen}"
+        );
         assert_eq!(seen[..dashboard].matches(banner).count(), 1, "{seen}");
         assert!(!seen.contains(PASSWORD), "the password was echoed");
         assert!(!seen.contains("not the right password"));
@@ -1381,7 +1393,7 @@ fn an_idle_dashboard_locks_and_only_the_password_brings_it_back() {
     lock_after(dir.path(), 1);
     let mut workspace = Workspace::start(dir.path());
     workspace.wait_text("SERVERS");
-    workspace.wait_text("LOCKED");
+    workspace.wait_text(LOCKED);
     // `q` leaves an unlocked dashboard; here it is only a wrong password.
     workspace.send(b"q");
     thread::sleep(Duration::from_millis(300));
@@ -1391,7 +1403,7 @@ fn an_idle_dashboard_locks_and_only_the_password_brings_it_back() {
     workspace.send(format!("{PASSWORD}\r").as_bytes());
     workspace.wait_text("SERVERS");
     // Unlocking starts the clock again, and Ctrl+C leaves from the lock.
-    workspace.wait_text("LOCKED");
+    workspace.wait_text(LOCKED);
     workspace.send(b"\x03");
     wait_until(|| workspace.child.try_wait().unwrap().is_some());
 }
@@ -1439,7 +1451,7 @@ fn with_the_password_from_a_pipe_an_unfinished_paste_does_not_hold_up_the_dashbo
     let seen = String::from_utf8_lossy(&workspace.seen).into_owned();
     assert!(!seen.contains("\x1b[1;38;5;39m▄▀▀█\x1b[0;1m"), "{seen}");
     workspace.send(b"\x1b[200~half a paste");
-    workspace.wait_text("LOCKED");
+    workspace.wait_text(LOCKED);
     // The paste may have stopped for good by now; if not, it ends here.
     workspace.send(b"\x1b[201~");
     workspace.send(b"\x03");
@@ -1483,7 +1495,7 @@ fn a_paste_begun_at_the_lock_never_reaches_the_tab() {
     );
     lock_after(dir.path(), 2);
     let mut workspace = Workspace::start_mode(dir.path(), true);
-    workspace.wait_text("LOCKED");
+    workspace.wait_text(LOCKED);
     workspace.send(format!("{PASSWORD}\r\x1b[200~bad ").as_bytes());
     workspace.wait_text("0 fixture");
     workspace.send(b"rest\r\x1b[201~");
@@ -1496,7 +1508,7 @@ fn a_paste_begun_at_the_lock_never_reaches_the_tab() {
         !typed.contains("bad") && !typed.contains("rest"),
         "{typed:?}"
     );
-    workspace.wait_text("LOCKED");
+    workspace.wait_text(LOCKED);
     workspace.send(b"\x03");
     wait_until(|| workspace.child.try_wait().unwrap().is_some());
 }
@@ -1510,7 +1522,7 @@ fn a_paste_begun_at_the_lock_is_dropped_however_long_it_stops() {
     // Longer than the pause below, so the lock does not come back in it.
     lock_after(dir.path(), 5);
     let mut workspace = Workspace::start_mode(dir.path(), true);
-    workspace.wait_text("LOCKED");
+    workspace.wait_text(LOCKED);
     workspace.send(format!("{PASSWORD}\r\x1b[200~bad ").as_bytes());
     // The notice says what happens to the keys meanwhile.
     workspace.wait_text("DROPPING A PASTE");
@@ -1527,7 +1539,7 @@ fn a_paste_begun_at_the_lock_is_dropped_however_long_it_stops() {
         !typed.contains("bad") && !typed.contains("meanwhile"),
         "{typed:?}"
     );
-    workspace.wait_text("LOCKED");
+    workspace.wait_text(LOCKED);
     workspace.send(b"\x03");
     wait_until(|| workspace.child.try_wait().unwrap().is_some());
 }
@@ -1540,7 +1552,7 @@ fn a_paste_opener_split_while_the_password_is_checked_never_reaches_the_tab() {
     );
     lock_after(dir.path(), 2);
     let mut workspace = Workspace::start_mode(dir.path(), true);
-    workspace.wait_text("LOCKED");
+    workspace.wait_text(LOCKED);
     workspace.send(format!("{PASSWORD}\r").as_bytes());
     // Two bytes of the opener while the password is checked, the rest of
     // the paste once the lock has opened.
@@ -1553,7 +1565,7 @@ fn a_paste_opener_split_while_the_password_is_checked_never_reaches_the_tab() {
     wait_until(|| typed().contains("after"));
     let typed = typed();
     assert!(!typed.contains("bad"), "{typed:?}");
-    workspace.wait_text("LOCKED");
+    workspace.wait_text(LOCKED);
     workspace.send(b"\x03");
     wait_until(|| workspace.child.try_wait().unwrap().is_some());
 }
@@ -1566,7 +1578,7 @@ fn keys_behind_terminal_replies_at_the_lock_are_dropped_on_unlock() {
     let dir = fixture("#!/bin/sh\nexec sleep 30\n", false);
     lock_after(dir.path(), 3);
     let mut workspace = Workspace::start(dir.path());
-    workspace.wait_text("LOCKED");
+    workspace.wait_text(LOCKED);
     let mut keys = format!("{PASSWORD}\r").into_bytes();
     for _ in 0..30 {
         keys.extend(b"\x1b[12;40R");
@@ -1594,7 +1606,7 @@ fn a_paste_that_never_ends_does_not_hold_up_the_dashboard() {
     let mut workspace = Workspace::start(dir.path());
     workspace.wait_text("SERVERS");
     workspace.send(b"\x1b[200~half a paste");
-    workspace.wait_text("LOCKED");
+    workspace.wait_text(LOCKED);
     // The paste may have stopped for good by now; if not, it ends here.
     workspace.send(b"\x1b[201~");
     workspace.send(b"\x03");
@@ -1628,7 +1640,7 @@ fn an_idle_terminal_locks_and_nothing_typed_at_the_lock_reaches_the_server() {
     workspace.send(b"before\r");
     wait_until(|| received().contains("before"));
     // The server keeps printing; only the keyboard counts as activity.
-    workspace.wait_text("LOCKED");
+    workspace.wait_text(LOCKED);
     workspace.send(b"typed at the lock\r");
     workspace.wait_text("Wrong password");
     workspace.send(format!("{PASSWORD}\r").as_bytes());
@@ -1641,7 +1653,7 @@ fn an_idle_terminal_locks_and_nothing_typed_at_the_lock_reaches_the_server() {
     assert!(!received.contains("typed at the lock"), "{received}");
     assert!(!received.contains(PASSWORD), "{received}");
     assert_eq!(received.lines().collect::<Vec<_>>(), ["before", "after"]);
-    workspace.wait_text("LOCKED");
+    workspace.wait_text(LOCKED);
     workspace.send(b"\x03");
     wait_until(|| workspace.child.try_wait().unwrap().is_some());
 }
@@ -1674,7 +1686,7 @@ fn a_terminal_that_stopped_reading_still_locks_and_forwards_nothing_typed_meanwh
     workspace
         .stalled
         .store(false, std::sync::atomic::Ordering::Relaxed);
-    workspace.wait_text("LOCKED");
+    workspace.wait_text(LOCKED);
     workspace.send(format!("{PASSWORD}\r").as_bytes());
     workspace.wait_text(&open_tab(0));
     workspace.send(b"after\r");
@@ -1682,7 +1694,7 @@ fn a_terminal_that_stopped_reading_still_locks_and_forwards_nothing_typed_meanwh
     let received = received();
     assert!(!received.contains("typed at the lock"), "{received}");
     assert!(!received.contains(PASSWORD), "{received}");
-    workspace.wait_text("LOCKED");
+    workspace.wait_text(LOCKED);
     workspace.send(b"\x03");
     wait_until(|| workspace.child.try_wait().unwrap().is_some());
 }

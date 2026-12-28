@@ -333,10 +333,13 @@ pub struct Backup {
 
 /// The view that replaces the interface while it is locked.
 pub struct Lock {
-    pub title: &'static str,
-    pub still_running: &'static str,
+    /// What to do at the lock, and that typing shows nothing.
+    pub type_password: &'static str,
+    /// The same for a narrow window.
+    pub type_password_short: &'static str,
     pub backup_title: &'static str,
     pub backup_reason: &'static str,
+    pub backup_short: &'static str,
     pub checking: &'static str,
     /// The notice while a paste begun at the lock is dropped to its end.
     pub discarding_title: &'static str,
