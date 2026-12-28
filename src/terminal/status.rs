@@ -11,7 +11,7 @@ pub enum Tone {
 }
 
 /// A short message for the status line of the attached terminal.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
     pub tone: Tone,
     pub text: String,

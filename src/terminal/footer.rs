@@ -36,6 +36,9 @@ pub struct Footer {
     saved_sgr: Vec<u8>,
     hyperlink: Vec<u8>,
     dirty: bool,
+    /// The host, status and prefix it was last drawn with: another of them
+    /// draws it again.
+    drawn_with: Option<(String, Notice, bool)>,
     needs_reserve: bool,
     owned_screen: bool,
     selection: bool,
@@ -70,6 +73,7 @@ impl Footer {
             saved_sgr: vec![],
             hyperlink: vec![],
             dirty: true,
+            drawn_with: None,
             needs_reserve: true,
             owned_screen: false,
             selection: false,
@@ -382,7 +386,11 @@ impl Footer {
         }
         parser.process(&bytes[parsed..]);
         out.write_all(&forwarded)?;
-        self.dirty = true;
+        // Text alone stays within the shell's rows, whose margins keep it
+        // off the chrome: only a control or an escape can reach it.
+        if bytes.iter().any(|&byte| reaches_chrome(byte)) {
+            self.dirty = true;
+        }
         Ok(())
     }
     fn csi(
@@ -549,9 +557,19 @@ impl Footer {
         prefix: bool,
         out: &mut impl Write,
     ) -> io::Result<()> {
+        let same =
+            self.drawn_with
+                .as_ref()
+                .is_some_and(|(drawn_host, drawn_status, drawn_prefix)| {
+                    drawn_host == host && drawn_status == status && *drawn_prefix == prefix
+                });
+        if !same {
+            self.dirty = true;
+        }
         if !self.dirty || !self.safe_boundary() {
             return Ok(());
         }
+        self.drawn_with = Some((host.to_string(), status.clone(), prefix));
         if self.needs_reserve {
             self.reserve(screen, out)?;
         }
@@ -1282,10 +1300,48 @@ fn translate_cursor(text: &str, top: u16, offset: u16) -> String {
     result
 }
 
+/// Whether `byte` in a shell's output may move what it draws onto the
+/// header or the footer: an escape, or a control other than the ones that
+/// only move within a row or to the next. A UTF-8 terminal reads no 8-bit
+/// controls, so the bytes of `─` and `ç` are text.
+fn reaches_chrome(byte: u8) -> bool {
+    match byte {
+        b'\r' | b'\n' | 0x07 | 0x08 | b'\t' => false,
+        0x00..=0x1f | 0x7f => true,
+        _ => false,
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::i18n::Lang;
+    /// Typed text and its echo leave the chrome as it is; what may move
+    /// the shell's drawing onto it, or a new status, has it drawn again.
+    #[test]
+    fn only_output_that_may_reach_the_chrome_draws_it_again() {
+        let (mut f, mut l, _) = setup();
+        let mut out = vec![];
+        f.draw(l.screen(), "eveo", &Notice::ok("ok"), false, &mut out)
+            .unwrap();
+        for (bytes, redraws) in [
+            (&b"plain text, tabs\tand lines\r\n"[..], false),
+            ("acentuação ─ │".as_bytes(), false),
+            (b"\x1b[2J\x1b[H", true),
+            (b"\x0e", true),
+        ] {
+            let mut output = vec![];
+            f.output(bytes, &mut l, &mut output).unwrap();
+            let before = output.len();
+            f.draw(l.screen(), "eveo", &Notice::ok("ok"), false, &mut output)
+                .unwrap();
+            assert_eq!(output.len() > before, redraws, "{bytes:?}");
+        }
+        // A new status is drawn without any output.
+        let mut output = vec![];
+        f.draw(l.screen(), "eveo", &Notice::ok("other"), false, &mut output)
+            .unwrap();
+        assert!(!output.is_empty());
+    }
     #[test]
     fn owned_screen_survives_remote_screen_and_mouse_mode_changes() {
         let (mut f, mut l, mut p) = setup();
