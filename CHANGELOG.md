@@ -30,9 +30,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- The lock screen shows the ASSH name in two rows of block letters, the A
-  in blue and SSH in the terminal's own text colour, when the terminal has
-  room for it.
+- The lock screen is a few centred lines with no box around them, under
+  the ASSH name in two rows of block letters, the A in blue and SSH in the
+  terminal's own text colour, when the terminal has room for it.
 - The website speaks to agents: three read-only WebMCP tools (install
   command, features, links), the page as Markdown in every language
   (`/index.md`), `/llms.txt`, an agent skill under

@@ -16,7 +16,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Flex, Layout},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph},
+    widgets::{Clear, Paragraph},
 };
 use tokio::sync::oneshot;
 use unicode_width::UnicodeWidthStr;
@@ -194,20 +194,24 @@ impl Lock {
                 Span::styled(format!(" {leave}"), dim),
             ]),
         ];
-        // Narrow or short terminals keep the password line above all.
+        // Short terminals keep the password line above all; the others get
+        // the title on top, with no box around any of it.
         if area.height < 7 {
             lines = vec![lines.swap_remove(2)];
+        } else {
+            lines.insert(
+                0,
+                Line::from(Span::styled(
+                    title,
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                )),
+            );
         }
-        let width = lines
-            .iter()
-            .map(|line| line.to_string().width())
-            .max()
-            .unwrap_or(0)
-            .max(title.width() + 4) as u16
-            + 4;
-        let height = lines.len() as u16 + 2;
-        // The wordmark and a blank row go above the box only when all of it
-        // fits; a smaller terminal keeps exactly the box.
+        let height = lines.len() as u16;
+        // The wordmark and a blank row go above the text only when all of it
+        // fits; a smaller terminal keeps exactly the text.
         let banner = WORDMARK.len() as u16 + 1;
         let room = area.height >= height + banner && area.width >= wordmark_width();
         let row = if room {
@@ -229,25 +233,7 @@ impl Lock {
                 .areas(area);
             row
         };
-        let [cell] = Layout::horizontal([Constraint::Length(width.min(area.width))])
-            .flex(Flex::Center)
-            .areas(row);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::Yellow))
-            .title(Span::styled(
-                format!(" {title} "),
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            ))
-            .title_alignment(Alignment::Center);
-        frame.render_widget(
-            Paragraph::new(lines)
-                .alignment(Alignment::Center)
-                .block(block),
-            cell,
-        );
+        frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center), row);
     }
 }
 
@@ -447,9 +433,21 @@ mod tests {
         for (i, line) in WORDMARK.iter().enumerate() {
             assert!(rows[top + i].contains(line), "{lang:?} {width}x{height}");
         }
-        // One blank row, then the box.
+        // One blank row, then the title.
+        let text = lang.text();
+        let title = if lock.cancellable {
+            text.lock.backup_title
+        } else {
+            text.lock.title
+        };
         assert_eq!(rows[top + WORDMARK.len()].trim(), "");
-        assert!(rows[top + WORDMARK.len() + 1].contains('┌'));
+        // Below 7 rows only the password line is left to follow it.
+        let first = &rows[top + WORDMARK.len() + 1];
+        if height < 7 {
+            assert!(first.contains(text.access.password.trim_end()), "{first}");
+        } else {
+            assert_eq!(first.trim(), title);
+        }
         // Both rows are as wide and start with a letter, so the first says
         // where the wordmark begins.
         let left = rows[top].chars().take_while(|&c| c == ' ').count() as u16;
@@ -471,7 +469,7 @@ mod tests {
     }
 
     #[test]
-    fn the_name_sits_above_the_box_only_when_all_of_it_fits() {
+    fn the_name_sits_above_the_text_only_when_all_of_it_fits() {
         assert!(
             WORDMARK
                 .iter()
@@ -487,7 +485,7 @@ mod tests {
                         "{lang:?} {width}x{height}"
                     );
                 }
-                for (width, height) in [(27, tall), (28, tall - 1), (40, 5)] {
+                for (width, height) in [(27, tall), (28, tall - 1), (40, 3)] {
                     assert_eq!(
                         wordmark_at(&lock, lang, width, height),
                         None,
@@ -498,13 +496,68 @@ mod tests {
         }
     }
 
-    /// Rows of the box alone: its lines and two borders.
+    /// Rows of the text alone: from the title to the keys.
     fn lock_height(lock: &Lock, lang: Lang) -> u16 {
+        let text = lang.text();
+        let title = if lock.cancellable {
+            text.lock.backup_title
+        } else {
+            text.lock.title
+        };
         let screen = screen(lock, lang, 120, 30);
         let rows: Vec<&str> = screen.lines().collect();
-        let top = rows.iter().position(|row| row.contains('┌')).unwrap();
-        let bottom = rows.iter().position(|row| row.contains('└')).unwrap();
+        let top = rows.iter().position(|row| row.trim() == title).unwrap();
+        let bottom = rows.iter().position(|row| row.contains("Enter")).unwrap();
         (bottom - top + 1) as u16
+    }
+
+    #[test]
+    fn the_lock_is_text_alone_with_its_title_on_top() {
+        for lang in Lang::ALL {
+            let text = lang.text();
+            for (lock, title) in [
+                (Lock::default(), text.lock.title),
+                (Lock::for_backup(), text.lock.backup_title),
+            ] {
+                for (width, height) in [(120, 30), (60, 20), (40, 14), (30, 7), (30, 6), (20, 3)] {
+                    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+                    terminal.draw(|frame| lock.draw(text, frame)).unwrap();
+                    let buffer = terminal.backend().buffer().clone();
+                    let rows: Vec<String> = (0..height)
+                        .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+                        .collect();
+                    let all = rows.join("\n");
+                    for border in ['┌', '┐', '└', '┘', '│', '─'] {
+                        assert!(!all.contains(border), "{lang:?} {width}x{height}:\n{all}");
+                    }
+                    let password = rows
+                        .iter()
+                        .position(|row| row.contains(text.access.password.trim_end()))
+                        .unwrap_or_else(|| panic!("{lang:?} {width}x{height}:\n{all}"));
+                    if height < 7 {
+                        // Only the password line, under the name if it fits.
+                        let shown = rows
+                            .iter()
+                            .filter(|row| !row.trim().is_empty())
+                            .filter(|row| !WORDMARK.iter().any(|mark| row.contains(mark)))
+                            .count();
+                        assert_eq!(shown, 1, "{lang:?} {width}x{height}:\n{all}");
+                        continue;
+                    }
+                    // The title, bold yellow and centred, three rows above
+                    // the password.
+                    let y = password - 3;
+                    let row = &rows[y];
+                    assert_eq!(row.trim(), title, "{lang:?} {width}x{height}");
+                    let left = row.chars().take_while(|&c| c == ' ').count();
+                    let right = row.chars().count() - left - title.width();
+                    assert!(left.abs_diff(right) <= 1, "{lang:?} {width}: {row:?}");
+                    let cell = &buffer[(left as u16, y as u16)];
+                    assert_eq!(cell.fg, Color::Yellow);
+                    assert!(cell.modifier.contains(Modifier::BOLD));
+                }
+            }
+        }
     }
 
     #[test]
