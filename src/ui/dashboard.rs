@@ -145,9 +145,15 @@ fn pill(text: String, style: Style, bg: Color, surface: Color) -> Vec<Span<'stat
 /// early enough that the selected one is among them. A tab is its width plus
 /// one column of gap; hidden tabs at either side take a two-column marker.
 fn visible_tabs(widths: &[usize], active: Option<usize>, room: usize) -> (usize, usize) {
+    // Widths summed once, so each test below is constant time.
+    let before = std::iter::once(0)
+        .chain(widths.iter().scan(0, |sum, w| {
+            *sum += w;
+            Some(*sum)
+        }))
+        .collect::<Vec<_>>();
     let fits = |start: usize, end: usize| {
-        let tabs: usize =
-            widths[start..end].iter().sum::<usize>() + (end - start).saturating_sub(1);
+        let tabs = before[end] - before[start] + (end - start).saturating_sub(1);
         let markers = 2 * (usize::from(start > 0) + usize::from(end < widths.len()));
         tabs + markers <= room
     };
@@ -1023,6 +1029,9 @@ mod tests {
         // A tab wider than the row is still shown, clipped.
         assert_eq!(visible_tabs(&[50], Some(0), 10), (0, 1));
         assert_eq!(visible_tabs(&[], None, 10), (0, 0));
+        // Ten thousand tabs, the last selected: the window ends at it.
+        let many = vec![5; 10_000];
+        assert_eq!(visible_tabs(&many, Some(9_999), 13), (9_998, 10_000));
     }
 
     #[test]
