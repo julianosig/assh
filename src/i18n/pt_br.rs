@@ -77,6 +77,8 @@ pub static TEXT: Text = Text {
         workspace_word: "workspace",
         shells_title: "SESSÕES ABERTAS",
         shells_looking: |host: &str| format!("Procurando sessões abertas em {host}…"),
+        shells_updating: |host: &str| format!("Atualizando o ASSH em {host}…"),
+        shells_updating_note: "O servidor recebe esta versão uma vez; depois as sessões aparecem.",
         shells_failed: "Não deu para perguntar ao servidor quais sessões estão abertas lá:",
         shells_new: "Nova sessão",
         shells_note: "Entre numa e vocês dois veem e digitam no mesmo terminal.",

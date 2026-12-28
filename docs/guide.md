@@ -111,6 +111,9 @@ session).
   already printed stays as it was drawn. `Ctrl+B` `x` closes only your tab, and the
   shell goes on for the other; `exit` or `Ctrl+D` ends it for both. A
   shell that ended between the list and the choice is not started again.
+  While the server is asked, a box in the middle of the screen turns to
+  show it is working, and says when the server is first getting this
+  version of ASSH, which takes longest; `Esc` gives up waiting.
   If the server cannot be asked, the list says why and offers only a new
   session; `n` on the dashboard always starts one without asking.
 - Tabs gone by mistake? `assh recover` lists the last 20 saved states and

@@ -48,6 +48,10 @@ enum Column {
 /// Asking a server which shells it holds, after Enter on it.
 struct Lookup {
     host: String,
+    /// When the question went out: the wait's spinner turns from it.
+    started: Instant,
+    /// Whether the server is being sent this version's agent first.
+    updating: bool,
     result: tokio::sync::oneshot::Receiver<Result<Vec<Shell>>>,
     _task: crate::terminal::async_io::Task<()>,
 }
@@ -440,9 +444,10 @@ impl App {
             let _ = tx.send(crate::remote::bootstrap::shells(&config, &server).await);
             crate::terminal::async_io::changed();
         });
-        self.message = (self.text.ui.shells_looking)(&host);
         self.lookup = Some(Lookup {
             host,
+            started: Instant::now(),
+            updating: false,
             result,
             _task: crate::terminal::async_io::Task(task),
         });
@@ -455,6 +460,7 @@ impl App {
         let Some(lookup) = &mut self.lookup else {
             return Ok(());
         };
+        lookup.updating = crate::remote::bootstrap::updating(&self.config, &lookup.host);
         let result = match lookup.result.try_recv() {
             Ok(result) => result,
             Err(tokio::sync::oneshot::error::TryRecvError::Empty) => return Ok(()),
@@ -465,7 +471,6 @@ impl App {
         let Some(Lookup { host, .. }) = self.lookup.take() else {
             return Ok(());
         };
-        self.message.clear();
         match result {
             Ok(shells) => self.found_shells(host, shells),
             Err(error) => {
@@ -3016,6 +3021,8 @@ mod tests {
         let task = tokio::spawn(async {});
         app.lookup = Some(Lookup {
             host: "dev".into(),
+            started: Instant::now(),
+            updating: false,
             result,
             _task: crate::terminal::async_io::Task(task),
         });
@@ -3044,6 +3051,8 @@ mod tests {
         let (tx2, result) = tokio::sync::oneshot::channel();
         app.lookup = Some(Lookup {
             host: "dev".into(),
+            started: Instant::now(),
+            updating: false,
             result,
             _task: crate::terminal::async_io::Task(tokio::spawn(async {})),
         });

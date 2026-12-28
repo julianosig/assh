@@ -46,6 +46,44 @@ struct HostEntry {
 type HostCache = HashMap<String, Arc<HostEntry>>;
 static HOSTS: OnceLock<Mutex<HostCache>> = OnceLock::new();
 
+/// The servers whose agent is being sent right now, so that a screen
+/// waiting on one can say it is updating, not stuck.
+static UPDATING: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+
+/// Whether this client is sending its agent to `host` right now.
+pub fn updating(config: &Config, host: &str) -> bool {
+    serde_json::to_string(&(config, host)).is_ok_and(|key| {
+        UPDATING
+            .get()
+            .is_some_and(|set| set.lock().unwrap().contains(&key))
+    })
+}
+
+/// Marks `host` as updating until dropped, whichever way the update ends.
+struct Updating(Option<String>);
+impl Updating {
+    fn start(config: &Config, host: &str) -> Self {
+        let key = serde_json::to_string(&(config, host)).ok();
+        if let Some(key) = &key {
+            UPDATING
+                .get_or_init(Mutex::default)
+                .lock()
+                .unwrap()
+                .insert(key.clone());
+        }
+        Self(key)
+    }
+}
+impl Drop for Updating {
+    fn drop(&mut self) {
+        if let (Some(key), Some(set)) = (&self.0, UPDATING.get()) {
+            set.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .remove(key);
+        }
+    }
+}
+
 pub fn invalidate(config: &Config, host: &str) {
     if let (Some(hosts), Ok(key)) = (HOSTS.get(), serde_json::to_string(&(config, host))) {
         hosts.lock().unwrap().remove(&key);
@@ -394,7 +432,10 @@ async fn ensure_remote(config: &Config, host: &str) -> Result<()> {
         Ok(payload) => Some(digest(payload).await?),
         Err(_) => None,
     };
-    match plan(&found, ours.as_deref()) {
+    let plan = plan(&found, ours.as_deref());
+    let _updating = matches!(plan, Plan::Install | Plan::Upgrade | Plan::Replace)
+        .then(|| Updating::start(config, host));
+    match plan {
         Plan::Keep => Ok(()),
         Plan::Mismatch => bail!(i18n::t().msg.remote_version_mismatch),
         Plan::Newer => bail!(i18n::t().msg.remote_version_newer),

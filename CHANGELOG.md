@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- While Enter on a server asks it for its open sessions, a box in the
+  middle of the screen turns at once to show the wait, and says when the
+  server is first getting this version of ASSH, which takes longest.
+  Before, only the notice row at the bottom said so, and it looked stuck.
+
 ### Changed
 
 - A tunnel no longer shows how often it reconnected under its row; the

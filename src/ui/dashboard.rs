@@ -92,6 +92,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
         if let Some(picker) = &app.picker {
             picker_modal(picker, app.text, frame);
         }
+        if let Some(lookup) = &app.lookup {
+            lookup_modal(lookup, app.text, frame);
+        }
         return;
     }
     // With no tab open the sessions are a column like the others, under
@@ -148,6 +151,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     }
     if let Some(picker) = &app.picker {
         picker_modal(picker, app.text, frame);
+    }
+    if let Some(lookup) = &app.lookup {
+        lookup_modal(lookup, app.text, frame);
     }
 }
 
@@ -1066,6 +1072,78 @@ fn shell_row(
     ]
 }
 
+/// The frames of the spinner of a wait, one every [`SPIN_EVERY`].
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const SPIN_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// The spinner's frame `elapsed` after a wait began.
+fn spinner(elapsed: std::time::Duration) -> &'static str {
+    let turns = elapsed.as_millis() / SPIN_EVERY.as_millis();
+    SPINNER[usize::try_from(turns % SPINNER.len() as u128).unwrap_or(0)]
+}
+
+/// The box shown at once while a server is asked for its shells, so that
+/// the wait does not look stuck; it says so when the server is being sent
+/// this version first, which takes longest.
+fn lookup_modal(lookup: &super::Lookup, text: &Text, frame: &mut Frame) {
+    let (t, k) = (&text.ui, &text.keys);
+    let screen = frame.area();
+    let width = screen.width.saturating_sub(4).min(64);
+    let inner_width = usize::from(width.saturating_sub(2));
+    let room = inner_width.saturating_sub(6);
+    let doing = if lookup.updating {
+        (t.shells_updating)(&lookup.host)
+    } else {
+        (t.shells_looking)(&lookup.host)
+    };
+    let note: Vec<String> = if lookup.updating {
+        wrap(t.shells_updating_note, inner_width.saturating_sub(4))
+            .into_iter()
+            .take(2)
+            .collect()
+    } else {
+        vec![]
+    };
+    // Borders, a blank row above and below the text, the keys.
+    let wanted = 6 + note.len() as u16;
+    let height = wanted.min(screen.height);
+    if height < 3 || width < 10 {
+        return;
+    }
+    let area = Rect::new(
+        screen.x + (screen.width - width) / 2,
+        screen.y + (screen.height - height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, area);
+    let block = panel(t.shells_title.to_string(), CYAN).border_style(Style::default().fg(CYAN));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let mut lines = vec![
+        Line::from(""),
+        Line::from(vec![
+            bold(format!("  {} ", spinner(lookup.started.elapsed())), CYAN),
+            span(fit(&doing, room), TEXT),
+        ]),
+    ];
+    lines.extend(
+        note.into_iter()
+            .map(|line| Line::from(span(format!("    {line}"), MUTED))),
+    );
+    // The keys go last; on a short screen they win over the blank rows.
+    let keys = Line::from(hint("Esc", k.cancel, MUTED));
+    let fits = usize::from(inner.height);
+    if lines.len() + 2 <= fits {
+        lines.push(Line::from(""));
+        lines.push(keys);
+    } else if fits >= 2 {
+        lines.truncate(fits - 1);
+        lines.push(keys);
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
 /// The shells open on a server, to join one or open a new one.
 fn picker_modal(picker: &Picker, text: &Text, frame: &mut Frame) {
     let (t, k) = (&text.ui, &text.keys);
@@ -1591,6 +1669,69 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn asking_a_server_shows_a_turning_box_that_says_when_it_updates() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = tabs_app(dir.path());
+        app.active = None;
+        let lookup = |updating: bool, ago: u64| {
+            let (_tx, result) = tokio::sync::oneshot::channel();
+            super::super::Lookup {
+                host: "dev".into(),
+                started: std::time::Instant::now() - std::time::Duration::from_millis(ago),
+                updating,
+                result,
+                _task: crate::terminal::async_io::Task(tokio::spawn(async {})),
+            }
+        };
+        // The spinner moves on as time passes, and goes round.
+        assert_ne!(
+            spinner(std::time::Duration::from_millis(50)),
+            spinner(std::time::Duration::from_millis(150))
+        );
+        assert_eq!(
+            spinner(std::time::Duration::ZERO),
+            spinner(SPIN_EVERY * SPINNER.len() as u32)
+        );
+        for lang in Lang::ALL {
+            app.text = lang.text();
+            let t = &app.text.ui;
+            for updating in [false, true] {
+                let doing = if updating {
+                    (t.shells_updating)("dev")
+                } else {
+                    (t.shells_looking)("dev")
+                };
+                let start: String = doing.chars().take(12).collect();
+                for (width, height) in [(140, 42), (100, 30), (80, 24), (60, 20), (40, 14)] {
+                    app.lookup = Some(lookup(updating, 250));
+                    let rows = screen(&mut app, width, height);
+                    let all = rows.join("\n");
+                    let at = format!("{lang:?} {width}x{height} updating={updating}");
+                    assert!(all.contains(&start), "{at}: no {start:?}\n{all}");
+                    assert!(all.contains(t.shells_title), "{at}: no title\n{all}");
+                    assert!(
+                        rows.iter().any(|row| row.contains("Esc")),
+                        "{at}: no Esc\n{all}"
+                    );
+                    assert!(SPINNER.iter().any(|s| all.contains(s)), "{at}: no spinner");
+                    let note: String = t.shells_updating_note.chars().take(12).collect();
+                    assert_eq!(all.contains(&note), updating, "{at}: note\n{all}");
+                }
+            }
+        }
+        // Another moment, another frame of the spinner.
+        app.lookup = Some(lookup(false, 50));
+        let early = screen(&mut app, 100, 30).join("\n");
+        app.lookup = Some(lookup(false, 150));
+        let later = screen(&mut app, 100, 30).join("\n");
+        assert_ne!(early, later);
     }
 
     #[test]

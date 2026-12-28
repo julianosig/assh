@@ -101,6 +101,10 @@ pub struct Ui {
     /// Title of the list of shells open on a server.
     pub shells_title: &'static str,
     pub shells_looking: fn(&str) -> String,
+    /// The wait while the server gets this version of ASSH, and why it
+    /// takes longer than asking.
+    pub shells_updating: fn(&str) -> String,
+    pub shells_updating_note: &'static str,
     pub shells_failed: &'static str,
     pub shells_new: &'static str,
     pub shells_note: &'static str,
