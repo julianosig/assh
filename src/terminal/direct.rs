@@ -712,8 +712,9 @@ async fn run_inner(
                 && let Some((key, length)) = kitty_key(queue.make_contiguous())
             {
                 let reading = prefix || tab_number.is_some();
-                // And the Enter a tab's number reserved.
-                let late = late_enter.is_some() && key.byte == Some(b'\r');
+                // And the Enter a tab's number reserved, which no key let go
+                // takes the place of.
+                let late = late_enter.is_some() && (key.byte == Some(b'\r') || key.released);
                 let read = key.released && key.byte.is_some() && key.byte == read_key;
                 if reading
                     || late
@@ -2314,25 +2315,46 @@ fn publish(
 fn take_first_enter(keys: &mut Vec<u8>) -> bool {
     let mut replies = Replies::default();
     let mut start = 0;
-    for (at, &byte) in keys.iter().enumerate() {
+    let mut at = 0;
+    while let Some(&byte) = keys.get(at) {
         let alone = replies.state == ReplyState::Ground;
         if alone {
             start = at;
         }
-        if replies.key_ends(byte) {
-            if alone && byte == b'\r' {
-                keys.remove(at);
+        if !replies.key_ends(byte) {
+            at += 1;
+            continue;
+        }
+        if alone && byte == b'\r' {
+            keys.remove(at);
+            return true;
+        }
+        // A key in the kitty keyboard's encoding: one let go, such as the
+        // number's, is no key and goes too; Enter is the number's.
+        let kitty = (keys[start] == 0x1b)
+            .then(|| kitty_key(&keys[start + 1..]))
+            .flatten()
+            .filter(|(_, length)| start + length == at);
+        match kitty {
+            Some((key, _)) if key.released => {
+                keys.drain(start..=at);
+                at = start;
+            }
+            Some((key, _)) if key.byte == Some(b'\r') => {
+                keys.drain(start..=at);
+                // Its release with it.
+                if let Some((key, length)) = keys
+                    .get(start + 1..)
+                    .filter(|_| keys.get(start) == Some(&0x1b))
+                    .and_then(kitty_key)
+                    && key.released
+                    && key.byte == Some(b'\r')
+                {
+                    keys.drain(start..=start + length);
+                }
                 return true;
             }
-            // Enter in the kitty keyboard's encoding.
-            let enter = keys[start] == 0x1b
-                && kitty_key(&keys[start + 1..]).is_some_and(|(key, length)| {
-                    key.byte == Some(b'\r') && !key.released && start + length == at
-                });
-            if enter {
-                keys.drain(start..=at);
-            }
-            return enter;
+            _ => return false,
         }
     }
     false
@@ -2615,6 +2637,12 @@ mod tests {
             (true, b"\x1b[<35;10;5Mls".to_vec())
         );
         assert_eq!(rest(b"\x1b[13;3u"), (false, b"\x1b[13;3u".to_vec()));
+        // The number's key let go first, and the Enter's after it, go too.
+        assert_eq!(
+            rest(b"\x1b[49;1:3u\x1b[13u\x1b[13;1:3uls"),
+            (true, b"ls".to_vec())
+        );
+        assert_eq!(rest(b"\x1b[49;1:3uls"), (false, b"ls".to_vec()));
     }
 
     #[test]

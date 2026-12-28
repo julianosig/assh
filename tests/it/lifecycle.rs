@@ -2219,3 +2219,42 @@ fn the_enter_of_a_tab_number_in_the_kitty_encoding_reaches_no_shell() {
     assert!(!typed().contains("13"), "{:?}", typed());
     workspace.quit();
 }
+
+/// Switching to another tab by its number in the kitty keyboard's
+/// encoding: neither the keys let go nor the number's Enter, typed after
+/// the switch, reach the tab it opens.
+#[test]
+fn a_tab_number_in_the_kitty_encoding_leaves_nothing_for_the_tab_it_opens() {
+    let dir = fixture(
+        "#!/bin/sh\nfor a; do last=$a; done; name=${last##* }\nprintf '\\033[>9uREADY-%s\\r\\n' \"$name\"\nexec cat >> \"$ASSH_TEST_DIR/typed-$name\"\n",
+        false,
+    );
+    let typed_in = |tab: usize| {
+        let mut text = String::new();
+        for entry in fs::read_dir(dir.path()).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().into_string().unwrap();
+            let Some(shell) = name.strip_prefix("typed-") else {
+                continue;
+            };
+            if (shell == "named-session") == (tab == 0) {
+                text += &fs::read_to_string(entry.path()).unwrap_or_default();
+            }
+        }
+        text
+    };
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text(&open_tab(0));
+    workspace.send(b"\x02d");
+    workspace.wait_text("SESSIONS");
+    workspace.send(b"n");
+    workspace.wait_text(&open_tab(1));
+    workspace.send(b"\x1b[98;5u\x1b[98;5:3u\x1b[48u\x1b[48;1:3u");
+    workspace.wait_text(&open_tab(0));
+    workspace.send(b"\x1b[13u\x1b[13;1:3u");
+    workspace.send(b"after\r");
+    wait_until(|| typed_in(0).contains("after"));
+    assert_eq!(typed_in(0), "after\n");
+    assert_eq!(typed_in(1), "");
+    workspace.quit();
+}
