@@ -20,7 +20,7 @@ export const en: Dictionary = {
 		lead: 'for ',
 		emphasis: 'you and your agents.',
 		summary:
-			"A dropped connection kills your session, and your agent's work with it. Not anymore. With ASSH, shells and agents keep running on the server until you come back.",
+			"tmux keeps one shell alive on one server. ASSH keeps every session on every server, reconnects on its own, drops your screenshots into your agent's prompt and opens its ports on your computer. Nothing to install on the server.",
 		badges: [
 			{ icon: 'license', strong: 'Open source', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'Your OpenSSH', rest: '~/.ssh/config' },

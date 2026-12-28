@@ -20,7 +20,7 @@ export const ko: Dictionary = {
 		lead: '이제 ',
 		emphasis: '나와 내 에이전트를 위해.',
 		summary:
-			'연결이 끊기면 세션도, 에이전트의 작업도 함께 사라집니다. 이제 그만. ASSH와 함께라면 셸과 에이전트가 돌아올 때까지 서버에서 계속 실행됩니다.',
+			'tmux는 서버 하나에서 셸 하나를 살려 둘 뿐입니다. ASSH는 모든 서버의 모든 세션을 지키고, 알아서 다시 연결하며, 스크린숏을 에이전트의 프롬프트에 넣고 그 포트를 내 컴퓨터에서 엽니다. 서버에 설치할 것은 없습니다.',
 		badges: [
 			{ icon: 'license', strong: '오픈 소스', rest: 'MIT' },
 			{ icon: 'terminal', strong: '내 OpenSSH', rest: '~/.ssh/config' },

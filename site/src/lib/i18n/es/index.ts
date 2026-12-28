@@ -20,7 +20,7 @@ export const es: Dictionary = {
 		lead: 'para ',
 		emphasis: 'ti y tus agentes.',
 		summary:
-			'Una caída de conexión mata tu sesión, y el trabajo de tu agente con ella. Se acabó. Con ASSH, shells y agentes siguen corriendo en el servidor hasta que vuelvas.',
+			'tmux mantiene vivo un shell en un servidor. ASSH mantiene cada sesión en cada servidor, se reconecta solo, pone tus capturas en el prompt de tu agente y abre sus puertos en tu equipo. Nada que instalar en el servidor.',
 		badges: [
 			{ icon: 'license', strong: 'Código abierto', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'Tu OpenSSH', rest: '~/.ssh/config' },

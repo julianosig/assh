@@ -20,7 +20,7 @@ export const de: Dictionary = {
 		lead: 'für ',
 		emphasis: 'dich und deine Agenten.',
 		summary:
-			'Ein Verbindungsabbruch killt deine Session und die Arbeit deines Agenten gleich mit. Damit ist Schluss. Mit ASSH laufen Shells und Agenten auf dem Server weiter, bis du zurück bist.',
+			'tmux hält eine Shell auf einem Server am Leben. ASSH hält jede Session auf jedem Server, verbindet sich selbst neu, legt deine Screenshots in den Prompt deines Agenten und öffnet seine Ports auf deinem Rechner. Nichts auf dem Server zu installieren.',
 		badges: [
 			{ icon: 'license', strong: 'Open Source', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'Dein OpenSSH', rest: '~/.ssh/config' },

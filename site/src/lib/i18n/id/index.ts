@@ -20,7 +20,7 @@ export const id: Dictionary = {
 		lead: 'untuk ',
 		emphasis: 'Anda dan agen Anda.',
 		summary:
-			'Koneksi putus, sesi Anda mati, dan pekerjaan agen Anda ikut hilang. Tidak lagi. Dengan ASSH, shell dan agen tetap berjalan di server sampai Anda kembali.',
+			'tmux menjaga satu shell tetap hidup di satu server. ASSH menjaga setiap sesi di setiap server, menyambung ulang sendiri, menaruh screenshot Anda ke prompt agen, dan membuka port-nya di komputer Anda. Tidak ada yang perlu dipasang di server.',
 		badges: [
 			{ icon: 'license', strong: 'Open source', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'OpenSSH Anda', rest: '~/.ssh/config' },

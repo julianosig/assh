@@ -20,7 +20,7 @@ export const zhCn: Dictionary = {
 		lead: '献给',
 		emphasis: '你和你的智能体。',
 		summary:
-			'连接一断，会话就没了，智能体的工作也跟着没了。从此不再如此。有了 ASSH，shell 和智能体会一直在服务器上运行，直到你回来。',
+			'tmux 只能让一台服务器上的一个 shell 保持运行。ASSH 让每台服务器上的每个会话都保持运行，断线自动重连，把你的截图放进智能体的提示里，并在你的电脑上打开它的端口。服务器上无需安装任何东西。',
 		badges: [
 			{ icon: 'license', strong: '开源', rest: 'MIT' },
 			{ icon: 'terminal', strong: '你的 OpenSSH', rest: '~/.ssh/config' },

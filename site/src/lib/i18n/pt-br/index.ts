@@ -20,7 +20,7 @@ export const ptBr = {
 		lead: 'para ',
 		emphasis: 'você e seus agentes.',
 		summary:
-			'Uma queda de conexão mata sua sessão, e o trabalho do seu agente junto. Acabou. Com o ASSH, terminais e agentes continuam rodando no servidor até você voltar.',
+			'O tmux mantém um shell vivo em um servidor. O ASSH mantém todas as sessões em todos os servidores, reconecta sozinho, joga seus prints no prompt do agente e abre as portas dele no seu computador. Nada para instalar no servidor.',
 		badges: [
 			{ icon: 'license', strong: 'Código aberto', rest: 'MIT' },
 			{ icon: 'terminal', strong: 'Seu OpenSSH', rest: '~/.ssh/config' },
