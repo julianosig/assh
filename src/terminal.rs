@@ -11,3 +11,4 @@ pub mod progress;
 pub mod scroll;
 pub mod session;
 pub mod status;
+pub mod stream;
