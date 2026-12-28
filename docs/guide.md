@@ -121,8 +121,10 @@ in the form that program had asked for.
   and the fewest columns of the terminals on it, as zellij does, so each
   of you sees all of it and typing never resizes it; a larger window
   shows the shell's screen at its top left and leaves the rest empty.
-  The terminal of the shell's size gets its output as it comes; a larger
-  one is drawn from the shell's screen, as tmux and zellij do, with what
+  The terminal of the shell's size gets its output as it comes (of two
+  that size, the one on the shell longest, so that a program's questions
+  to the terminal get one answer); any other is drawn from the shell's
+  screen, as tmux and zellij do, with what
   changed at most every 20 ms, so what a full-screen program draws lands
   in the same place on both. A program that updates its screen in one
   go, as many full-screen programs do, is drawn there once it is done (at most a
@@ -221,6 +223,9 @@ your side; type another number to use that one instead.
 - A busy port moves to the next free one.
 - Ports are saved and reopen with ASSH. They stay up while ASSH is open and
   reconnect on their own.
+- They connect in the background, with your keys or ssh-agent: nothing
+  they start, a jump host included, can ask for a password on your
+  terminal.
 - The forward does not change the app: an HTTPS service still needs
   `https://`, and an app that redirects to another port sends the browser
   there.
