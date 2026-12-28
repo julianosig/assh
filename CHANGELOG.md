@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-28
+
 ### Fixed
 
 - A large paste into a program that was printing and not reading its
@@ -314,7 +316,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The `fs2` dependency; file locking uses the standard library.
 
-[Unreleased]: https://github.com/julianosig/assh/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/julianosig/assh/compare/v0.1.5...HEAD
+[0.1.5]: https://github.com/julianosig/assh/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/julianosig/assh/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/julianosig/assh/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/julianosig/assh/compare/v0.1.1...v0.1.2
