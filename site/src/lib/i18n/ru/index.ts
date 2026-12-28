@@ -16,10 +16,7 @@ export const ru: Dictionary = {
 		language: 'Язык'
 	},
 	hero: {
-		headline: [
-			{ text: 'Зашифрованная ', mark: false },
-			{ text: 'SSH-среда для агентов', mark: true }
-		],
+		headline: 'SSH-среда для агентов',
 		summary:
 			'Вставляйте скриншоты прямо в агентов на ваших серверах. Связь оборвалась, а они продолжают работать.',
 		badges: [

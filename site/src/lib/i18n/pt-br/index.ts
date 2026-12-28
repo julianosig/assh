@@ -16,10 +16,7 @@ export const ptBr = {
 		language: 'Idioma'
 	},
 	hero: {
-		headline: [
-			{ text: 'Workspace SSH de agentes', mark: true },
-			{ text: ' criptografado', mark: false }
-		],
+		headline: 'Workspace SSH de agentes',
 		summary:
 			'Cole prints direto nos agentes que rodam nos seus servidores. A conexão cai, e eles continuam trabalhando.',
 		badges: [

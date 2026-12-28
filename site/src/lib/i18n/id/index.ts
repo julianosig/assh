@@ -16,10 +16,7 @@ export const id: Dictionary = {
 		language: 'Bahasa'
 	},
 	hero: {
-		headline: [
-			{ text: 'Workspace SSH agen', mark: true },
-			{ text: ' terenkripsi', mark: false }
-		],
+		headline: 'Workspace SSH agen',
 		summary:
 			'Tempel screenshot langsung ke agen yang berjalan di server Anda. Koneksi putus, mereka tetap bekerja.',
 		badges: [

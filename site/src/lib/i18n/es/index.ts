@@ -16,10 +16,7 @@ export const es: Dictionary = {
 		language: 'Idioma'
 	},
 	hero: {
-		headline: [
-			{ text: 'Workspace SSH de agentes', mark: true },
-			{ text: ' cifrado', mark: false }
-		],
+		headline: 'Workspace SSH de agentes',
 		summary:
 			'Pega capturas directamente en los agentes de tus servidores. Si se cae la conexión, siguen trabajando.',
 		badges: [

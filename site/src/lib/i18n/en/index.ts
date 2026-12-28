@@ -16,10 +16,7 @@ export const en: Dictionary = {
 		language: 'Language'
 	},
 	hero: {
-		headline: [
-			{ text: 'Encrypted ', mark: false },
-			{ text: 'Agent SSH workspace', mark: true }
-		],
+		headline: 'Agent SSH workspace',
 		summary:
 			'Paste screenshots into agents running on your servers. Drop the connection, and they keep working.',
 		badges: [

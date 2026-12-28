@@ -16,10 +16,7 @@ export const hi: Dictionary = {
 		language: 'भाषा'
 	},
 	hero: {
-		headline: [
-			{ text: 'एन्क्रिप्टेड ', mark: false },
-			{ text: 'एजेंट SSH workspace', mark: true }
-		],
+		headline: 'एजेंट SSH workspace',
 		summary: 'अपने सर्वर पर चल रहे एजेंट्स में सीधे स्क्रीनशॉट पेस्ट करें। कनेक्शन टूटे, तब भी वे काम करते रहते हैं।',
 		badges: [
 			{ icon: 'license', strong: 'Open source', rest: 'MIT' },

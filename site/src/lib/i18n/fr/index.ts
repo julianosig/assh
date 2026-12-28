@@ -16,10 +16,7 @@ export const fr: Dictionary = {
 		language: 'Langue'
 	},
 	hero: {
-		headline: [
-			{ text: 'Workspace SSH d’agents', mark: true },
-			{ text: ' chiffré', mark: false }
-		],
+		headline: 'Workspace SSH d’agents',
 		summary:
 			'Collez vos captures dans les agents qui tournent sur vos serveurs. La connexion tombe, ils continuent.',
 		badges: [

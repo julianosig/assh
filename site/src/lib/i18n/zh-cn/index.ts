@@ -16,10 +16,7 @@ export const zhCn: Dictionary = {
 		language: '语言'
 	},
 	hero: {
-		headline: [
-			{ text: '加密的', mark: false },
-			{ text: '智能体 SSH 工作区', mark: true }
-		],
+		headline: '智能体 SSH 工作区',
 		summary: '把截图直接粘贴给服务器上的智能体。断线了，它们照样继续工作。',
 		badges: [
 			{ icon: 'license', strong: '开源', rest: 'MIT' },

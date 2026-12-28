@@ -16,10 +16,7 @@ export const ko: Dictionary = {
 		language: '언어'
 	},
 	hero: {
-		headline: [
-			{ text: '암호화된 ', mark: false },
-			{ text: '에이전트 SSH 워크스페이스', mark: true }
-		],
+		headline: '에이전트 SSH 워크스페이스',
 		summary:
 			'서버에서 돌아가는 에이전트에 스크린숏을 바로 붙여 넣으세요. 연결이 끊겨도 계속 일합니다.',
 		badges: [

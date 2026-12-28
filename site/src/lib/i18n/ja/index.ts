@@ -16,10 +16,7 @@ export const ja: Dictionary = {
 		language: '言語'
 	},
 	hero: {
-		headline: [
-			{ text: '暗号化された', mark: false },
-			{ text: 'エージェント SSH 環境', mark: true }
-		],
+		headline: 'エージェント SSH ワークスペース',
 		summary:
 			'サーバーで動くエージェントに、スクリーンショットをそのまま貼り付け。接続が切れても、作業は止まりません。',
 		badges: [

@@ -16,10 +16,7 @@ export const de: Dictionary = {
 		language: 'Sprache'
 	},
 	hero: {
-		headline: [
-			{ text: 'Verschlüsselter ', mark: false },
-			{ text: 'Agenten-SSH-Workspace', mark: true }
-		],
+		headline: 'Agenten-SSH-Workspace',
 		summary:
 			'Füge Screenshots direkt in Agenten auf deinen Servern ein. Bricht die Verbindung ab, arbeiten sie weiter.',
 		badges: [
