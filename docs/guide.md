@@ -35,8 +35,9 @@ Other servers get a message naming their system.
 Use keys or ssh-agent: the copy, ports, file transfers and the checks before
 a session opens log in without asking. The terminal itself accepts a typed
 password, but a password-only server may stop at those checks. When you
-update ASSH, the server's copy is updated on the next connection, newer
-versions included; sessions already open there keep running. A server with
+update ASSH, the server's copy is updated on the next connection, from
+0.1.0 on and for servers ASSH carries an agent for; sessions already open
+there keep running. Older copies need `assh deploy`. A server with
 a newer ASSH than your computer is left as it is, and the message tells you
 to update yours with the install command. Set `auto_install = false` in the
 settings to turn the automatic copy off; `assh deploy HOST --binary FILE`

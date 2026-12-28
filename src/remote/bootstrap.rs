@@ -194,10 +194,17 @@ const VERSION_LINE: &str = concat!("assh ", env!("CARGO_PKG_VERSION"));
 /// this to its own version.
 const UPGRADES_FROM: (u64, u64, u64) = (0, 1, 0);
 
-/// The version in a `--version` line: `assh A.B.C` and nothing else.
+/// The version in a `--version` line: `assh A.B.C` in plain decimals, and
+/// nothing else.
 fn version(line: &str) -> Option<(u64, u64, u64)> {
     let mut parts = line.strip_prefix("assh ")?.split('.');
-    let mut next = || parts.next()?.parse::<u64>().ok();
+    let mut next = || {
+        let part = parts.next()?;
+        let plain = part.bytes().all(|b| b.is_ascii_digit())
+            && !part.is_empty()
+            && (part == "0" || !part.starts_with('0'));
+        plain.then(|| part.parse::<u64>().ok()).flatten()
+    };
     let version = (next()?, next()?, next()?);
     parts.next().is_none().then_some(version)
 }
@@ -621,6 +628,9 @@ mod tests {
             "assh 0.1",
             "assh 0.1.0.1",
             "assh 0.1.x",
+            "assh 0.1.+0",
+            "assh 0.01.0",
+            "assh 0.1.0 ",
             "ASSH_UNUSABLE",
         ] {
             assert_eq!(
@@ -804,7 +814,7 @@ mod tests {
     }
 
     #[test]
-    fn an_older_agent_is_replaced_and_a_newer_one_is_kept() {
+    fn the_probe_reads_an_installed_version_and_an_unusable_agent() {
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         let bin = home.path().join(".local/bin");
@@ -824,6 +834,8 @@ mod tests {
             .unwrap();
             assert_eq!(found.version.as_deref(), Some(old));
             if probed.is_none() {
+                // Below the protocol this build speaks: left alone.
+                assert_eq!(plan(&found, Some(&digest)), Plan::Mismatch);
                 continue;
             }
             // The script takes it only when the probe saw what is there.
