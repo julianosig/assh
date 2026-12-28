@@ -22,35 +22,32 @@ use tokio::sync::oneshot;
 use unicode_width::UnicodeWidthStr;
 use zeroize::Zeroizing;
 
-/// The name drawn above the box when there is room, in the "ANSI Shadow"
-/// letters. It is the brand, so it is not translated. Every letter is exactly
-/// [`LETTER`] columns wide, which is how the A gets its own colour.
-const WORDMARK: [&str; 6] = [
-    " █████╗ ███████╗███████╗██╗  ██╗",
-    "██╔══██╗██╔════╝██╔════╝██║  ██║",
-    "███████║███████╗███████╗███████║",
-    "██╔══██║╚════██║╚════██║██╔══██║",
-    "██║  ██║███████║███████║██║  ██║",
-    "╚═╝  ╚═╝╚══════╝╚══════╝╚═╝  ╚═╝",
-];
-const LETTER: usize = 8;
-/// The wordmark's width plus a column of margin on each side.
-const WORDMARK_WIDTH: u16 = 4 * LETTER as u16 + 2;
+/// The name drawn above the box when there is room, in half blocks: two
+/// rows, each letter doubled in width for weight. It is the brand, so it is
+/// not translated. The A is the first [`A_WIDTH`] columns, which is how it gets
+/// its own colour.
+const WORDMARK: [&str; 2] = ["▄▄▀▀██  ██▀▀  ██▀▀  ██  ██", "██▀▀██  ▄▄██  ▄▄██  ██▀▀██"];
+const A_WIDTH: usize = 6;
+/// The A's blue: 39 in the 256-colour palette (#00afff), near the site's
+/// accent and shown by terminals without true colour, such as Terminal.app.
+const BLUE: Color = Color::Indexed(39);
 
-/// The wordmark as lines: the A in the accent colour, SSH in white.
+/// Columns the wordmark needs: its rows plus a column of margin each side.
+fn wordmark_width() -> u16 {
+    WORDMARK.iter().map(|row| row.width()).max().unwrap_or(0) as u16 + 2
+}
+
+/// The wordmark as lines: the A blue, SSH in the terminal's own text colour,
+/// so it is white on a dark background and black on a light one.
 fn wordmark() -> Vec<Line<'static>> {
-    let a = Style::default()
-        .fg(Color::Cyan)
-        .add_modifier(Modifier::BOLD);
-    let ssh = Style::default()
-        .fg(Color::White)
-        .add_modifier(Modifier::BOLD);
+    let a = Style::default().fg(BLUE).add_modifier(Modifier::BOLD);
+    let ssh = Style::default().add_modifier(Modifier::BOLD);
     WORDMARK
         .iter()
         .map(|row| {
             let split = row
                 .char_indices()
-                .nth(LETTER)
+                .nth(A_WIDTH)
                 .map_or(row.len(), |(at, _)| at);
             Line::from(vec![
                 Span::styled(&row[..split], a),
@@ -212,7 +209,7 @@ impl Lock {
         // The wordmark and a blank row go above the box only when all of it
         // fits; a smaller terminal keeps exactly the box.
         let banner = WORDMARK.len() as u16 + 1;
-        let room = area.height >= height + banner && area.width >= WORDMARK_WIDTH;
+        let room = area.height >= height + banner && area.width >= wordmark_width();
         let row = if room {
             let [mark, _, row] = Layout::vertical([
                 Constraint::Length(WORDMARK.len() as u16),
@@ -453,18 +450,20 @@ mod tests {
         // One blank row, then the box.
         assert_eq!(rows[top + WORDMARK.len()].trim(), "");
         assert!(rows[top + WORDMARK.len() + 1].contains('┌'));
-        // Every row is as wide as the others, so all start where the second
-        // does; the first begins with a blank.
-        let left = rows[top + 1].chars().take_while(|&c| c == ' ').count() as u16;
-        // The A is cyan and SSH white, on every row.
+        // Both rows are as wide and start with a letter, so the first says
+        // where the wordmark begins.
+        let left = rows[top].chars().take_while(|&c| c == ' ').count() as u16;
+        // The A is blue and SSH in the terminal's text colour, all bold.
+        let width = WORDMARK[0].width() as u16;
         for i in 0..WORDMARK.len() as u16 {
-            let (y, a, s) = (top as u16 + i, left, left + LETTER as u16);
-            for x in (a..s).filter(|&x| buffer[(x, y)].symbol() != " ") {
-                assert_eq!(buffer[(x, y)].fg, Color::Cyan, "A at {x},{y}");
-                assert!(buffer[(x, y)].modifier.contains(Modifier::BOLD));
-            }
-            for x in (s..s + 3 * LETTER as u16).filter(|&x| buffer[(x, y)].symbol() != " ") {
-                assert_eq!(buffer[(x, y)].fg, Color::White, "SSH at {x},{y}");
+            let y = top as u16 + i;
+            for x in (left..left + width).filter(|&x| buffer[(x, y)].symbol() != " ") {
+                let want = if x < left + A_WIDTH as u16 {
+                    BLUE
+                } else {
+                    Color::Reset
+                };
+                assert_eq!(buffer[(x, y)].fg, want, "{x},{y}");
                 assert!(buffer[(x, y)].modifier.contains(Modifier::BOLD));
             }
         }
@@ -473,17 +472,22 @@ mod tests {
 
     #[test]
     fn the_name_sits_above_the_box_only_when_all_of_it_fits() {
-        assert!(WORDMARK.iter().all(|row| row.width() == 4 * LETTER));
+        assert!(
+            WORDMARK
+                .iter()
+                .all(|row| row.width() == WORDMARK[0].width())
+        );
+        assert_eq!(wordmark_width(), 28);
         for lang in Lang::ALL {
             for lock in [Lock::default(), Lock::for_backup()] {
                 let tall = lock_height(&lock, lang) + WORDMARK.len() as u16 + 1;
-                for (width, height) in [(120, 30), (80, 24), (34, tall)] {
+                for (width, height) in [(120, 30), (80, 24), (28, tall)] {
                     assert!(
                         wordmark_at(&lock, lang, width, height).is_some(),
                         "{lang:?} {width}x{height}"
                     );
                 }
-                for (width, height) in [(33, tall), (WORDMARK_WIDTH, tall - 1), (40, 6)] {
+                for (width, height) in [(27, tall), (28, tall - 1), (40, 5)] {
                     assert_eq!(
                         wordmark_at(&lock, lang, width, height),
                         None,
