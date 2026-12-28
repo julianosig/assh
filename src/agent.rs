@@ -383,30 +383,6 @@ impl RemoteSession {
         }
         events
     }
-    /// Everything a terminal that attaches gets, to show what the others
-    /// show: the kept lines in its scrollback, then the screen, the
-    /// terminal's modes and, for one that takes the output as it comes,
-    /// the margins. Nothing of the output itself is replayed, so no
-    /// question to the terminal or copy to the clipboard runs again.
-    fn snapshot(&mut self, rows: u16, raw: bool) -> Vec<u8> {
-        let Self {
-            history,
-            parser,
-            stream,
-            ..
-        } = self;
-        let screen = parser.screen();
-        whole(
-            screen,
-            Whole {
-                shown: None,
-                rows,
-                lines: history.make_contiguous(),
-                modes: Some(&parser.callbacks().modes),
-                margins: raw.then(|| stream.margins(screen.alternate_screen())),
-            },
-        )
-    }
 }
 /// What the parser hands the agent beyond the screen: see
 /// [`RemoteSession::collect`] and [`RemoteSession::pass_on`].
@@ -680,6 +656,8 @@ impl Stream {
                 (Scan::Ground, _) => Scan::Ground,
                 (Scan::Escape, b'[') => Scan::Csi(vec![]),
                 (Scan::Escape, b']' | b'P' | b'_' | b'^' | b'X') => Scan::Text(false),
+                // An intermediate such as `(` in `ESC ( B`, before the last.
+                (Scan::Escape, 0x20..=0x2f) => Scan::Escape,
                 (Scan::Escape, b'c') => {
                     *self = Self::default();
                     reset = true;
@@ -799,7 +777,8 @@ struct Whole<'a> {
     lines: &'a [String],
     /// The terminal's modes, for one whose own are not known.
     modes: Option<&'a Modes>,
-    /// The margins, for one that takes the output as it comes next.
+    /// The margins, for one that takes the output as it comes next, which
+    /// gets the saved cursor too.
     margins: Option<Margins>,
 }
 /// Everything that brings a terminal to the shell's exact state, as
@@ -838,11 +817,20 @@ fn whole(screen: &vt100::Screen, how: Whole<'_>) -> Vec<u8> {
     if let Some(modes) = how.modes {
         out.extend(modes.restore().as_bytes());
     }
-    if let Some(margins) = how.margins
-        && margins != Margins::default()
-    {
-        // Setting them moves the cursor, which goes back where it was,
-        // counted from the top margin in origin mode.
+    if let Some(margins) = how.margins {
+        // The cursor a program saved (`ESC 7`), which the screen keeps to
+        // itself, as restoring it on a copy shows.
+        let mut probe = vt100::Parser::new(std::num::NonZeroU16::MIN, std::num::NonZeroU16::MIN, 0);
+        *probe.screen_mut() = screen.clone();
+        probe.process(b"\x1b8");
+        let saved = probe.screen();
+        let (row, col) = saved.cursor_position();
+        out.extend(format!("\x1b[{};{}H\x1b[0m", row + 1, col + 1).as_bytes());
+        out.extend(saved.attributes_formatted().as_bytes());
+        out.extend(b"\x1b7\x1b[0m");
+        out.extend(screen.attributes_formatted().as_bytes());
+        // Setting the margins moves the cursor too, which goes back where
+        // it was, counted from the top margin in origin mode.
         let (row, col) = screen.cursor_position();
         let top = match margins.region {
             Some((top, 0)) => {
@@ -1149,22 +1137,22 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
         if state.ended {
             return Ok(());
         }
-        // One of the shell's size takes the output as it comes at once if
-        // it can; any other is drawn from the screen until it can (see
-        // `takes_raw`, `fit` and `draw`).
-        let raw = takes_raw(own, state.size, state.parser.screen(), &state.stream);
-        tx.send(state.snapshot(own.0, raw))?;
-        let drawn = (!raw).then(|| state.parser.screen().clone());
-        let lines = state.scrolled;
+        // It comes as one behind on everything, with no line of the history
+        // yet: once the shell takes its size into account, it is drawn
+        // whole as one that caught up, with the kept lines in its
+        // scrollback first (see `draw`). Nothing of the output itself is
+        // replayed, so no question to the terminal or copy to the
+        // clipboard runs again.
         state.clients.push(Client {
             id,
             output: tx,
             size: own,
-            drawn,
-            stale: false,
-            lines,
+            drawn: None,
+            stale: true,
+            lines: 0,
         });
         state.fit();
+        state.draw();
     }
     struct Subscription {
         session: Arc<Mutex<RemoteSession>>,

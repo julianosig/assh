@@ -1360,3 +1360,70 @@ fn attaching_while_lines_wait_to_be_drawn_gets_each_once() {
         .collect();
     assert_eq!(numbered, (1..=60).collect::<Vec<_>>());
 }
+
+/// A terminal that attaches between a program saving the cursor and
+/// restoring it gets the saved cursor too, so what the program writes
+/// after restoring it lands where the shell has it.
+#[test]
+fn attaching_keeps_the_cursor_a_program_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let mut first = Shown::open(&runtime, "saved", 24, 80);
+    frame(
+        &mut first.socket,
+        b'i',
+        b"clear; printf '\\033[5;10H\\0337\\033[1;1HSAVED'; sleep 1; printf '\\0338RESTORED'; sleep 5\n",
+    );
+    first.wait_for("SAVED");
+    let mut late = Shown::open(&runtime, "saved", 24, 80);
+    let shell = same_screen(&mut first, &mut late, |shell| {
+        shell.iter().any(|row| row.contains("RESTORED"))
+    });
+    assert!(shell[4].starts_with("         RESTORED"), "{shell:?}");
+}
+
+/// A sequence with an intermediate byte, as `ESC ( B`, split at it is
+/// not ended by it either.
+#[test]
+fn attaching_after_an_intermediate_byte_shows_no_part_of_the_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let mut first = Shown::open(&runtime, "intermediate", 24, 80);
+    frame(
+        &mut first.socket,
+        b'i',
+        b"clear; printf 'BEFORE\\033('; sleep 1; printf 'B AFTER'; sleep 5\n",
+    );
+    first.wait_for("BEFORE");
+    let mut late = Shown::open(&runtime, "intermediate", 24, 80);
+    let shell = same_screen(&mut first, &mut late, |shell| {
+        shell.iter().any(|row| row.contains("AFTER"))
+    });
+    assert!(shell[0].starts_with("BEFORE AFTER"), "{shell:?}");
+}
+
+/// A smaller terminal that attaches keeps the rows its own size pushes off
+/// the shell's screen, in its scrollback.
+#[test]
+fn a_smaller_terminal_that_attaches_keeps_the_rows_it_pushes_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let mut first = Shown::open(&runtime, "pushed", 30, 80);
+    frame(
+        &mut first.socket,
+        b'i',
+        b"clear; i=0; while [ $i -lt 25 ]; do i=$((i+1)); echo P$i; done; printf PUSHED''-DONE; sleep 5\n",
+    );
+    first.wait_for("PUSHED-DONE");
+    let mut small = Shown::open(&runtime, "pushed", 10, 80);
+    small.wait_for("PUSHED-DONE");
+    let numbered: Vec<u32> = small
+        .lines()
+        .iter()
+        .filter_map(|line| line.strip_prefix('P')?.parse().ok())
+        .collect();
+    assert_eq!(numbered, (1..=25).collect::<Vec<_>>());
+}
