@@ -42,7 +42,7 @@ export function extraType(url) {
 
 /**
  * `Link` header (RFC 8288) for a page, pointing agents at the files written
- * for them; nothing for any other path.
+ * for them, and the API catalog's link to itself; nothing for any other path.
  * @param {string | undefined} url
  */
 export function linkHeader(url) {
