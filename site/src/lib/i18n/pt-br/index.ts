@@ -16,9 +16,9 @@ export const ptBr = {
 		language: 'Idioma'
 	},
 	hero: {
-		title: 'O workspace SSH que faltava',
+		title: 'Workspace SSH criptografado',
 		lead: 'para ',
-		emphasis: 'você e seus agentes.',
+		emphasis: 'agentes',
 		summary:
 			'O tmux mantém um shell vivo em um servidor. O ASSH mantém todas as sessões em todos os servidores, reconecta sozinho, joga seus prints no prompt do agente e abre as portas dele no seu computador. Nada para instalar no servidor.',
 		badges: [

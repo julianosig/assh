@@ -16,9 +16,9 @@ export const es: Dictionary = {
 		language: 'Idioma'
 	},
 	hero: {
-		title: 'El workspace SSH que faltaba',
+		title: 'Workspace SSH cifrado',
 		lead: 'para ',
-		emphasis: 'ti y tus agentes.',
+		emphasis: 'agentes',
 		summary:
 			'tmux mantiene vivo un shell en un servidor. ASSH mantiene cada sesión en cada servidor, se reconecta solo, pone tus capturas en el prompt de tu agente y abre sus puertos en tu equipo. Nada que instalar en el servidor.',
 		badges: [

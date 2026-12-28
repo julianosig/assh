@@ -16,9 +16,9 @@ export const id: Dictionary = {
 		language: 'Bahasa'
 	},
 	hero: {
-		title: 'Workspace SSH yang dinanti',
+		title: 'Workspace SSH terenkripsi',
 		lead: 'untuk ',
-		emphasis: 'Anda dan agen Anda.',
+		emphasis: 'agen',
 		summary:
 			'tmux menjaga satu shell tetap hidup di satu server. ASSH menjaga setiap sesi di setiap server, menyambung ulang sendiri, menaruh screenshot Anda ke prompt agen, dan membuka port-nya di komputer Anda. Tidak ada yang perlu dipasang di server.',
 		badges: [

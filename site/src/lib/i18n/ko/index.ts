@@ -16,9 +16,9 @@ export const ko: Dictionary = {
 		language: '언어'
 	},
 	hero: {
-		title: '그동안 없던 SSH 워크스페이스',
+		title: '암호화된 SSH 워크스페이스',
 		lead: '이제 ',
-		emphasis: '나와 내 에이전트를 위해.',
+		emphasis: '에이전트를 위해',
 		summary:
 			'tmux는 서버 하나에서 셸 하나를 살려 둘 뿐입니다. ASSH는 모든 서버의 모든 세션을 지키고, 알아서 다시 연결하며, 스크린숏을 에이전트의 프롬프트에 넣고 그 포트를 내 컴퓨터에서 엽니다. 서버에 설치할 것은 없습니다.',
 		badges: [

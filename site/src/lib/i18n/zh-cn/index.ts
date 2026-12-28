@@ -16,9 +16,9 @@ export const zhCn: Dictionary = {
 		language: '语言'
 	},
 	hero: {
-		title: '一直缺少的 SSH 工作区',
-		lead: '献给',
-		emphasis: '你和你的智能体。',
+		title: '加密的 SSH 工作区',
+		lead: '专为',
+		emphasis: '智能体打造',
 		summary:
 			'tmux 只能让一台服务器上的一个 shell 保持运行。ASSH 让每台服务器上的每个会话都保持运行，断线自动重连，把你的截图放进智能体的提示里，并在你的电脑上打开它的端口。服务器上无需安装任何东西。',
 		badges: [

@@ -16,9 +16,9 @@ export const en: Dictionary = {
 		language: 'Language'
 	},
 	hero: {
-		title: 'The missing SSH workspace',
+		title: 'Encrypted SSH workspace',
 		lead: 'for ',
-		emphasis: 'you and your agents.',
+		emphasis: 'agents',
 		summary:
 			"tmux keeps one shell alive on one server. ASSH keeps every session on every server, reconnects on its own, drops your screenshots into your agent's prompt and opens its ports on your computer. Nothing to install on the server.",
 		badges: [
