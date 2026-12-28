@@ -15,6 +15,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The website and the README are available in eleven languages: English,
   Brazilian Portuguese, Spanish, Simplified Chinese, Hindi, French, German,
   Japanese, Russian, Indonesian and Korean.
+- The website, the README and the guide are rewritten short and plain,
+  around the problems ASSH solves for you and your agents. Build, preview
+  and live-test notes moved from the guide to `CONTRIBUTING.md`.
 
 ## [0.1.0] - 2026-12-27
 
