@@ -39,6 +39,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - In a shared session, of two windows the shell's size only one answers
   what a program asks the terminal, so it no longer gets two answers,
   the second typed into it; the other window is drawn from the screen.
+- A port's connection no longer has the terminal: a jump host asking
+  for a password cannot write over the dashboard or take its keys.
 - A shell that ended on the server no longer keeps its terminal, its
   screen and up to 1 MiB of history in the agent until it restarts: only
   its place in the list stays.

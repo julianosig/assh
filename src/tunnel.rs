@@ -330,9 +330,17 @@ impl ManagedTunnel {
             self.retry(config);
             return;
         }
-        let mut ssh = Command::new("ssh");
-        ssh.env("LC_ALL", "C").args(args(config, &self.spec));
-        if let Err(error) = self.launch(&mut ssh) {
+        let mut ssh = std::process::Command::new("ssh");
+        ssh.env("LC_ALL", "C")
+            .args(args(config, &self.spec))
+            // A ProxyJump child does not inherit BatchMode; it must not open a
+            // graphical password prompt either.
+            .env("SSH_ASKPASS_REQUIRE", "never");
+        // A session of its own: it runs in the background, so nothing it
+        // starts, a jump host's password prompt included, may read the
+        // keyboard or write over the dashboard or a tab.
+        crate::platform::detach_session(&mut ssh);
+        if let Err(error) = self.launch(&mut Command::from(ssh)) {
             self.last_error = Some(TunnelError::Raw(error.to_string()));
             self.retry(config);
             self.state = TunnelState::SpawnFailed;

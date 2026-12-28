@@ -2301,3 +2301,19 @@ fn modes_set_while_reading_the_history_reach_the_terminal_after() {
     workspace.wait_text("\x1b[<99u\x1b[>5u");
     workspace.quit();
 }
+
+/// A tunnel runs in the background: nothing it starts, a jump host's
+/// password prompt included, can open the terminal the dashboard is on.
+#[test]
+fn a_tunnel_has_no_terminal_to_prompt_on() {
+    let dir = fixture(
+        "#!/bin/sh\ncase \"$*\" in *15432*) if (: < /dev/tty) 2>/dev/null; then echo tty; else echo none; fi > \"$ASSH_TEST_DIR/tunnel-tty\";; esac\nexec sleep 30\n",
+        true,
+    );
+    let mut workspace = Workspace::start(dir.path());
+    workspace.wait_text("SERVERS");
+    let seen = || fs::read_to_string(dir.path().join("tunnel-tty")).unwrap_or_default();
+    wait_until(|| !seen().is_empty());
+    assert_eq!(seen(), "none\n");
+    workspace.quit();
+}
