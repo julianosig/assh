@@ -487,8 +487,20 @@ impl RemoteSession {
 struct Passed {
     /// What it collected since it was last asked.
     events: Events,
-    /// Where a row is written to learn whether it wrapped.
-    scratch: String,
+}
+/// Takes the first character written, and stops the writing there.
+#[derive(Default)]
+struct First(Option<char>);
+impl std::fmt::Write for First {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        match text.chars().next() {
+            Some(first) => {
+                self.0 = Some(first);
+                Err(std::fmt::Error)
+            }
+            None => Ok(()),
+        }
+    }
 }
 /// A row gone off the top of the main screen.
 struct Line {
@@ -530,11 +542,11 @@ impl vt100::Callbacks for Passed {
         }
         text.push_str("\x1b[0m");
         // Written again with the same state, a row begins on a new line
-        // only if the one before it did not wrap into it.
-        self.scratch.clear();
-        let wrapped = row
-            .write_formatted_basic(&mut self.scratch, &mut state)
-            .is_ok_and(|()| !self.scratch.starts_with('\n'));
+        // only if the one before it did not wrap into it: the first
+        // character tells, and the rest is never written.
+        let mut first = First::default();
+        let _ = row.write_formatted_basic(&mut first, &mut state);
+        let wrapped = first.0 != Some('\n');
         self.events.scrolled.push(Line { text, wrapped });
     }
     fn copy_to_clipboard(&mut self, _: &mut vt100::Screen, kind: &[u8], data: &[u8]) {
