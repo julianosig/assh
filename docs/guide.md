@@ -62,7 +62,7 @@ sessions. Pick a server and press **Enter**.
 | `t` | Open a port of the selected server |
 | `←` / `→` | Select a port |
 | `Space` | Pause or resume that port |
-| `x` | Remove that port |
+| `x` | Remove that port (one added with `t`) |
 | `r` | Reconnect the saved sessions |
 | `h` | Reload the servers from `~/.ssh/config` |
 | `b` | Back up now |
@@ -130,7 +130,7 @@ and a file that arrives incomplete is thrown away.
 
 Uploads land in `~/.local/share/assh/uploads` on the server and stay until
 you delete them. On Linux, if the shell runs as another user (after `su`),
-the file goes to `/tmp/assh-share-UID` instead, readable by that user only;
+the file goes to `/tmp/assh-share-UID` instead, shared with that user;
 the typed path shows where it went.
 
 **Download** with `Ctrl+B` `g`. It opens in the folder you are working in:
@@ -196,8 +196,9 @@ assh backup rekey      # New backup key, after a leak
 - **What goes in:** `config.toml`, tabs and ports, the language, your
   `~/.ssh/config` with its includes, the keys it names and your default
   `~/.ssh/id_*` keys. Files outside `~/.ssh` go in only if you list them
-  under `[backup] include`, and files over 1 MiB stay out. Anything left out
-  is reported: check before you rely on it.
+  under `[backup] include`, and files over 1 MiB stay out. Some files can be
+  skipped, so before relying on a backup, run `assh backup restore` and check
+  that your keys are there.
 - **Sealed before it leaves.** R2 never sees your files, names or keys.
 - **Runs when you type your password:** at start, after unlocking, and with
   `b` in the dashboard. Up to 20 snapshots per computer.
