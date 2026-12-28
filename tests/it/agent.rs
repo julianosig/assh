@@ -1302,3 +1302,61 @@ fn a_drawn_terminal_waits_for_an_update_in_one_go() {
     }
     large.wait_for("NEVER-ENDED");
 }
+
+/// A terminal of the shell's size that attaches while the shell's output
+/// so far ends inside a sequence or a character is drawn from the screen,
+/// so that the rest of it is not shown as text.
+#[test]
+fn attaching_in_the_middle_of_a_sequence_shows_no_part_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let mut first = Shown::open(&runtime, "split", 24, 80);
+    frame(
+        &mut first.socket,
+        b'i',
+        b"clear; printf 'HALF\\033[3'; sleep 1; printf '1mRED\\033[0m \\303'; sleep 1; printf '\\251 SPLIT''-DONE'; sleep 5\n",
+    );
+    first.wait_for("HALF");
+    let mut sequence = Shown::open(&runtime, "split", 24, 80);
+    sequence.wait_for("HALF");
+    first.wait_for("RED");
+    let mut character = Shown::open(&runtime, "split", 24, 80);
+    character.wait_for("RED");
+    for late in [&mut sequence, &mut character] {
+        let shell = same_screen(&mut first, late, |shell| {
+            shell.iter().any(|row| row.contains("SPLIT-DONE"))
+        });
+        assert!(
+            shell
+                .iter()
+                .any(|row| row.starts_with("HALFRED \u{e9} SPLIT-DONE")),
+            "{shell:?}"
+        );
+    }
+}
+
+/// A terminal that attaches while lines wait to reach the larger ones gets
+/// each line once.
+#[test]
+fn attaching_while_lines_wait_to_be_drawn_gets_each_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let mut small = Shown::open(&runtime, "once", 24, 80);
+    let _large = Shown::open(&runtime, "once", 30, 100);
+    frame(
+        &mut small.socket,
+        b'i',
+        b"clear; printf '\\033[?2026h'; i=0; while [ $i -lt 60 ]; do i=$((i+1)); echo L$i; done; sleep 1; printf '\\033[?2026l'; echo ONCE''-DONE; sleep 5\n",
+    );
+    small.wait_for("L60");
+    let mut late = Shown::open(&runtime, "once", 30, 100);
+    late.wait_for("ONCE-DONE");
+    let numbered: Vec<u32> = late
+        .lines()
+        .iter()
+        .filter_map(|line| line.strip_prefix('L')?.parse().ok())
+        .collect();
+    assert_eq!(numbered, (1..=60).collect::<Vec<_>>());
+}

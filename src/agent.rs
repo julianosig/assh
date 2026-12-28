@@ -116,9 +116,9 @@ struct RemoteSession {
     /// terminal that attaches: see [`RemoteSession::collect`].
     history: VecDeque<String>,
     history_bytes: usize,
-    /// Those of them gone since the terminals drawn from the screen were
-    /// last drawn, for their scrollback: see [`RemoteSession::draw`].
-    pending: Vec<String>,
+    /// How many lines ever went to the history: each terminal knows up to
+    /// which of them it has (see [`Client::lines`]).
+    scrolled: u64,
     /// What the screen does not tell of the output: see [`Stream`].
     stream: Stream,
     clients: Vec<Client>,
@@ -147,6 +147,9 @@ struct Client {
     /// zellij redraw a client that could not keep up instead of dropping
     /// it. One that stops reading for long is disconnected by its writer.
     stale: bool,
+    /// Up to which of the lines gone to the history (see
+    /// [`RemoteSession::scrolled`]) it has in its scrollback.
+    lines: u64,
 }
 impl Client {
     /// Sends it `bytes`, unless it fell behind or does now.
@@ -207,11 +210,15 @@ impl RemoteSession {
         // which the shell's programs draw anew, margins and all, as the
         // redraw cannot set those; on the alternate screen, only once the
         // program leaves it (see `draw`), as the main one it would go back
-        // to was never drawn on it. One that fell behind is drawn whole
-        // when it catches up.
+        // to was never drawn on it (see `draw` for both). One that fell
+        // behind is drawn whole when it catches up.
         let (size, screen) = (self.size, self.parser.screen());
+        // Nor while the shell's output so far ends inside a sequence or a
+        // character, which the rest of would come apart from it.
+        let rest = self.stream.at_rest();
         for client in self.clients.iter_mut().filter(|client| !client.stale) {
             let drawn = client.size != size
+                || !rest
                 || client.drawn.is_some() && (!resized || screen.alternate_screen());
             if !resized && drawn == client.drawn.is_some() {
                 continue;
@@ -254,60 +261,57 @@ impl RemoteSession {
             self.changed();
             return;
         }
-        // The lines gone off the screen meanwhile go to their scrollback
-        // first, with the screen then drawn whole.
-        let pending = std::mem::take(&mut self.pending);
         let Self {
             clients,
             parser,
             stream,
             size,
+            history,
+            scrolled,
             ..
         } = self;
-        let (size, screen) = (*size, parser.screen());
+        let (size, screen, scrolled) = (*size, parser.screen(), *scrolled);
+        let history = history.make_contiguous();
         for client in clients.iter_mut() {
-            if client.stale {
-                let raw = client.size == size && !screen.alternate_screen();
+            // The lines gone off the screen since it was last drawn go to
+            // its scrollback first, with the screen then drawn whole.
+            let lines = since(history, scrolled, client.lines);
+            let raw = takes_raw(client.size, size, screen, stream);
+            let frame = if client.stale {
                 let how = Whole {
                     shown: None,
                     rows: client.size.0,
-                    lines: &pending,
+                    lines,
                     modes: Some(&parser.callbacks().modes),
-                    margins: raw.then(|| stream.margins(screen.alternate_screen())),
+                    margins: raw.then(|| stream.margins(false)),
                 };
-                if client
-                    .output
-                    .try_send(synchronized(whole(screen, how)))
-                    .is_ok()
-                {
-                    client.stale = false;
-                    client.drawn = (!raw).then(|| screen.clone());
-                }
-                continue;
-            }
-            let Some(drawn) = &mut client.drawn else {
-                continue;
-            };
-            let diff = if pending.is_empty() {
-                render(screen, Some(drawn))
-            } else {
+                client.stale = false;
+                whole(screen, how)
+            } else if let Some(drawn) = &client.drawn {
                 let how = Whole {
                     shown: Some(drawn),
                     rows: client.size.0,
-                    lines: &pending,
+                    lines,
                     modes: None,
-                    margins: None,
+                    // One of the shell's size goes back to the output as it
+                    // comes once that can follow on what it shows.
+                    margins: raw.then(|| stream.margins(false)),
                 };
-                whole(screen, how)
-            };
-            if diff.is_empty() {
+                if lines.is_empty() && !raw {
+                    render(screen, Some(drawn))
+                } else {
+                    whole(screen, how)
+                }
+            } else {
                 continue;
+            };
+            if !frame.is_empty() {
+                client.send(synchronized(frame));
             }
-            // One of the shell's size that waited for the program to leave
-            // the alternate screen has just had the main one drawn whole.
-            let left = drawn.alternate_screen() && !screen.alternate_screen();
-            client.drawn = (client.size != size || !left).then(|| screen.clone());
-            client.send(synchronized(diff));
+            if !client.stale {
+                client.drawn = (!raw).then(|| screen.clone());
+                client.lines = scrolled;
+            }
         }
         // One that fell behind is tried again in a frame.
         self.stalled();
@@ -366,17 +370,8 @@ impl RemoteSession {
     /// is returned to be passed on.
     fn collect(&mut self) -> Events {
         let mut events = std::mem::take(&mut self.parser.callbacks_mut().events);
-        // Kept for those drawn from the screen and those that fell behind.
-        if self
-            .clients
-            .iter()
-            .any(|client| client.drawn.is_some() || client.stale)
-        {
-            self.pending.extend(events.scrolled.iter().cloned());
-            let over = self.pending.len().saturating_sub(HISTORY_LINES);
-            self.pending.drain(..over);
-        }
         for line in events.scrolled.drain(..) {
+            self.scrolled += 1;
             self.history_bytes += line.len();
             self.history.push_back(line);
             while self.history.len() > HISTORY_LINES || self.history_bytes > HISTORY_BYTES {
@@ -645,6 +640,8 @@ struct Stream {
     alternate: bool,
     /// Since when a program has been updating its screen in one go.
     synchronized: Option<Instant>,
+    /// The bytes still to come of a character in UTF-8.
+    utf8: u8,
 }
 #[derive(Default)]
 enum Scan {
@@ -664,6 +661,13 @@ impl Stream {
     fn feed(&mut self, bytes: &[u8]) -> bool {
         let mut reset = false;
         for &byte in bytes {
+            self.utf8 = match byte {
+                0x80..=0xbf => self.utf8.saturating_sub(1),
+                0xc0..=0xdf => 1,
+                0xe0..=0xef => 2,
+                0xf0..=0xf7 => 3,
+                _ => 0,
+            };
             self.scan = match (std::mem::take(&mut self.scan), byte) {
                 // CAN and SUB end any sequence.
                 (_, 0x18 | 0x1a) => Scan::Ground,
@@ -748,6 +752,11 @@ impl Stream {
             _ => {}
         }
     }
+    /// Whether the output so far ends between sequences and characters, so
+    /// that what follows can be taken as it comes.
+    fn at_rest(&self) -> bool {
+        matches!(self.scan, Scan::Ground) && self.utf8 == 0
+    }
     /// A new size gives both screens their whole height, as the parser does.
     fn resized(&mut self) {
         self.margins = [Margins::default(); 2];
@@ -756,6 +765,21 @@ impl Stream {
     fn margins(&self, alternate: bool) -> Margins {
         self.margins[usize::from(alternate)]
     }
+}
+/// Whether a terminal of size `own` can take the shell's output as it
+/// comes from now on: of the shell's size, on the main screen, which it
+/// can be drawn on whole with the margins, and with the output so far
+/// ending between sequences and characters. Any other is drawn from the
+/// screen.
+fn takes_raw(own: (u16, u16), size: (u16, u16), screen: &vt100::Screen, stream: &Stream) -> bool {
+    own == size && !screen.alternate_screen() && stream.at_rest()
+}
+/// The lines of `history`, which ends with the `scrolled`th, after the
+/// `seen`th: those still kept.
+fn since(history: &[String], scrolled: u64, seen: u64) -> &[String] {
+    let first = scrolled - history.len() as u64;
+    let skip = usize::try_from(seen.saturating_sub(first)).unwrap_or(usize::MAX);
+    history.get(skip..).unwrap_or_default()
 }
 /// The longest a program's synchronized update holds the drawing back.
 const SYNCHRONIZED: Duration = Duration::from_millis(250);
@@ -979,7 +1003,7 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
         ),
         history: VecDeque::new(),
         history_bytes: 0,
-        pending: vec![],
+        scrolled: 0,
         stream: Stream::default(),
         clients: vec![],
         ended: false,
@@ -1005,7 +1029,7 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
             let raw: Vec<u64> = state
                 .clients
                 .iter()
-                .filter(|client| client.drawn.is_none())
+                .filter(|client| client.drawn.is_none() && !client.stale)
                 .map(|client| client.id)
                 .collect();
             state.pass_on();
@@ -1013,10 +1037,15 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
                 state.changed();
             }
             // One that cannot keep up falls behind instead of blocking
-            // every shell, and is drawn whole when it catches up.
+            // every shell, and is drawn whole when it catches up. One that
+            // caught up with this read already has it.
+            let scrolled = state.scrolled;
             for client in &mut state.clients {
                 if raw.contains(&client.id) {
                     client.send(buf[..n].to_vec());
+                    if !client.stale {
+                        client.lines = scrolled;
+                    }
                 }
             }
             state.stalled();
@@ -1120,18 +1149,20 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
         if state.ended {
             return Ok(());
         }
-        // One of the shell's size off the alternate screen takes the output
-        // as it comes at once; any other is drawn from the screen until it
-        // safely can (see `fit` and `draw`).
-        let raw = own == state.size && !state.parser.screen().alternate_screen();
+        // One of the shell's size takes the output as it comes at once if
+        // it can; any other is drawn from the screen until it can (see
+        // `takes_raw`, `fit` and `draw`).
+        let raw = takes_raw(own, state.size, state.parser.screen(), &state.stream);
         tx.send(state.snapshot(own.0, raw))?;
         let drawn = (!raw).then(|| state.parser.screen().clone());
+        let lines = state.scrolled;
         state.clients.push(Client {
             id,
             output: tx,
             size: own,
             drawn,
             stale: false,
+            lines,
         });
         state.fit();
     }
