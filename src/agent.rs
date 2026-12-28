@@ -170,14 +170,16 @@ impl RemoteSession {
                 self.keep(&redraw);
             }
             // A terminal is drawn whole when the size changed, each having
-            // drawn the old one its own way, and when it starts or stops
-            // being drawn from the screen. One that cannot take it is
-            // dropped, as for output; the size may then change again.
+            // drawn the old one its own way, and when it starts being drawn
+            // from the screen. It takes the output as it comes again only
+            // with a new size, which the shell's programs draw anew, margins
+            // and all: the redraw cannot set those. One that cannot take it
+            // is dropped, as for output; the size may then change again.
             let before = self.clients.len();
             let (size, screen) = (self.size, self.parser.screen());
             self.clients.retain_mut(|client| {
                 let larger = client.size != size;
-                if !resized && larger == client.drawn.is_some() {
+                if !resized && (!larger || client.drawn.is_some()) {
                     return true;
                 }
                 client.drawn = larger.then(|| screen.clone());

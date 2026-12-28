@@ -977,3 +977,30 @@ fn a_larger_terminal_gets_the_last_output_of_a_shell_that_ends() {
     assert!(shown.contains("LAST-WORDS"), "{shown}");
     drop(small);
 }
+
+/// A terminal drawn from the screen that shrinks to the shell's size stays
+/// drawn so until the shell's size changes: the margins and origin mode a
+/// program set before are not in a redraw, and the output as it comes
+/// would land elsewhere without them.
+#[test]
+fn a_terminal_that_shrinks_to_the_shell_size_keeps_showing_its_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let mut small = Shown::open(&runtime, "shrunk", 30, 100);
+    let mut large = Shown::open(&runtime, "shrunk", 40, 120);
+    frame(
+        &mut small.socket,
+        b'i',
+        b"clear; printf '\\033[5;20r\\033[?6hSET'; sleep 1; printf '\\033[1;1HORIGIN'; sleep 5\n",
+    );
+    same_screen(&mut small, &mut large, |shell| {
+        shell.iter().any(|row| row.starts_with("SET"))
+    });
+    // Its window now has the shell's size.
+    frame(&mut large.socket, b'r', &[0, 30, 0, 100]);
+    let shell = same_screen(&mut small, &mut large, |shell| {
+        shell.iter().any(|row| row.starts_with("ORIGIN"))
+    });
+    assert!(shell[4].starts_with("ORIGIN"), "{shell:?}");
+}
