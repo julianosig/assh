@@ -1337,7 +1337,7 @@ fn the_dashboard_opens_only_after_the_right_password_and_never_echoes_it() {
         let seen = String::from_utf8_lossy(&workspace.seen);
         // The name heads the first prompt once, retries included; the
         // dashboard draws its own afterwards.
-        let banner = "\x1b[1;38;5;39m▄▄▀▀██\x1b[0;1m";
+        let banner = "\x1b[1;38;5;39m▄▀▀█\x1b[0;1m";
         let prompt = seen.find("assword: ").unwrap();
         let dashboard = seen.find("SERVERS").unwrap();
         assert!(seen.find(banner).unwrap() < prompt, "{seen}");

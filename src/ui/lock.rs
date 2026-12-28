@@ -41,16 +41,30 @@ fn wordmark_width() -> u16 {
 /// so it is white on a dark background and black on a light one, whatever
 /// colour is drawn under it.
 pub(super) fn wordmark() -> Vec<Line<'static>> {
+    styled(&WORDMARK, A_WIDTH)
+}
+
+/// The same name about a third narrower, for the top of the dashboard: one
+/// column a pixel instead of two, the A and the H keeping a wider middle.
+/// It cannot be shorter: each letter is four half-block pixels tall.
+const SMALL_WORDMARK: [&str; 2] = ["▄▀▀█ █▀▀ █▀▀ █  █", "█▀▀█ ▄▄█ ▄▄█ █▀▀█"];
+const SMALL_A_WIDTH: usize = 4;
+
+/// The narrower wordmark, coloured alike.
+pub(super) fn small_wordmark() -> Vec<Line<'static>> {
+    styled(&SMALL_WORDMARK, SMALL_A_WIDTH)
+}
+
+fn styled(rows: &[&'static str], a_width: usize) -> Vec<Line<'static>> {
     let a = Style::default().fg(BLUE).add_modifier(Modifier::BOLD);
     let ssh = Style::default()
         .fg(Color::Reset)
         .add_modifier(Modifier::BOLD);
-    WORDMARK
-        .iter()
+    rows.iter()
         .map(|row| {
             let split = row
                 .char_indices()
-                .nth(A_WIDTH)
+                .nth(a_width)
                 .map_or(row.len(), |(at, _)| at);
             Line::from(vec![
                 Span::styled(&row[..split], a),
@@ -60,14 +74,14 @@ pub(super) fn wordmark() -> Vec<Line<'static>> {
         .collect()
 }
 
-/// The wordmark for a plain terminal, before the dashboard exists: the same
-/// rows with the same margin and colours, then a blank line.
+/// The narrower wordmark for a plain terminal, before the dashboard exists:
+/// the dashboard's rows with the same margin and colours, then a blank line.
 pub(crate) fn wordmark_ansi() -> String {
     let mut out = String::new();
-    for row in WORDMARK {
+    for row in SMALL_WORDMARK {
         let split = row
             .char_indices()
-            .nth(A_WIDTH)
+            .nth(SMALL_A_WIDTH)
             .map_or(row.len(), |(at, _)| at);
         out.push_str(&format!(
             " \x1b[1;38;5;39m{}\x1b[0;1m{}\x1b[0m\n",
@@ -521,13 +535,13 @@ mod tests {
 
     /// Rows of the text alone: from the title to the keys.
     #[test]
-    fn the_plain_wordmark_matches_the_drawn_one() {
+    fn the_plain_wordmark_matches_the_dashboards() {
         let text = wordmark_ansi();
         let rows: Vec<&str> = text.split('\n').collect();
         // Two rows, a blank line, and nothing after it.
         assert_eq!(rows.len(), 4, "{text:?}");
         assert_eq!((rows[2], rows[3]), ("", ""));
-        for (row, mark) in rows.iter().zip(WORDMARK) {
+        for (row, mark) in rows.iter().zip(SMALL_WORDMARK) {
             // A column of margin, the A blue, SSH in the terminal's colour,
             // and the colours reset before the line ends.
             assert!(row.starts_with(" \x1b[1;38;5;39m"), "{row:?}");

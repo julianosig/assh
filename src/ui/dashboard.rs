@@ -117,7 +117,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
             height: NAME_ROWS - 1,
             ..areas[0]
         };
-        frame.render_widget(Paragraph::new(super::lock::wordmark()), name);
+        frame.render_widget(Paragraph::new(super::lock::small_wordmark()), name);
     }
     if let Some(i) = app.active {
         header(app, frame, areas[0]);
@@ -1458,7 +1458,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut app = tabs_app(dir.path());
         app.sessions = vec![tab("api", SessionStatus::Saved)];
-        let mark = super::super::lock::wordmark();
+        let mark = super::super::lock::small_wordmark();
         let row_text = |line: &Line| {
             line.spans
                 .iter()
@@ -1497,7 +1497,10 @@ mod tests {
                 assert!(rows[3].contains(app.text.ui.servers_title));
                 // The A in blue, SSH in the terminal's own colour.
                 assert_eq!(buffer[(1, 1)].fg, Color::Indexed(39));
-                assert_eq!(buffer[(9, 1)].fg, Color::Reset);
+                assert_eq!(buffer[(4, 1)].fg, Color::Indexed(39));
+                assert_eq!(buffer[(6, 1)].fg, Color::Reset);
+                // About a third narrower than the lock's.
+                assert_eq!(first.width(), 17);
             }
             // An open tab keeps its tabs row on top instead.
             app.active = Some(0);
