@@ -755,7 +755,7 @@ fn the_frame_and_the_footer_hide_and_the_choice_is_kept() {
     let dir = fixture("#!/bin/sh\nexec /bin/sh -i\n", false);
     let mut workspace = Workspace::start_mode(dir.path(), true);
     workspace.wait_text(&open_tab(0));
-    // 30 rows: three for the frame, three for the footer, one for gauges.
+    // 30 rows: two for the tabs, three for the footer, one for gauges.
     workspace.send(b"stty size\n");
     workspace.wait_text("24 120");
     // Without the footer (and its gauges): the shell runs to the last row.

@@ -1060,9 +1060,10 @@ struct Piece {
     active: bool,
 }
 
-/// The label of tab `number`, no wider than `cap`: ` 2: name `, with
-/// brackets around the current one. A name that does not fit ends in `…`,
-/// then goes altogether, and what is left is cut as a last resort.
+/// The label of tab `number`, no wider than `cap`: ` 2 name  `, as the
+/// dashboard draws it. A name that does not fit ends in `…`, then goes
+/// altogether, and what is left is cut as a last resort.
+///
 /// A tab as the dashboard draws it: a column of margin, its number, its
 /// name cut to [`TAB_NAME`] columns, and two columns that, with the next
 /// tab's margin, keep tabs three apart. The selected one differs only in

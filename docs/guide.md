@@ -118,8 +118,9 @@ Press `Ctrl+B`, let go, then a key:
 | `r` | Reconnect |
 | `q` | Quit; sessions keep running |
 
-`Ctrl+B` twice sends `Ctrl+B` to the server. The footer always shows the keys
-that work right now.
+`Ctrl+B` twice sends `Ctrl+B` to the server. The tabs sit on the top row as
+on the dashboard, the current one in bold; hiding them with `h` gives their
+two rows to the shell. The footer always shows the keys that work right now.
 
 On Linux servers the footer also shows the server's CPU, memory and disk,
 live, so you can see when an agent is eating the machine. It needs key or
