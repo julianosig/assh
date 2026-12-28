@@ -181,9 +181,11 @@ Reverse and SOCKS forwards go in the settings file (see below).
   password and the keys. Nothing appears as you type, not even dots.
   Sessions and ports keep running; nothing you type reaches a server until
   you unlock. `Ctrl+C` quits from there.
-- **Every password prompt** at the start of a command (the workspace,
-  `assh password`, `assh backup`, `assh recover`) begins beside the ASSH
-  name.
+- **The first password prompt** of a command (the workspace,
+  `assh password`, `assh backup`, `assh recover`) sits beside the ASSH
+  name, typed at a terminal; a retry gets a row of its own. Choosing the
+  first password, the name comes on its own rows with the explanation
+  under it. A password piped in sees none of it.
 - **Vault.** Tabs, ports, the backup key and the R2 credentials live in one
   file, `~/.local/state/assh/vault`, sealed with XChaCha20-Poly1305 under a
   key that Argon2id derives from your password. The password itself is never

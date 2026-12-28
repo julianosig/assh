@@ -49,8 +49,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   asks for the password and says nothing appears while you type: the
   `LOCKED` title, the reminder that sessions keep running and the dots
   that counted the typed characters are gone.
-- Every command that starts by asking for the password shows the
-  narrower ASSH name first, with the prompt beside its second row.
+- Every command that starts by asking for the password at a terminal
+  shows the narrower ASSH name first, with the first prompt beside its
+  second row (the first-password explanation goes under it instead).
 - The website speaks to agents: three read-only WebMCP tools (install
   command, features, links), the page as Markdown in every language
   (`/index.md`), `/llms.txt`, an agent skill under
