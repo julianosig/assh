@@ -1185,6 +1185,13 @@ fn carried_key(key: &KeyEvent) -> Option<Vec<u8>> {
     encode_key(*key, false)
 }
 
+/// The notice after leaving a tab for the dashboard: the tab list is the
+/// header, so the notice says the tab was kept, and how. An error saving the
+/// language or the layout matters more, and stays.
+fn left_tab_notice(session: &Session, text: &'static Text, save_failed: bool) -> Option<String> {
+    (!save_failed).then(|| session.status.text(text))
+}
+
 /// Drops what was kept for a tab that will not get it, and the rest of a
 /// paste it began.
 /// Shows why tab `i` could not open. Nothing kept for it is kept on:
@@ -1730,6 +1737,7 @@ pub async fn run(
                         let store = &app.store;
                         let _ = tokio::task::block_in_place(|| store.set_last(last));
                     }
+                    let save_failed = save_error.is_some() || chrome_error.is_some();
                     if let Some(error) = save_error {
                         app.message = (app.text.ui.language_not_saved)(&error.to_string());
                     }
@@ -1822,9 +1830,9 @@ pub async fn run(
                         }
                         Ok(_) => {
                             app.active = None;
-                            // The tab list is the header now: the notice
-                            // says the tab was kept, and how.
-                            app.message = app.sessions[i].status.text(app.text);
+                            if let Some(notice) = left_tab_notice(&app.sessions[i], app.text, save_failed) {
+                                app.message = notice;
+                            }
                         }
                         Err(error) => {
                             failed_to_open(&mut app, &mut decoder,
@@ -1979,6 +1987,24 @@ pub(crate) fn test_paths(dir: &Path) -> Paths {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn leaving_a_tab_says_it_was_kept_unless_a_save_failed() {
+        let mut session = Session::new(SavedSession {
+            host: "dev".into(),
+            name: "assh-1".into(),
+            title: None,
+        });
+        session.status = SessionStatus::SavedConnected;
+        for lang in Lang::ALL {
+            let text = lang.text();
+            assert_eq!(
+                left_tab_notice(&session, text, false),
+                Some(text.status.saved_connected.to_string())
+            );
+            // The language or layout error already in the notice stays.
+            assert_eq!(left_tab_notice(&session, text, true), None);
+        }
+    }
     use super::*;
 
     #[test]

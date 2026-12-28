@@ -180,9 +180,18 @@ fn header(app: &App, frame: &mut Frame, area: Rect) {
         .enumerate()
         .map(|(i, session)| {
             let (color, badge) = tab_state(app, session);
-            // The title is cut, never the word that says the tab failed.
+            // The title is cut, never the word that says the tab failed: it
+            // gets what the row leaves after the number, the word, the
+            // rounded ends and the markers for hidden tabs, up to 20 columns.
             let badge = badge.map(|word| format!(" · {word}")).unwrap_or_default();
-            let title = format!("{i} {}{badge}", fit(session.saved.display_title(), 20));
+            let number = format!("{i} ");
+            let room = (inner.width as usize)
+                .saturating_sub(number.width() + badge.width() + 2 + 4)
+                .clamp(1, 20);
+            let title = format!(
+                "{number}{}{badge}",
+                fit(session.saved.display_title(), room)
+            );
             let style = if app.active == Some(i) {
                 (Style::default().fg(BG), color)
             } else {
@@ -1035,6 +1044,12 @@ mod tests {
                 fit("a-title-long-enough-to-be-cut", 20),
                 app.text.ui.badge_failed
             );
+            // At 32 columns the long failed title is cut further, and the
+            // word and the rounded end still show.
+            app.active = Some(1);
+            let rows = screen(&mut app, 32, 14);
+            let word = format!(" · {}{RIGHT_CAP}", app.text.ui.badge_failed);
+            assert!(rows[1].contains(&word), "{lang:?}: {}", rows[1]);
             for (width, height) in [(120, 30), (80, 24), (59, 19)] {
                 for active in [None, Some(0), Some(1)] {
                     app.active = active;
