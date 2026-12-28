@@ -52,7 +52,6 @@ pub static TEXT: Text = Text {
         mirror_how: "Select a host and press t.",
         mirror_restored: "Your tunnels come back when you reopen.",
         paused: "paused",
-        reconnections: |count| format!("{count} reconnections"),
         sessions_empty: "No tabs yet: Enter on a server opens one.",
         badge_failed: "failed",
         prefix_title: "PREFIX",

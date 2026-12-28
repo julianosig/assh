@@ -689,17 +689,11 @@ fn tunnels(app: &App, frame: &mut Frame, inner: Rect) {
             });
             first.push(span(format!("  {status}"), color));
             let mut lines = vec![Line::from(first)];
-            // A second row only when it says something: why it failed, or
-            // how often it reconnected. Tunnels sit one after another.
-            let detail = if let Some(error) = &tunnel.last_error {
-                Some((fit(&error.text(app.text), width.saturating_sub(5)), RED))
-            } else if tunnel.restarts > 0 {
-                Some(((t.reconnections)(tunnel.restarts), MUTED))
-            } else {
-                None
-            };
-            if let Some((detail, color)) = detail {
-                lines.push(Line::from(span(format!("     {detail}"), color)));
+            // A second row only when it says why it failed. Tunnels sit one
+            // after another.
+            if let Some(error) = &tunnel.last_error {
+                let detail = fit(&error.text(app.text), width.saturating_sub(5));
+                lines.push(Line::from(span(format!("     {detail}"), RED)));
             }
             ListItem::new(lines)
         })
@@ -2515,6 +2509,10 @@ mod tests {
                 ));
                 t.restarts = 2;
             }
+            // How often a working tunnel reconnected is not shown.
+            if port == 5432 {
+                t.restarts = 3;
+            }
             app.tunnels.push(t);
         }
         for (i, title) in ["API · produção", "Logs de aplicação", "Deploy"]
@@ -2564,6 +2562,14 @@ mod tests {
                     .iter()
                     .map(|c| c.symbol())
                     .collect::<String>();
+                for count in [
+                    "3 reconnections",
+                    "3 reconexões",
+                    "2 reconnections",
+                    "2 reconexões",
+                ] {
+                    assert!(!text.contains(count), "{name}: {count}");
+                }
                 // A dialog may cover the sessions on a small screen.
                 assert!(modal || text.contains("API"), "{name}: missing tabs");
                 if name == "selected" {

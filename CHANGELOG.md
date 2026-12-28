@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- A tunnel no longer shows how often it reconnected under its row; the
+  second row appears only to say why it failed.
+
 ## [0.1.2] - 2026-12-28
 
 ### Added
