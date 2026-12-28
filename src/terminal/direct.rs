@@ -1139,13 +1139,17 @@ async fn run_inner(
                             live_requested = true;
                         }
                         // Looking the paths up may wait on a slow disk: off
-                        // the runtime.
+                        // the runtime, and for a moment at most, after
+                        // which the paste is text, as it most likely is.
                         let replacement = match std::str::from_utf8(&bytes) {
                             Ok(text) => {
                                 let text = text.to_owned();
-                                tokio::task::spawn_blocking(move || local_files(&text))
+                                let lookup =
+                                    tokio::task::spawn_blocking(move || local_files(&text));
+                                tokio::time::timeout(PATH_LOOKUP, lookup)
                                     .await
                                     .ok()
+                                    .and_then(Result::ok)
                                     .flatten()
                             }
                             Err(_) => None,
@@ -2016,6 +2020,8 @@ fn is_input(event: &PasteEvent, activity: &mut Activity) -> bool {
     }
 }
 
+/// How long a paste waits at most to learn whether it names local files.
+const PATH_LOOKUP: std::time::Duration = std::time::Duration::from_millis(200);
 /// How much input is read between looks at the rest of the runtime.
 const HANDED_CHUNK: usize = 64 * 1024;
 /// What a paste holds at most: a larger one is dropped to its end.
