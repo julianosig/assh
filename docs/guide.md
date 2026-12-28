@@ -52,7 +52,8 @@ them. `assh password` changes it.
 
 The dashboard lists the servers in your `~/.ssh/config` (including `Include`
 files; patterns such as `Host *.company` are skipped) beside your ports. Your
-sessions are the tabs at the top. Pick a server and press **Enter**.
+sessions are the rounded tabs on the top row. Pick a server and press
+**Enter**.
 
 | Key | In the dashboard |
 | --- | --- |
