@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         mpsc::{self, SyncSender},
     },
     thread,
@@ -28,6 +28,9 @@ const LIMIT: usize = 1024 * 1024;
 /// of at most [`LIMIT`], a bound on the memory it can take.
 const INPUT_FRAMES: usize = 16;
 const HISTORY_LIMIT: usize = 16 * 1024 * 1024;
+/// How often a terminal larger than its shell is drawn again at most: the
+/// output of a burst within it is shown at once.
+const FRAME: Duration = Duration::from_millis(20);
 
 #[derive(Deserialize, Serialize)]
 pub struct Attach {
@@ -109,6 +112,9 @@ struct RemoteSession {
     ended: bool,
     /// The PTY's size now, as rows and columns: see [`RemoteSession::fit`].
     size: (u16, u16),
+    /// Whether the screen changed since the terminals larger than the
+    /// shell were last drawn: see [`RemoteSession::draw`].
+    changed: bool,
 }
 /// A terminal attached to a shell.
 struct Client {
@@ -116,6 +122,10 @@ struct Client {
     output: SyncSender<Vec<u8>>,
     /// Its size, as rows and columns.
     size: (u16, u16),
+    /// What it shows, when it is larger than the shell: the screen as it
+    /// was last drawn on it. A terminal the shell's size gets the shell's
+    /// output as it comes instead.
+    drawn: Option<vt100::Screen>,
 }
 impl RemoteSession {
     fn resize(&mut self, (rows, cols): (u16, u16)) -> Result<()> {
@@ -148,25 +158,65 @@ impl RemoteSession {
                 .map(|client| client.size.1)
                 .min()
                 .unwrap_or(self.size.1);
-            if (rows, cols) == self.size || self.resize((rows, cols)).is_err() {
-                return;
-            }
+            let resized = (rows, cols) != self.size && self.resize((rows, cols)).is_ok();
             // Sent under the lock the shell's output takes, so it comes
             // before whatever the shell draws at the new size. CAN and ST
             // first end any sequence a terminal was in the middle of, so
             // that the redraw is not read as part of it.
-            let mut screen = b"\x18\x1b\\\x1b[2J\x1b[H".to_vec();
-            screen.extend(self.parser.screen().state_formatted().as_bytes());
-            // A terminal that attaches later replays it with the rest.
-            self.keep(&screen);
-            // One that cannot take it is dropped, as for output; the size
-            // may then change again.
+            let mut redraw = b"\x18\x1b\\\x1b[2J\x1b[H".to_vec();
+            redraw.extend(self.parser.screen().state_formatted().as_bytes());
+            if resized {
+                // A terminal that attaches later replays it with the rest.
+                self.keep(&redraw);
+            }
+            // A terminal is drawn whole when the size changed, each having
+            // drawn the old one its own way, and when it starts or stops
+            // being drawn from the screen. One that cannot take it is
+            // dropped, as for output; the size may then change again.
             let before = self.clients.len();
-            self.clients
-                .retain(|client| client.output.try_send(screen.clone()).is_ok());
+            let (size, screen) = (self.size, self.parser.screen());
+            self.clients.retain_mut(|client| {
+                let larger = client.size != size;
+                if !resized && larger == client.drawn.is_some() {
+                    return true;
+                }
+                client.drawn = larger.then(|| screen.clone());
+                client.output.try_send(redraw.clone()).is_ok()
+            });
             if self.clients.len() == before {
                 return;
             }
+        }
+    }
+    /// Brings every terminal larger than the shell up to its screen, with
+    /// what changed since it was last drawn, as tmux and zellij draw a
+    /// pane on each client. The shell's output as it comes is meant for a
+    /// terminal of its size: on a larger one, what it scrolls, clears or
+    /// moves relative to the bottom lands elsewhere.
+    fn draw(&mut self) {
+        self.changed = false;
+        if self.clients.iter().all(|client| client.drawn.is_none()) {
+            return;
+        }
+        let screen = self.parser.screen();
+        let before = self.clients.len();
+        self.clients.retain_mut(|client| {
+            let Some(drawn) = &mut client.drawn else {
+                return true;
+            };
+            let diff = screen.state_diff(drawn);
+            if diff.is_empty() {
+                return true;
+            }
+            // One that cannot keep up is dropped, as for output.
+            if client.output.try_send(diff.into_bytes()).is_err() {
+                return false;
+            }
+            *drawn = screen.clone();
+            true
+        });
+        if self.clients.len() != before {
+            self.fit();
         }
     }
     /// Keeps `bytes` in the history a terminal that attaches replays, as
@@ -236,14 +286,20 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
         input,
         pid: child.process_id(),
         child: Some(child),
-        parser: crate::terminal::parser::new_parser(rows, cols),
+        // No scrollback: the history replays the lines gone, and the screen
+        // is copied for each terminal drawn from it.
+        parser: crate::terminal::parser::with_scrollback(rows, cols, 0),
         history: vec![],
         truncated: false,
         clients: vec![],
         ended: false,
         size: (rows, cols),
+        changed: false,
     }));
+    // Wakes the thread drawing the terminals larger than the shell.
+    let wake = Arc::new(Condvar::new());
     let output = session.clone();
+    let woken = wake.clone();
     thread::spawn(move || {
         let mut buf = [0; 8192];
         while let Ok(n) = reader.read(&mut buf) {
@@ -253,11 +309,15 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
             let Ok(mut state) = output.lock() else { return };
             state.parser.process(&buf[..n]);
             state.keep(&buf[..n]);
+            if !state.changed && state.clients.iter().any(|client| client.drawn.is_some()) {
+                state.changed = true;
+                woken.notify_one();
+            }
             // A stalled client is disconnected instead of blocking every PTY or losing bytes.
             let before = state.clients.len();
-            state
-                .clients
-                .retain(|client| client.output.try_send(buf[..n].to_vec()).is_ok());
+            state.clients.retain(|client| {
+                client.drawn.is_some() || client.output.try_send(buf[..n].to_vec()).is_ok()
+            });
             // Its size no longer holds the others back.
             if state.clients.len() != before {
                 state.fit();
@@ -266,12 +326,34 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
         let child = if let Ok(mut state) = output.lock() {
             state.ended = true;
             state.clients.clear();
+            woken.notify_one();
             state.child.take()
         } else {
             None
         };
         if let Some(mut child) = child {
             let _ = child.wait();
+        }
+    });
+    let drawing = session.clone();
+    thread::spawn(move || {
+        let Ok(mut state) = drawing.lock() else {
+            return;
+        };
+        loop {
+            while !state.changed && !state.ended {
+                let Ok(next) = wake.wait(state) else { return };
+                state = next;
+            }
+            if state.ended {
+                return;
+            }
+            // What the shell prints within a frame is drawn once.
+            drop(state);
+            thread::sleep(FRAME);
+            let Ok(next) = drawing.lock() else { return };
+            state = next;
+            state.draw();
         }
     });
     Ok(session)
@@ -338,6 +420,7 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
             id,
             output: tx,
             size: own,
+            drawn: None,
         });
         state.fit();
     }

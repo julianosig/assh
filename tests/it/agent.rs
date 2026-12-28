@@ -791,3 +791,75 @@ fn a_paste_into_a_program_that_is_not_reading_blocks_nothing_else() {
             .all(|line| line == format!("{}\n", "p".repeat(LINE - 1)).as_bytes())
     );
 }
+
+/// What a connection shows, kept as its terminal would draw it.
+struct Shown {
+    socket: UnixStream,
+    parser: vt100::Parser,
+}
+impl Shown {
+    fn open(runtime: &Path, name: &str, rows: u16, cols: u16) -> Self {
+        let mut socket = connect(runtime);
+        let spec = serde_json::json!({ "name": name, "rows": rows, "cols": cols });
+        frame(&mut socket, b'a', spec.to_string().as_bytes());
+        socket
+            .set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        Self {
+            socket,
+            parser: vt100::Parser::new(rows.try_into().unwrap(), cols.try_into().unwrap(), 0),
+        }
+    }
+    /// Takes what has arrived.
+    fn read(&mut self) {
+        let mut buf = [0; 65536];
+        while let Ok(n) = self.socket.read(&mut buf) {
+            assert!(n > 0, "the agent closed the connection");
+            self.parser.process(&buf[..n]);
+        }
+    }
+    /// Its rows within the first `rows` and `cols`.
+    fn rows(&self, rows: usize, cols: u16) -> Vec<String> {
+        self.parser.screen().rows(0, cols).take(rows).collect()
+    }
+}
+
+/// A terminal larger than the shell shows the shell's screen as it is, at
+/// the top left, also after the shell scrolled it and wrote at places
+/// counted from the top: the raw output, meant for the shell's size, would
+/// put them elsewhere on it.
+#[test]
+fn a_terminal_larger_than_its_shell_shows_the_shell_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let mut small = Shown::open(&runtime, "mirror", 30, 100);
+    let mut large = Shown::open(&runtime, "mirror", 40, 120);
+    frame(
+        &mut small.socket,
+        b'i',
+        b"clear; i=0; while [ $i -lt 50 ]; do i=$((i+1)); echo line$i; done; printf '\\033[1;1HTOP\\033[30;1HBOT'; sleep 5\n",
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        small.read();
+        large.read();
+        let shell = small.rows(30, 100);
+        let shown = large.rows(30, 100);
+        if shell[0].starts_with("TOP") && shell[29].starts_with("BOT") && shown == shell {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the larger terminal shows\n{}\ninstead of\n{}",
+            shown.join("\n"),
+            shell.join("\n")
+        );
+    }
+    // Below and beside the shell's screen it shows nothing.
+    let shown = large.rows(40, 120);
+    assert!(
+        shown[30..].iter().all(|row| row.trim().is_empty()),
+        "{shown:?}"
+    );
+}

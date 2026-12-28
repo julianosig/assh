@@ -113,10 +113,15 @@ session).
   same screen and both type into it. The shell takes the fewest rows
   and the fewest columns of the terminals on it, as zellij does, so each
   of you sees all of it and typing never resizes it; a larger window
-  leaves the rest empty. When that size changes, every terminal is drawn
-  again. This needs the agent on the server to be 0.1.4 or later: one
-  that was already running keeps its old behaviour until it restarts,
-  which ends its sessions. `Ctrl+B` `x` closes only your tab, and the
+  shows the shell's screen at its top left and leaves the rest empty.
+  The terminal of the shell's size gets its output as it comes; a larger
+  one is drawn from the shell's screen, as tmux and zellij do, with what
+  changed at most every 20 ms, so what a full-screen program draws lands
+  in the same place on both. Your scrollback in a larger window keeps
+  only what was there before. When the size changes, every terminal is
+  drawn again. This needs the agent on the server to be 0.1.5 or later:
+  one that was already running keeps its old behaviour until it
+  restarts, which ends its sessions. `Ctrl+B` `x` closes only your tab, and the
   shell goes on for the other; `exit` or `Ctrl+D` ends it for both. A
   shell that ended between the list and the choice is not started again.
   While the server is asked, a box in the middle of the screen turns to

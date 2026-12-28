@@ -16,6 +16,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Output that piled up while the window was busy, after a burst, came in
   a few pieces every tenth of a second, so the last lines could take
   seconds to appear. It now goes out at once.
+- A shared session still drew a full-screen program such as Claude Code
+  out of place, its prompt hidden, in the larger of two windows: it got
+  the output meant for the shell's smaller size. A window larger than
+  the shell is now drawn from the shell's screen, as tmux and zellij do,
+  so both show the same. The agent on the server must restart to get it.
+- The last lines ssh printed as it failed could be missing from the
+  message about it.
 
 ## [0.1.4] - 2026-12-28
 
