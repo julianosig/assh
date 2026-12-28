@@ -36,9 +36,9 @@
 | Le Wi-Fi tombe et la session meurt, avec le travail de votre agent. | Shells et agents continuent de tourner sur le serveur. L'onglet revient là où il était. |
 | Dix serveurs, dix agents, dix fenêtres. | Une fenêtre, un onglet pour chacun. `Ctrl+B` et un numéro. |
 | Votre agent tourne sur un serveur et ne voit pas votre capture d'écran. | Copiez-la et appuyez sur `Ctrl+B` `p` : elle part sur le serveur et son chemin arrive dans le prompt. |
-| Votre agent a lancé un serveur de développement que vous ne pouvez pas ouvrir. | Appuyez sur `t` et tapez le port : il s'ouvre sur votre ordinateur. |
+| Votre agent a lancé un serveur de développement que vous ne pouvez pas ouvrir. | Appuyez sur `Ctrl+B` `t` et tapez le port : il s'ouvre sur votre ordinateur. |
 | `scp` chaque fois qu'il vous faut un fichier. | Collez des fichiers avec `Ctrl+B` `p`. Récupérez-les avec `Ctrl+B` `g`. |
-| Des clés éparpillées, et un portable que vous pourriez perdre. | Un coffre chiffré, un verrouillage quand vous vous éloignez et des sauvegardes chiffrées en option. |
+| Des clés éparpillées, et un portable que vous pourriez perdre. | Des sauvegardes chiffrées de vos clés SSH et de vos réglages, et un verrouillage quand vous vous éloignez. |
 
 Sans tmux, sans root et rien à configurer sur le serveur.
 

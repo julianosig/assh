@@ -36,9 +36,9 @@
 | O Wi-Fi cai e a sessão morre, levando junto o trabalho do seu agente. | Terminais e agentes continuam rodando no servidor. A aba volta onde estava. |
 | Dez servidores, dez agentes, dez janelas. | Uma janela, uma aba para cada. `Ctrl+B` e um número. |
 | Seu agente roda num servidor e não vê o seu print. | Copie e aperte `Ctrl+B` `p`: o print vai para o servidor e o caminho cai no prompt. |
-| Seu agente subiu um servidor de desenvolvimento que você não consegue abrir. | Aperte `t` e digite a porta: ela abre no seu computador. |
+| Seu agente subiu um servidor de desenvolvimento que você não consegue abrir. | Aperte `Ctrl+B` `t` e digite a porta: ela abre no seu computador. |
 | `scp` toda vez que precisa de um arquivo. | Cole arquivos com `Ctrl+B` `p`. Traga de volta com `Ctrl+B` `g`. |
-| Chaves espalhadas e um notebook que pode sumir. | Um cofre criptografado, bloqueio quando você sai e backups criptografados opcionais. |
+| Chaves espalhadas e um notebook que pode sumir. | Backups criptografados das suas chaves SSH e configurações, e bloqueio quando você sai. |
 
 Sem tmux, sem root e nada para configurar no servidor.
 

@@ -36,9 +36,9 @@
 | Das WLAN bricht ab, die Session stirbt und mit ihr die Arbeit deines Agenten. | Shells und Agenten laufen auf dem Server weiter. Der Tab kommt zurück, wo er war. |
 | Zehn Server, zehn Agenten, zehn Fenster. | Ein Fenster, ein Tab für jeden. `Ctrl+B` und eine Zahl. |
 | Dein Agent läuft auf einem Server und sieht deinen Screenshot nicht. | Kopiere ihn und drücke `Ctrl+B` `p`: Er geht auf den Server, und sein Pfad landet im Prompt. |
-| Dein Agent hat einen Dev-Server gestartet, den du nicht öffnen kannst. | Drücke `t` und gib den Port ein: Er öffnet sich auf deinem Rechner. |
+| Dein Agent hat einen Dev-Server gestartet, den du nicht öffnen kannst. | Drücke `Ctrl+B` `t` und gib den Port ein: Er öffnet sich auf deinem Rechner. |
 | `scp`, jedes Mal, wenn du eine Datei brauchst. | Dateien mit `Ctrl+B` `p` einfügen. Mit `Ctrl+B` `g` zurückholen. |
-| Schlüssel überall verstreut und ein Laptop, den du verlieren könntest. | Ein verschlüsselter Tresor, eine Sperre, wenn du weggehst, und optionale verschlüsselte Backups. |
+| Schlüssel überall verstreut und ein Laptop, den du verlieren könntest. | Verschlüsselte Backups deiner SSH-Schlüssel und Einstellungen und eine Sperre, wenn du weggehst. |
 
 Kein tmux, kein root und nichts auf dem Server einzurichten.
 

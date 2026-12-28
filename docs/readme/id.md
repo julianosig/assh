@@ -36,9 +36,9 @@
 | Wi-Fi putus dan sesi mati, bersama pekerjaan agen Anda. | Shell dan agen tetap berjalan di server. Tab kembali ke posisi semula. |
 | Sepuluh server, sepuluh agen, sepuluh jendela. | Satu jendela, satu tab untuk masing-masing. `Ctrl+B` lalu nomornya. |
 | Agen Anda berjalan di server dan tidak bisa melihat screenshot Anda. | Salin lalu tekan `Ctrl+B` `p`: screenshot terkirim ke server dan path-nya muncul di prompt. |
-| Agen Anda menjalankan server dev yang tidak bisa Anda buka. | Tekan `t` dan ketik port-nya: port itu terbuka di komputer Anda. |
+| Agen Anda menjalankan server dev yang tidak bisa Anda buka. | Tekan `Ctrl+B` `t` dan ketik port-nya: port itu terbuka di komputer Anda. |
 | `scp` setiap kali butuh file. | Tempel file dengan `Ctrl+B` `p`. Ambil kembali dengan `Ctrl+B` `g`. |
-| Kunci tersebar di mana-mana, dan laptop yang bisa saja hilang. | Brankas terenkripsi, terkunci saat Anda pergi, dan backup terenkripsi opsional. |
+| Kunci tersebar di mana-mana, dan laptop yang bisa saja hilang. | Backup terenkripsi untuk kunci SSH dan pengaturan Anda, dan terkunci saat Anda pergi. |
 
 Tanpa tmux, tanpa root, dan tidak ada yang perlu dikonfigurasi di server.
 

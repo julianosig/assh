@@ -36,9 +36,9 @@
 | The Wi-Fi drops and the session dies, along with your agent's work. | Shells and agents keep running on the server. The tab comes back where it was. |
 | Ten servers, ten agents, ten windows. | One window, one tab each. `Ctrl+B` and a number. |
 | Your agent runs on a server and can't see your screenshot. | Copy it and press `Ctrl+B` `p`: it goes to the server and its path lands in the prompt. |
-| Your agent started a dev server you can't open. | Press `t` and type the port: it opens on your computer. |
+| Your agent started a dev server you can't open. | Press `Ctrl+B` `t` and type the port: it opens on your computer. |
 | `scp` every time you need a file. | Paste files with `Ctrl+B` `p`. Get them back with `Ctrl+B` `g`. |
-| Keys spread around, and a laptop you might lose. | An encrypted vault, a lock when you walk away and optional encrypted backups. |
+| Keys spread around, and a laptop you might lose. | Encrypted backups of your SSH keys and settings, and a lock when you walk away. |
 
 No tmux, no root and nothing to configure on the server.
 

@@ -36,9 +36,9 @@
 | Se cae el Wi-Fi y la sesión muere, y con ella el trabajo de tu agente. | Shells y agentes siguen en marcha en el servidor. La pestaña vuelve donde estaba. |
 | Diez servidores, diez agentes, diez ventanas. | Una ventana, una pestaña para cada uno. `Ctrl+B` y un número. |
 | Tu agente corre en un servidor y no puede ver tu captura de pantalla. | Cópiala y pulsa `Ctrl+B` `p`: va al servidor y su ruta aparece en el prompt. |
-| Tu agente levantó un servidor de desarrollo que no puedes abrir. | Pulsa `t` y escribe el puerto: se abre en tu equipo. |
+| Tu agente levantó un servidor de desarrollo que no puedes abrir. | Pulsa `Ctrl+B` `t` y escribe el puerto: se abre en tu equipo. |
 | `scp` cada vez que necesitas un archivo. | Pega archivos con `Ctrl+B` `p`. Recupéralos con `Ctrl+B` `g`. |
-| Claves por todas partes y un portátil que podrías perder. | Una bóveda cifrada, bloqueo cuando te alejas y copias de seguridad cifradas opcionales. |
+| Claves por todas partes y un portátil que podrías perder. | Copias de seguridad cifradas de tus claves SSH y tu configuración, y bloqueo cuando te alejas. |
 
 Sin tmux, sin root y nada que configurar en el servidor.
 
