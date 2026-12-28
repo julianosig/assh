@@ -5,7 +5,7 @@
 <h1 align="center">ASSH</h1>
 
 <p align="center">
-  <b>Der SSH-Workspace, der noch fehlte.</b><br>
+  <b>Der SSH-Workspace, der dir und deinen Agenten noch fehlte.</b><br>
   Baut auf deinem SSH auf, statt es zu ersetzen.
 </p>
 
@@ -29,15 +29,27 @@
   <a href="ko.md">한국어</a>
 </p>
 
+## Was es löst
+
+| Das Problem | Mit ASSH |
+| --- | --- |
+| Das WLAN bricht ab, die Session stirbt und mit ihr die Arbeit deines Agenten. | Shells und Agenten laufen auf dem Server weiter. Der Tab kommt zurück, wo er war. |
+| Zehn Server, zehn Agenten, zehn Fenster. | Ein Fenster, ein Tab für jeden. `Ctrl+B` und eine Zahl. |
+| Dein Agent läuft auf einem Server und sieht deinen Screenshot nicht. | Kopiere ihn und drücke `Ctrl+B` `p`: Er geht auf den Server, und sein Pfad landet im Prompt. |
+| Dein Agent hat einen Dev-Server gestartet, den du nicht öffnen kannst. | Drücke `t` und gib den Port ein: Er öffnet sich auf deinem Rechner. |
+| `scp`, jedes Mal, wenn du eine Datei brauchst. | Dateien mit `Ctrl+B` `p` einfügen. Mit `Ctrl+B` `g` zurückholen. |
+| Schlüssel überall verstreut und ein Laptop, den du verlieren könntest. | Ein verschlüsselter Tresor, eine Sperre, wenn du weggehst, und optionale verschlüsselte Backups. |
+
+Kein tmux, kein root und nichts auf dem Server einzurichten.
+
 ## Installation
 
 ```sh
 curl -fsSL https://assh.space/install.sh | sh
 ```
 
-Läuft auf macOS (Apple Silicon) und Linux x86_64. Installiert ohne sudo
-nach `~/.local/bin` und prüft den Download vor der Verwendung.
-Du brauchst nur OpenSSH.
+macOS (Apple Silicon) oder Linux x86_64. Installiert ohne sudo nach
+`~/.local/bin`. Du brauchst nur OpenSSH.
 
 ## Benutzung
 
@@ -45,48 +57,25 @@ Du brauchst nur OpenSSH.
 assh
 ```
 
-Wähle einen Server aus deiner `~/.ssh/config` und drücke **Enter**. Das war's:
-Beim ersten Mal richtet sich ASSH selbst auf dem Server ein, ohne root und
-ohne dass du etwas konfigurieren musst.
-
-Beim ersten Start legst du ein Passwort fest. Es schützt deine gespeicherten
-Tabs.
-
-## Was du bekommst
-
-- **Sessions, die überleben.** Das WLAN bricht ab oder der Laptop schläft
-  ein, und die Shell läuft weiter. Der Tab kommt genau dort zurück, wo du
-  aufgehört hast.
-- **Alle Server in Tabs.** Ein Fenster für alle.
-- **Dateien und Bilder einfügen.** Kopiere eine Datei oder einen Screenshot,
-  und sie landet direkt auf dem Server.
-- **Download mit Dateibrowser.** Durchsuche die Ordner des Servers und wähle
-  eine Datei.
-- **Ports mit einer Taste.** Drücke `t`, gib den Port ein, und er öffnet sich
-  auf deinem Rechner.
-- **Sicher ab Werk.** Ein verschlüsselter Tresor, Sperre nach fünf Minuten
-  Leerlauf und optionale verschlüsselte Backups.
-
-## Tasten
+Wähle einen Server aus deiner `~/.ssh/config` und drücke **Enter**. Beim
+ersten Mal legst du ein Passwort fest, das deine gespeicherten Tabs schützt.
 
 Drücke in einer Session `Ctrl+B`, lass los, dann:
 
-| Taste     | Funktion                                            |
-| --------- | --------------------------------------------------- |
-| `d`       | Zurück zum Dashboard (die Session läuft weiter)     |
-| `0`–`99`  | Zu diesem Tab wechseln                              |
-| `[` / `]` | Vorheriger / nächster Tab                           |
-| `p`       | Dateien oder ein Bild auf den Server einfügen       |
-| `g`       | Eine Datei vom Server herunterladen                 |
-| `t`       | Einen Port dieses Servers auf deinem Rechner öffnen |
-| `q`       | Beenden (Sessions laufen weiter)                    |
+| Taste | Funktion |
+| --- | --- |
+| `d` | Zurück zum Dashboard (die Session läuft weiter) |
+| `0`–`99` | Zu diesem Tab wechseln |
+| `p` | Dateien oder einen Screenshot auf den Server einfügen |
+| `g` | Eine Datei vom Server herunterladen |
+| `t` | Einen Port des Servers auf deinem Rechner öffnen |
+| `q` | Beenden (Sessions laufen weiter) |
 
-Auswendig lernen musst du sie nicht: Die Fußzeile zeigt immer die Tasten,
-die gerade funktionieren.
+Die Fußzeile zeigt immer die Tasten, die gerade funktionieren.
 
 ## Mehr erfahren
 
-- [Anleitung](../guide.md): alle Tasten, Tunnel, Backups, Einstellungen und Befehle
+- [Anleitung](../guide.md): alle Tasten, Ports, Backups und Einstellungen
   - Die vollständige Anleitung ist auf Englisch.
 - [Changelog](../../CHANGELOG.md) · [Mitwirken](../../CONTRIBUTING.md) · [Sicherheit](../../SECURITY.md)
 

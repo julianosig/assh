@@ -5,7 +5,7 @@
 <h1 align="center">ASSH</h1>
 
 <p align="center">
-  <b>Le workspace SSH qui manquait.</b><br>
+  <b>Le workspace SSH qui manquait pour vous et vos agents.</b><br>
   Construit sur votre SSH, pas à sa place.
 </p>
 
@@ -29,15 +29,27 @@
   <a href="ko.md">한국어</a>
 </p>
 
+## Ce que ça résout
+
+| Le problème | Avec ASSH |
+| --- | --- |
+| Le Wi-Fi tombe et la session meurt, avec le travail de votre agent. | Shells et agents continuent de tourner sur le serveur. L'onglet revient là où il était. |
+| Dix serveurs, dix agents, dix fenêtres. | Une fenêtre, un onglet pour chacun. `Ctrl+B` et un numéro. |
+| Votre agent tourne sur un serveur et ne voit pas votre capture d'écran. | Copiez-la et appuyez sur `Ctrl+B` `p` : elle part sur le serveur et son chemin arrive dans le prompt. |
+| Votre agent a lancé un serveur de développement que vous ne pouvez pas ouvrir. | Appuyez sur `t` et tapez le port : il s'ouvre sur votre ordinateur. |
+| `scp` chaque fois qu'il vous faut un fichier. | Collez des fichiers avec `Ctrl+B` `p`. Récupérez-les avec `Ctrl+B` `g`. |
+| Des clés éparpillées, et un portable que vous pourriez perdre. | Un coffre chiffré, un verrouillage quand vous vous éloignez et des sauvegardes chiffrées en option. |
+
+Sans tmux, sans root et rien à configurer sur le serveur.
+
 ## Installation
 
 ```sh
 curl -fsSL https://assh.space/install.sh | sh
 ```
 
-Fonctionne sur macOS (Apple Silicon) et Linux x86_64. Il s'installe dans
-`~/.local/bin` sans sudo et vérifie le téléchargement avant de l'utiliser.
-Il vous faut seulement OpenSSH.
+macOS (Apple Silicon) ou Linux x86_64. Il s'installe dans `~/.local/bin`
+sans sudo. Il vous faut seulement OpenSSH.
 
 ## Utilisation
 
@@ -46,47 +58,25 @@ assh
 ```
 
 Choisissez un serveur de votre `~/.ssh/config` et appuyez sur **Enter**.
-C'est tout : la première fois, ASSH s'installe tout seul sur le serveur,
-sans root et sans rien à configurer.
-
-Au premier lancement, vous choisissez un mot de passe. Il protège vos
-onglets enregistrés.
-
-## Ce que vous obtenez
-
-- **Des sessions qui survivent.** Le Wi-Fi tombe ou le portable se met en
-  veille, et le shell continue de tourner. L'onglet revient là où vous
-  l'aviez laissé.
-- **Tous vos serveurs en onglets.** Une seule fenêtre pour tous.
-- **Collez fichiers et images.** Copiez un fichier ou une capture d'écran,
-  il part directement sur le serveur.
-- **Téléchargez avec un explorateur de fichiers.** Parcourez les dossiers
-  du serveur et choisissez un fichier.
-- **Des ports en une touche.** Appuyez sur `t`, tapez le port et il s'ouvre
-  sur votre ordinateur.
-- **Sûr par défaut.** Un coffre chiffré, un verrouillage après cinq minutes
-  d'inactivité et des sauvegardes chiffrées en option.
-
-## Touches
+La première fois, vous choisissez un mot de passe qui protège vos onglets
+enregistrés.
 
 Dans une session, appuyez sur `Ctrl+B`, relâchez, puis :
 
-| Touche    | Action                                            |
-| --------- | ------------------------------------------------- |
-| `d`       | Retour au tableau de bord (la session continue)   |
-| `0`–`99`  | Aller à cet onglet                                |
-| `[` / `]` | Onglet précédent / suivant                        |
-| `p`       | Coller des fichiers ou une image sur le serveur   |
-| `g`       | Télécharger un fichier depuis le serveur          |
-| `t`       | Ouvrir un port de ce serveur sur votre ordinateur |
-| `q`       | Quitter (les sessions continuent)                 |
+| Touche | Action |
+| --- | --- |
+| `d` | Retour au tableau de bord (la session continue) |
+| `0`–`99` | Aller à cet onglet |
+| `p` | Coller des fichiers ou une capture d'écran sur le serveur |
+| `g` | Télécharger un fichier depuis le serveur |
+| `t` | Ouvrir un port du serveur sur votre ordinateur |
+| `q` | Quitter (les sessions continuent) |
 
-Inutile de les retenir : la barre du bas affiche toujours les touches
-disponibles à cet instant.
+La barre du bas affiche toujours les touches disponibles à cet instant.
 
 ## En savoir plus
 
-- [Guide](../guide.md) : toutes les touches, tunnels, sauvegardes, réglages et commandes
+- [Guide](../guide.md) : toutes les touches, ports, sauvegardes et réglages
   - Le guide complet est en anglais.
 - [Changelog](../../CHANGELOG.md) · [Contribuer](../../CONTRIBUTING.md) · [Sécurité](../../SECURITY.md)
 

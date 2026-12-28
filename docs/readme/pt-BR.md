@@ -5,7 +5,7 @@
 <h1 align="center">ASSH</h1>
 
 <p align="center">
-  <b>O workspace SSH que faltava.</b><br>
+  <b>O workspace SSH que faltava para você e seus agentes.</b><br>
   Feito sobre o seu SSH, não no lugar dele.
 </p>
 
@@ -29,15 +29,27 @@
   <a href="ko.md">한국어</a>
 </p>
 
+## O que resolve
+
+| A dor | Com o ASSH |
+| --- | --- |
+| O Wi-Fi cai e a sessão morre, levando junto o trabalho do seu agente. | Terminais e agentes continuam rodando no servidor. A aba volta onde estava. |
+| Dez servidores, dez agentes, dez janelas. | Uma janela, uma aba para cada. `Ctrl+B` e um número. |
+| Seu agente roda num servidor e não vê o seu print. | Copie e aperte `Ctrl+B` `p`: o print vai para o servidor e o caminho cai no prompt. |
+| Seu agente subiu um servidor de desenvolvimento que você não consegue abrir. | Aperte `t` e digite a porta: ela abre no seu computador. |
+| `scp` toda vez que precisa de um arquivo. | Cole arquivos com `Ctrl+B` `p`. Traga de volta com `Ctrl+B` `g`. |
+| Chaves espalhadas e um notebook que pode sumir. | Um cofre criptografado, bloqueio quando você sai e backups criptografados opcionais. |
+
+Sem tmux, sem root e nada para configurar no servidor.
+
 ## Instalar
 
 ```sh
 curl -fsSL https://assh.space/install.sh | sh
 ```
 
-Funciona no macOS (Apple Silicon) e no Linux x86_64. Instala em
-`~/.local/bin` sem sudo e confere o download antes de usar. Você só
-precisa do OpenSSH.
+macOS (Apple Silicon) ou Linux x86_64. Instala em `~/.local/bin` sem
+sudo. Você só precisa do OpenSSH.
 
 ## Usar
 
@@ -45,48 +57,25 @@ precisa do OpenSSH.
 assh
 ```
 
-Escolha um servidor do seu `~/.ssh/config` e aperte **Enter**. Pronto:
-na primeira vez o ASSH se instala sozinho no servidor, sem root e sem
-nada para configurar.
-
-Na primeira execução você escolhe uma senha. Ela protege as suas abas
-salvas.
-
-## O que você ganha
-
-- **Sessões que sobrevivem.** O Wi-Fi cai ou o notebook dorme, e o shell
-  continua rodando. A aba volta de onde você parou.
-- **Todos os servidores em abas.** Uma janela para todos eles.
-- **Cole arquivos e imagens.** Copie um arquivo ou uma captura de tela e
-  ele vai direto para o servidor.
-- **Baixe navegando nas pastas.** Percorra as pastas do servidor e
-  escolha um arquivo.
-- **Portas com uma tecla.** Aperte `t`, digite a porta e ela abre no seu
-  computador.
-- **Seguro por padrão.** Um cofre cifrado, bloqueio após cinco minutos
-  parado e backups cifrados opcionais.
-
-## Teclas
+Escolha um servidor do seu `~/.ssh/config` e aperte **Enter**. Na
+primeira vez, você escolhe uma senha que protege as abas salvas.
 
 Dentro de uma sessão, aperte `Ctrl+B`, solte e depois:
 
-| Tecla     | O que faz                                       |
-| --------- | ----------------------------------------------- |
-| `d`       | Volta ao painel (a sessão continua rodando)     |
-| `0`–`99`  | Vai para essa aba                               |
-| `[` / `]` | Aba anterior / próxima                          |
-| `p`       | Cola arquivos ou uma imagem no servidor         |
-| `g`       | Baixa um arquivo do servidor                    |
-| `t`       | Abre uma porta deste servidor no seu computador |
-| `q`       | Sai (as sessões continuam rodando)              |
+| Tecla | O que faz |
+| --- | --- |
+| `d` | Volta ao painel (a sessão continua rodando) |
+| `0`–`99` | Vai para essa aba |
+| `p` | Cola arquivos ou um print no servidor |
+| `g` | Baixa um arquivo do servidor |
+| `t` | Abre uma porta do servidor no seu computador |
+| `q` | Sai (as sessões continuam rodando) |
 
-Não precisa decorar: o rodapé sempre mostra as teclas que funcionam
-naquele momento.
+O rodapé sempre mostra as teclas que funcionam naquele momento.
 
 ## Saiba mais
 
-- [Guia](../guide.md): todas as teclas, túneis, backups, configurações e
-  comandos (em inglês)
+- [Guia](../guide.md): todas as teclas, portas, backups e configurações (em inglês)
 - [Changelog](../../CHANGELOG.md) · [Como contribuir](../../CONTRIBUTING.md) · [Segurança](../../SECURITY.md)
 
 ## Licença

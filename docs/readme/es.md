@@ -5,7 +5,7 @@
 <h1 align="center">ASSH</h1>
 
 <p align="center">
-  <b>El workspace SSH que faltaba.</b><br>
+  <b>El workspace SSH que faltaba para ti y tus agentes.</b><br>
   Construido sobre tu SSH, no en su lugar.
 </p>
 
@@ -29,15 +29,27 @@
   <a href="ko.md">한국어</a>
 </p>
 
+## Qué resuelve
+
+| El problema | Con ASSH |
+| --- | --- |
+| Se cae el Wi-Fi y la sesión muere, y con ella el trabajo de tu agente. | Shells y agentes siguen en marcha en el servidor. La pestaña vuelve donde estaba. |
+| Diez servidores, diez agentes, diez ventanas. | Una ventana, una pestaña para cada uno. `Ctrl+B` y un número. |
+| Tu agente corre en un servidor y no puede ver tu captura de pantalla. | Cópiala y pulsa `Ctrl+B` `p`: va al servidor y su ruta aparece en el prompt. |
+| Tu agente levantó un servidor de desarrollo que no puedes abrir. | Pulsa `t` y escribe el puerto: se abre en tu equipo. |
+| `scp` cada vez que necesitas un archivo. | Pega archivos con `Ctrl+B` `p`. Recupéralos con `Ctrl+B` `g`. |
+| Claves por todas partes y un portátil que podrías perder. | Una bóveda cifrada, bloqueo cuando te alejas y copias de seguridad cifradas opcionales. |
+
+Sin tmux, sin root y nada que configurar en el servidor.
+
 ## Instalación
 
 ```sh
 curl -fsSL https://assh.space/install.sh | sh
 ```
 
-Funciona en macOS (Apple Silicon) y Linux x86_64. Se instala en
-`~/.local/bin` sin sudo y verifica la descarga antes de usarla.
-Solo necesitas OpenSSH.
+macOS (Apple Silicon) o Linux x86_64. Se instala en `~/.local/bin` sin
+sudo. Solo necesitas OpenSSH.
 
 ## Uso
 
@@ -45,46 +57,25 @@ Solo necesitas OpenSSH.
 assh
 ```
 
-Elige un servidor de tu `~/.ssh/config` y pulsa **Enter**. Eso es todo:
-la primera vez, ASSH se instala solo en el servidor, sin root y sin
-nada que configurar.
-
-En el primer arranque eliges una contraseña. Protege tus pestañas guardadas.
-
-## Qué obtienes
-
-- **Sesiones que sobreviven.** Se cae el Wi-Fi o el portátil se suspende,
-  y la shell sigue en marcha. La pestaña vuelve donde la dejaste.
-- **Todos tus servidores en pestañas.** Una sola ventana para todos.
-- **Pega archivos e imágenes.** Copia un archivo o una captura y va
-  directo al servidor.
-- **Descarga con un explorador de archivos.** Recorre las carpetas del
-  servidor y elige un archivo.
-- **Puertos con una tecla.** Pulsa `t`, escribe el puerto y se abre en tu
-  equipo.
-- **Seguro por defecto.** Una bóveda cifrada, bloqueo tras cinco minutos
-  de inactividad y copias de seguridad cifradas opcionales.
-
-## Teclas
+Elige un servidor de tu `~/.ssh/config` y pulsa **Enter**. La primera
+vez, eliges una contraseña que protege tus pestañas guardadas.
 
 Dentro de una sesión, pulsa `Ctrl+B`, suelta y luego:
 
-| Tecla     | Qué hace                                      |
-| --------- | --------------------------------------------- |
-| `d`       | Volver al panel (la sesión sigue en marcha)   |
-| `0`–`99`  | Ir a esa pestaña                              |
-| `[` / `]` | Pestaña anterior / siguiente                  |
-| `p`       | Pegar archivos o una imagen en el servidor    |
-| `g`       | Descargar un archivo del servidor             |
-| `t`       | Abrir un puerto de este servidor en tu equipo |
-| `q`       | Salir (las sesiones siguen en marcha)         |
+| Tecla | Qué hace |
+| --- | --- |
+| `d` | Volver al panel (la sesión sigue en marcha) |
+| `0`–`99` | Ir a esa pestaña |
+| `p` | Pegar archivos o una captura en el servidor |
+| `g` | Descargar un archivo del servidor |
+| `t` | Abrir un puerto del servidor en tu equipo |
+| `q` | Salir (las sesiones siguen en marcha) |
 
-No hace falta memorizarlas: la barra inferior siempre muestra las teclas
-que funcionan en ese momento.
+La barra inferior siempre muestra las teclas que funcionan en ese momento.
 
 ## Más información
 
-- [Guía](../guide.md): todas las teclas, túneles, copias de seguridad, ajustes y comandos
+- [Guía](../guide.md): todas las teclas, puertos, copias de seguridad y ajustes
   - La guía completa está en inglés.
 - [Cambios](../../CHANGELOG.md) · [Contribuir](../../CONTRIBUTING.md) · [Seguridad](../../SECURITY.md)
 
