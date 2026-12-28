@@ -240,7 +240,20 @@ impl RemoteSession {
     /// One that fell behind is drawn whole, with the terminal's modes and,
     /// to take the output as it comes, the margins, once it can take it:
     /// until then this runs every frame.
+    ///
+    /// A program updating its screen in one go (synchronized output,
+    /// `?2026`) is drawn when it is done, or after [`SYNCHRONIZED`] at most,
+    /// as terminals do, and each frame reaches the terminal in one go too.
     fn draw(&mut self) {
+        self.changed = false;
+        if self
+            .stream
+            .synchronized
+            .is_some_and(|since| since.elapsed() < SYNCHRONIZED)
+        {
+            self.changed();
+            return;
+        }
         // The lines gone off the screen meanwhile go to their scrollback
         // first, with the screen then drawn whole.
         let pending = std::mem::take(&mut self.pending);
@@ -262,7 +275,11 @@ impl RemoteSession {
                     modes: Some(&parser.callbacks().modes),
                     margins: raw.then(|| stream.margins(screen.alternate_screen())),
                 };
-                if client.output.try_send(whole(screen, how)).is_ok() {
+                if client
+                    .output
+                    .try_send(synchronized(whole(screen, how)))
+                    .is_ok()
+                {
                     client.stale = false;
                     client.drawn = (!raw).then(|| screen.clone());
                 }
@@ -290,10 +307,10 @@ impl RemoteSession {
             // the alternate screen has just had the main one drawn whole.
             let left = drawn.alternate_screen() && !screen.alternate_screen();
             client.drawn = (client.size != size || !left).then(|| screen.clone());
-            client.send(diff);
+            client.send(synchronized(diff));
         }
         // One that fell behind is tried again in a frame.
-        self.changed = self.clients.iter().any(|client| client.stale);
+        self.stalled();
     }
     /// Passes on to the terminals drawn from the screen what the shell
     /// sent that the screen keeps no trace of: the terminal's own modes and
@@ -626,6 +643,8 @@ struct Stream {
     /// The main screen's, then the alternate one's.
     margins: [Margins; 2],
     alternate: bool,
+    /// Since when a program has been updating its screen in one go.
+    synchronized: Option<Instant>,
 }
 #[derive(Default)]
 enum Scan {
@@ -718,6 +737,10 @@ impl Stream {
                             }
                         }
                         47 | 1047 => self.alternate = set,
+                        2026 if set => {
+                            self.synchronized.get_or_insert_with(Instant::now);
+                        }
+                        2026 => self.synchronized = None,
                         _ => {}
                     }
                 }
@@ -733,6 +756,13 @@ impl Stream {
     fn margins(&self, alternate: bool) -> Margins {
         self.margins[usize::from(alternate)]
     }
+}
+/// The longest a program's synchronized update holds the drawing back.
+const SYNCHRONIZED: Duration = Duration::from_millis(250);
+/// `frame` as one update, which a terminal that knows synchronized output
+/// shows at once and any other ignores.
+fn synchronized(frame: Vec<u8>) -> Vec<u8> {
+    [&b"\x1b[?2026h"[..], &frame, b"\x1b[?2026l"].concat()
 }
 /// How [`whole`] brings a terminal to the shell's state.
 struct Whole<'a> {
@@ -998,6 +1028,8 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
             let Ok(mut state) = output.lock() else {
                 break None;
             };
+            // Nothing more comes to end an update in one go.
+            state.stream.synchronized = None;
             state.draw();
             if state.changed && Instant::now() < deadline {
                 drop(state);

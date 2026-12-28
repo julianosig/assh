@@ -1276,3 +1276,29 @@ fn a_terminal_that_falls_behind_catches_up() {
         shell.iter().any(|row| row.starts_with("CAUGHT-UP"))
     });
 }
+
+/// A program that updates its screen in one go (synchronized output) is
+/// drawn on a larger terminal only when it is done, and after a quarter of
+/// a second at most if it never says so.
+#[test]
+fn a_drawn_terminal_waits_for_an_update_in_one_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let mut small = Shown::open(&runtime, "synchronized", 24, 80);
+    let mut large = Shown::open(&runtime, "synchronized", 30, 100);
+    frame(
+        &mut small.socket,
+        b'i',
+        b"clear; printf '\\033[?2026hFIRST'; sleep 0.15; printf ' SECOND\\033[?2026l'; sleep 1; printf '\\033[?2026hNEVER''-ENDED'; sleep 5\n",
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let contents = |shown: &Shown| shown.parser.screen().contents();
+    while !contents(&large).contains("SECOND") {
+        let shown = contents(&large);
+        assert!(!shown.contains("FIRST"), "half an update: {shown}");
+        assert!(Instant::now() < deadline);
+        large.read();
+    }
+    large.wait_for("NEVER-ENDED");
+}

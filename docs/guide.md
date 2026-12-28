@@ -119,14 +119,17 @@ asked the terminal or copied to the clipboard back then happens again.
   The terminal of the shell's size gets its output as it comes; a larger
   one is drawn from the shell's screen, as tmux and zellij do, with what
   changed at most every 20 ms, so what a full-screen program draws lands
-  in the same place on both. What scrolls off the shell's screen goes
+  in the same place on both. A program that updates its screen in one
+  go, as many full-screen programs do, is drawn there once it is done (at most a
+  quarter of a second later), so it does not flicker. What scrolls off the shell's screen goes
   to the larger window's history too, so both scroll back through the
   same lines. When no window is the shell's size, a
   program's questions to the terminal (which terminal, its colours) go
   to the one on the shell longest, so that one answer comes back, and
   the server answers where the cursor is itself. Keyboard and focus
-  modes a program sets reach every window. When the size changes, every terminal is
-  drawn again. This needs the agent on the server to be 0.1.5 or later:
+  modes a program sets reach every window. When the size changes, every
+  terminal is drawn again, and so is one on a slow link that fell
+  behind, once it catches up. This needs the agent on the server to be 0.1.5 or later:
   one that was already running keeps its old behaviour until it
   restarts, which ends its sessions. `Ctrl+B` `x` closes only your tab, and the
   shell goes on for the other; `exit` or `Ctrl+D` ends it for both. A

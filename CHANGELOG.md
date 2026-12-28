@@ -19,6 +19,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in its history, as the smaller one does.
 - A window on a slow link that falls behind a shell printing a lot is no
   longer disconnected: it catches up with the screen drawn whole.
+- In a shared session, the larger window no longer shows half of an
+  update a program makes in one go (synchronized output), so
+  full-screen programs that use it no longer flicker there.
 
 ### Fixed
 
