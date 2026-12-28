@@ -1058,4 +1058,12 @@ fn a_drawn_terminal_follows_the_alternate_screen() {
         shown.contains("BEFORE") && !shown.contains("IN-ALTERNATE"),
         "{shown}"
     );
+    // The focus reports turned off on the way out reach it once.
+    let off = b"\x1b[?1004l";
+    let times = large
+        .raw
+        .windows(off.len())
+        .filter(|window| window == off)
+        .count();
+    assert_eq!(times, 1, "{:?}", String::from_utf8_lossy(&large.raw));
 }

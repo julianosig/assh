@@ -241,7 +241,15 @@ impl RemoteSession {
     fn pass_on(&mut self) {
         let mut passed = std::mem::take(self.parser.callbacks_mut());
         passed.modes.append(&mut passed.copies);
-        let raw = self.clients.iter().any(|client| client.drawn.is_none());
+        // Those drawn before this read: drawing it may take one back to the
+        // output as it comes, but only from the next read.
+        let drawn: Vec<u64> = self
+            .clients
+            .iter()
+            .filter(|client| client.drawn.is_some())
+            .map(|client| client.id)
+            .collect();
+        let raw = drawn.len() < self.clients.len();
         if passed.modes.is_empty()
             && (raw || passed.queries.is_empty() && passed.answers.is_empty())
         {
@@ -256,7 +264,7 @@ impl RemoteSession {
         let before = self.clients.len();
         let mut oldest = true;
         self.clients.retain(|client| {
-            if client.drawn.is_none() {
+            if !drawn.contains(&client.id) {
                 return true;
             }
             let mut sent = passed.modes.clone();
