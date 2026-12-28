@@ -452,6 +452,21 @@ fn mirror_forward(saved: &SavedTunnel) -> String {
         saved.remote_port
     )
 }
+/// Orders tunnels by server, then remote port, so a server's mirrors sit
+/// together; the sort is stable, so equal ones keep their order.
+pub fn sort(tunnels: &mut [ManagedTunnel]) {
+    tunnels.sort_by(|a, b| order(a).cmp(&order(b)));
+}
+/// The same order for saved mirrors, so the vault lists them as shown.
+pub fn sort_saved(saved: &mut [SavedTunnel]) {
+    saved.sort_by(|a, b| (&a.host, a.remote_port).cmp(&(&b.host, b.remote_port)));
+}
+fn order(tunnel: &ManagedTunnel) -> (&str, u16) {
+    match &tunnel.mirror {
+        Some(m) => (&m.host, m.remote_port),
+        None => (&tunnel.spec.name, 0),
+    }
+}
 pub fn saved(tunnels: &[ManagedTunnel]) -> Vec<SavedTunnel> {
     tunnels.iter().filter_map(ManagedTunnel::saved).collect()
 }

@@ -273,6 +273,7 @@ impl App {
             }
             None => pending.push(intent.clone()),
         }
+        crate::tunnel::sort_saved(&mut pending);
         self.store.save_tunnels(&pending)?;
         if let Some(index) = existing {
             self.selected_tunnel = index;
@@ -282,8 +283,12 @@ impl App {
                 tunnel.toggle();
             }
         } else {
+            let (host, port) = (intent.host.clone(), intent.remote_port);
             self.tunnels.push(ManagedTunnel::mirror(intent));
-            self.selected_tunnel = self.tunnels.len() - 1;
+            crate::tunnel::sort(&mut self.tunnels);
+            self.selected_tunnel = self
+                .mirror_index(&host, port)
+                .unwrap_or(self.tunnels.len() - 1);
         }
         self.message = self.text.ui.mirror_saved.into();
         Ok(())
@@ -1402,7 +1407,7 @@ pub struct Unlocked {
 pub async fn run(
     config: Config,
     hosts: Vec<String>,
-    tunnels: Vec<ManagedTunnel>,
+    mut tunnels: Vec<ManagedTunnel>,
     unlocked: Unlocked,
     restore: bool,
     running: Arc<AtomicBool>,
@@ -1457,6 +1462,7 @@ pub async fn run(
     } else {
         None
     };
+    crate::tunnel::sort(&mut tunnels);
     let selected_tunnel = tunnels
         .iter()
         .position(|t| t.mirror.is_some() && t.enabled)
@@ -3113,6 +3119,53 @@ mod tests {
         assert!(!app.store.load_tunnels().unwrap()[0].enabled);
         app.key(key(KeyCode::Char('x'))).unwrap();
         assert!(app.store.load_tunnels().unwrap().is_empty());
+    }
+
+    #[test]
+    fn mirrors_are_listed_and_saved_by_server_then_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = locked_app(dir.path());
+        app.lock = None;
+        app.active = None;
+        app.tunnels.clear();
+        for (host, port) in [
+            ("eveo", 9443),
+            ("easi", 9444),
+            ("eveo", 5181),
+            ("easi", 8080),
+        ] {
+            app.create_mirror(host.into(), port, port).unwrap();
+            // The new one is selected wherever it lands.
+            let m = app.tunnels[app.selected_tunnel].mirror.as_ref().unwrap();
+            assert_eq!((m.host.as_str(), m.remote_port), (host, port));
+        }
+        let pairs = |list: Vec<(String, u16)>| list;
+        let shown = pairs(
+            app.tunnels
+                .iter()
+                .filter_map(|t| t.mirror.as_ref())
+                .map(|m| (m.host.clone(), m.remote_port))
+                .collect(),
+        );
+        let want = [
+            ("easi", 8080),
+            ("easi", 9444),
+            ("eveo", 5181),
+            ("eveo", 9443),
+        ]
+        .map(|(host, port)| (host.to_string(), port))
+        .to_vec();
+        assert_eq!(shown, want);
+        // The vault holds them in the same order, at once.
+        let saved = pairs(
+            app.store
+                .load_tunnels()
+                .unwrap()
+                .into_iter()
+                .map(|m| (m.host, m.remote_port))
+                .collect(),
+        );
+        assert_eq!(saved, want);
     }
 
     #[test]
