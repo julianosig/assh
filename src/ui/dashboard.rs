@@ -146,6 +146,12 @@ fn footer_idle(app: &App) -> bool {
     app.port_prompt.is_none() && !app.prefix && !opening && !failed
 }
 
+/// Whether the sections show their keys: the dashboard takes them, and no
+/// tab number is being typed, whose Enter opens that tab instead.
+fn section_keys(app: &App) -> bool {
+    footer_idle(app) && app.tab_number.is_none()
+}
+
 /// A section's title and, when the dashboard takes keys, its shortcuts after
 /// it, wrapped onto more rows when the column is narrow: no key is dropped.
 fn section_lines(
@@ -186,7 +192,7 @@ fn section_lines(
 /// The sessions' title, with their keys when the dashboard takes them.
 fn sessions_title(app: &App, width: usize) -> Vec<Line<'static>> {
     let (t, k) = (&app.text.ui, &app.text.keys);
-    let keys: &[(&str, &str)] = if footer_idle(app) {
+    let keys: &[(&str, &str)] = if section_keys(app) {
         &[("0–99", k.open), ("Tab", k.next), ("r", k.reconnect)]
     } else {
         &[]
@@ -351,7 +357,7 @@ fn hosts(app: &App, frame: &mut Frame, area: Rect) {
         t.servers_title
     };
     let k = &app.text.keys;
-    let keys: &[(&str, &str)] = if footer_idle(app) {
+    let keys: &[(&str, &str)] = if section_keys(app) {
         &[
             ("↑↓", k.select),
             ("Enter", k.open_ssh),
@@ -417,7 +423,7 @@ fn hosts(app: &App, frame: &mut Frame, area: Rect) {
 fn tunnels(app: &App, frame: &mut Frame, area: Rect) {
     let t = &app.text.ui;
     let k = &app.text.keys;
-    let keys: &[(&str, &str)] = if footer_idle(app) {
+    let keys: &[(&str, &str)] = if section_keys(app) {
         &[("←→", k.select), (k.space, k.on_pause), ("x", k.remove)]
     } else {
         &[]
@@ -497,7 +503,15 @@ fn tunnels(app: &App, frame: &mut Frame, area: Rect) {
                 )
             };
             let name_width = width.saturating_sub(5 + port.width() + 2 + status.width() + 2);
-            let name = fit(&tunnel.spec.name, name_width);
+            // A mirror's remote port is never cut: only its server's name is.
+            let name = match &tunnel.mirror {
+                Some(m) => {
+                    let port = format!(":{}", m.remote_port);
+                    let host = fit(&m.host, name_width.saturating_sub(port.width()).max(1));
+                    format!("{host}{port}")
+                }
+                None => fit(&tunnel.spec.name, name_width),
+            };
             // The selected tunnel: an arrow in front of its bullet, and its
             // name bold in green.
             let selected = i == app.selected_tunnel;
@@ -1411,6 +1425,46 @@ mod tests {
             assert!(row.contains(listening), "{lang:?}: {row}");
             assert!(body.contains("● 8080  eveo:80"), "{body}");
         }
+    }
+
+    #[test]
+    fn a_narrow_column_cuts_the_server_name_never_the_remote_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = tabs_app(dir.path());
+        let mut mirror = ManagedTunnel::mirror(SavedTunnel {
+            host: "production-database".into(),
+            remote_port: 5432,
+            local_port: Some(15432),
+            first_local_port: None,
+            enabled: true,
+        });
+        mirror.state = TunnelState::RetryIn(4);
+        app.tunnels = vec![mirror];
+        for lang in Lang::ALL {
+            app.text = lang.text();
+            let body = screen(&mut app, 60, 20).join("\n");
+            let row = body.lines().find(|r| r.contains("15432")).unwrap();
+            assert!(row.contains("…:5432"), "{lang:?}: {row}");
+        }
+    }
+
+    #[test]
+    fn typing_a_tab_number_hides_the_section_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = tabs_app(dir.path());
+        app.sessions = vec![tab("api", SessionStatus::Saved)];
+        app.tab_number = Some(super::super::TabNumber {
+            digits: "0".into(),
+            tabs: vec![],
+            stale: false,
+            due: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        });
+        let body = screen(&mut app, 120, 30)[..28].join("\n");
+        let k = &app.text.keys;
+        for key in [format!("Enter {}", k.open_ssh), format!("Tab {}", k.next)] {
+            assert!(!body.contains(&key), "{key:?} in\n{body}");
+        }
+        assert!(body.contains(app.text.ui.servers_title), "{body}");
     }
 
     #[test]
