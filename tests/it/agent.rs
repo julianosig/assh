@@ -1191,12 +1191,13 @@ fn attaching_keeps_rows_a_resize_pushed_off_and_the_modes_set() {
         assert!(lines.iter().any(|line| line == row), "{row} in {lines:?}");
     }
     // The kitty keyboard's flags and focus reports, as the program left them.
-    let modes = b"\x1b[<99u\x1b[>5u\x1b[?1004h";
     let text = String::from_utf8_lossy(&late.raw).into_owned();
-    assert!(
-        late.raw.windows(modes.len()).any(|w| w == modes),
-        "{text:?}"
-    );
+    for modes in [&b"\x1b[?1049l\x1b[<99u\x1b[>5u"[..], b"\x1b[?1004h"] {
+        assert!(
+            late.raw.windows(modes.len()).any(|w| w == modes),
+            "{text:?}"
+        );
+    }
     drop(first);
 }
 
@@ -1448,4 +1449,28 @@ fn attaching_at_the_end_of_a_full_line_wraps_what_comes_next() {
     });
     assert_eq!(shell[0], "0".repeat(80), "{shell:?}");
     assert!(shell[1].starts_with("WRAPPED"), "{shell:?}");
+}
+
+/// The kitty keyboard's flags are kept for each screen apart, as the
+/// protocol has them: a terminal that attaches while a program runs on
+/// the alternate screen gets the shell's flags on the main screen and the
+/// program's on the alternate one.
+#[test]
+fn attaching_sets_the_keyboard_flags_of_each_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let mut first = Shown::open(&runtime, "keyboard", 24, 80);
+    frame(
+        &mut first.socket,
+        b'i',
+        b"printf '\\033[>1u\\033[?1049h\\033[>3u\\033[>7u\\033[<uFLAGS''-SET'; sleep 5\n",
+    );
+    first.wait_for("FLAGS-SET");
+    let mut late = Shown::open(&runtime, "keyboard", 24, 80);
+    late.wait_for("FLAGS-SET");
+    let text = String::from_utf8_lossy(&late.raw).into_owned();
+    let main = text.find("\x1b[?1049l\x1b[<99u\x1b[>1u\x1b[").expect(&text);
+    let alternate = text.find("\x1b[?1049h\x1b[<99u\x1b[>3u\x1b[").expect(&text);
+    assert!(main < alternate, "{text:?}");
 }

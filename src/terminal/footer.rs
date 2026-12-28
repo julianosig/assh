@@ -3,6 +3,7 @@ use crate::hints::{self, Row};
 use crate::i18n::Text;
 use crate::terminal::gauges;
 use crate::terminal::status::{Notice, Tone};
+use crate::terminal::stream::Stream;
 use std::io::{self, Write};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -293,12 +294,19 @@ impl Footer {
     }
     /// Protocol strings (OSC/DCS/APC), CSI and UTF-8 may be split over any reads.
     /// Never inject a footer inside one of these units.
+    /// Passes the shell's output on, kept off the chrome, as `parser` and
+    /// `stream` follow it.
     pub fn output(
         &mut self,
         bytes: &[u8],
         parser: &mut vt100::Parser,
+        stream: &mut Stream,
         out: &mut impl Write,
     ) -> io::Result<()> {
+        let process = |range: &[u8], parser: &mut vt100::Parser, stream: &mut Stream| {
+            parser.process(range);
+            stream.feed(range);
+        };
         let mut forwarded = Vec::with_capacity(bytes.len() + 128);
         let mut parsed = 0;
         for (index, &byte) in bytes.iter().enumerate() {
@@ -331,7 +339,7 @@ impl Footer {
                             self.sgr = self.saved_sgr.clone();
                         }
                         if byte == b'c' {
-                            parser.process(&bytes[parsed..=index]);
+                            process(&bytes[parsed..=index], parser, stream);
                             parsed = index + 1;
                             self.sgr.clear();
                             self.hyperlink.clear();
@@ -351,9 +359,9 @@ impl Footer {
                 Decode::Csi(mut sequence) => {
                     sequence.push(byte);
                     if (0x40..=0x7e).contains(&byte) {
-                        parser.process(&bytes[parsed..=index]);
+                        process(&bytes[parsed..=index], parser, stream);
                         parsed = index + 1;
-                        self.csi(&sequence, parser.screen(), &mut forwarded)?;
+                        self.csi(&sequence, parser.screen(), stream, &mut forwarded)?;
                     } else if sequence.len() > 256 {
                         forwarded.push(b'[');
                         forwarded.extend(&sequence);
@@ -384,7 +392,7 @@ impl Footer {
                 }
             }
         }
-        parser.process(&bytes[parsed..]);
+        process(&bytes[parsed..], parser, stream);
         out.write_all(&forwarded)?;
         // Text alone stays within the shell's rows, whose margins keep it
         // off the chrome: only a control or an escape can reach it.
@@ -397,6 +405,7 @@ impl Footer {
         &mut self,
         sequence: &[u8],
         screen: &vt100::Screen,
+        stream: &Stream,
         out: &mut Vec<u8>,
     ) -> io::Result<()> {
         let (&last, body) = sequence.split_last().unwrap();
@@ -422,6 +431,9 @@ impl Footer {
                         self.alternate = usize::from(set);
                         self.paint_view(screen, out)?;
                         self.reserve(screen, out)?;
+                        // The terminal stays on one screen: each of the
+                        // shell's has its own keyboard flags, set here.
+                        out.extend(stream.keyboard(set).as_bytes());
                     }
                     "9" | "1000" | "1002" | "1003" | "1005" | "1006" | "1007" | "1015" | "1016" => {
                         out.extend(b"[?1007l");
@@ -1337,7 +1349,8 @@ mod tests {
             (b"\x0e", true),
         ] {
             let mut output = vec![];
-            f.output(bytes, &mut l, &mut output).unwrap();
+            f.output(bytes, &mut l, &mut Stream::default(), &mut output)
+                .unwrap();
             let before = output.len();
             f.draw(l.screen(), "eveo", &Notice::ok("ok"), false, &mut output)
                 .unwrap();
@@ -1354,16 +1367,44 @@ mod tests {
         let (mut f, mut l, _) = setup();
         let mut output = vec![];
         for _ in 0..1000 {
-            f.output(b"\x1b[0;32mgreen\x1b[;1mbold", &mut l, &mut output)
-                .unwrap();
+            f.output(
+                b"\x1b[0;32mgreen\x1b[;1mbold",
+                &mut l,
+                &mut Stream::default(),
+                &mut output,
+            )
+            .unwrap();
         }
-        f.output(b"\x1b[9m", &mut l, &mut output).unwrap();
+        f.output(b"\x1b[9m", &mut l, &mut Stream::default(), &mut output)
+            .unwrap();
         assert_eq!(f.sgr, b"\x1b[;1m\x1b[9m");
         // A long run with no reset in it is bounded.
         for _ in 0..1000 {
-            f.output(b"\x1b[32m\x1b[1m", &mut l, &mut output).unwrap();
+            f.output(
+                b"\x1b[32m\x1b[1m",
+                &mut l,
+                &mut Stream::default(),
+                &mut output,
+            )
+            .unwrap();
         }
         assert!(f.sgr.len() <= SGR_LIMIT + 16, "{}", f.sgr.len());
+    }
+    #[test]
+    fn each_screen_of_the_shell_gets_its_own_keyboard_flags() {
+        let (mut f, mut l, _) = setup();
+        let mut stream = Stream::default();
+        let mut out = Vec::new();
+        f.own_screen(l.screen(), &mut out).unwrap();
+        f.output(b"\x1b[>1u\x1b[?1049h", &mut l, &mut stream, &mut out)
+            .unwrap();
+        // A program that leaves its screen without popping its flags.
+        f.output(b"\x1b[>3u", &mut l, &mut stream, &mut out).unwrap();
+        let mut left = Vec::new();
+        f.output(b"\x1b[?1049l", &mut l, &mut stream, &mut left)
+            .unwrap();
+        let left = String::from_utf8_lossy(&left);
+        assert!(left.ends_with("\x1b[<99u\x1b[>1u"), "{left:?}");
     }
     #[test]
     fn owned_screen_survives_remote_screen_and_mouse_mode_changes() {
@@ -1426,7 +1467,9 @@ mod tests {
         bytes: &[u8],
     ) {
         let mut output = vec![];
-        footer.output(bytes, logical, &mut output).unwrap();
+        footer
+            .output(bytes, logical, &mut Stream::default(), &mut output)
+            .unwrap();
         footer
             .draw(
                 logical.screen(),
@@ -1600,12 +1643,14 @@ mod tests {
     fn no_footer_inside_graphics_or_fragmented_utf8() {
         let (mut f, mut l, mut p) = setup();
         let mut raw = vec![];
-        f.output(b"\x1b_Ga=T;AAAA", &mut l, &mut raw).unwrap();
+        f.output(b"\x1b_Ga=T;AAAA", &mut l, &mut Stream::default(), &mut raw)
+            .unwrap();
         let length = raw.len();
         f.draw(l.screen(), "eveo", &Notice::ok("ativo"), false, &mut raw)
             .unwrap();
         assert_eq!(raw.len(), length);
-        f.output(b"BBBB\x1b\\", &mut l, &mut raw).unwrap();
+        f.output(b"BBBB\x1b\\", &mut l, &mut Stream::default(), &mut raw)
+            .unwrap();
         assert_eq!(raw, b"\x1b_Ga=T;AAAABBBB\x1b\\");
         feed(&mut f, &mut l, &mut p, b"\xc3");
         assert_eq!(f.utf8_tail, 1);
@@ -1917,7 +1962,9 @@ mod tests {
         let shell =
             b"\x1b[1;31mred\x1b[0m line\r\n\x1b[44mblue \xe6\x97\xa5\xe6\x9c\xac\x1b[0m\r\n"
                 .repeat(6);
-        footer.output(&shell, &mut logical, &mut output).unwrap();
+        footer
+            .output(&shell, &mut logical, &mut Stream::default(), &mut output)
+            .unwrap();
         physical.process(&output);
         assert!(shows(&footer, &logical, &physical));
         let rect = crate::terminal::progress::place(footer.content_rows(), 60).unwrap();
@@ -1948,7 +1995,12 @@ mod tests {
             .paint_rows(logical.screen(), rect.top, rect.height, &mut output)
             .unwrap();
         footer
-            .output(b"more\r\nand \x1b[7mmore\x1b[0m", &mut logical, &mut output)
+            .output(
+                b"more\r\nand \x1b[7mmore\x1b[0m",
+                &mut logical,
+                &mut Stream::default(),
+                &mut output,
+            )
             .unwrap();
         assert!(
             footer
@@ -1962,7 +2014,9 @@ mod tests {
         assert!(shows(&footer, &logical, &physical));
         // Never inside a sequence the shell has not finished.
         let mut output = vec![];
-        footer.output(b"\x1b[3", &mut logical, &mut output).unwrap();
+        footer
+            .output(b"\x1b[3", &mut logical, &mut Stream::default(), &mut output)
+            .unwrap();
         assert!(
             !footer
                 .draw_overlay(logical.screen(), rect, &lines, &mut output)

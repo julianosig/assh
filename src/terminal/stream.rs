@@ -14,7 +14,9 @@ pub struct Margins {
 /// What is followed of the output itself, as the screen keeps it to
 /// itself or forgets it: each screen's margins and origin mode, which a
 /// terminal that takes the output as it comes next must have, and a reset
-/// of the whole terminal (`ESC c`), which ends the modes a program set.
+/// of the whole terminal (`ESC c`), which ends them all; and the modes of
+/// the terminal itself a program set, which a terminal whose own are not
+/// known must be given.
 #[derive(Default)]
 pub struct Stream {
     scan: Scan,
@@ -25,7 +27,14 @@ pub struct Stream {
     pub synchronized: Option<Instant>,
     /// The bytes still to come of a character in UTF-8.
     utf8: u8,
+    /// The kitty keyboard's stacks of flags, the current last: the main
+    /// screen's, then the alternate one's, which the protocol keeps apart.
+    kitty: [Vec<u16>; 2],
+    /// Whether focus changes are reported (`?1004`).
+    focus: bool,
 }
+/// The most entries of a kitty keyboard's stack kept, as kitty keeps.
+const KITTY_STACK: usize = 16;
 #[derive(Default)]
 enum Scan {
     #[default]
@@ -40,9 +49,8 @@ enum Scan {
 /// The longest control sequence followed; a longer one is not one of those.
 const SCANNED: usize = 64;
 impl Stream {
-    /// Follows `bytes`; true if they reset the terminal.
-    pub fn feed(&mut self, bytes: &[u8]) -> bool {
-        let mut reset = false;
+    /// Follows `bytes`.
+    pub fn feed(&mut self, bytes: &[u8]) {
         for &byte in bytes {
             self.utf8 = match byte {
                 0x80..=0xbf => self.utf8.saturating_sub(1),
@@ -67,7 +75,6 @@ impl Stream {
                 (Scan::Escape, 0x20..=0x2f) => Scan::Escape,
                 (Scan::Escape, b'c') => {
                     *self = Self::default();
-                    reset = true;
                     Scan::Ground
                 }
                 (Scan::Escape, _) => Scan::Ground,
@@ -83,7 +90,6 @@ impl Stream {
                 (Scan::Csi(_), _) => Scan::Ground,
             };
         }
-        reset
     }
     fn csi(&mut self, sequence: &[u8]) {
         let Some((&last, body)) = sequence.split_last() else {
@@ -113,18 +119,35 @@ impl Stream {
             }
             // DECSTR, a soft reset, ends them.
             (b'p', Some(b'!')) => self.margins[current] = Margins::default(),
+            // The kitty keyboard's flags pushed, popped or set.
+            (b'u', Some(&mark @ (b'>' | b'<' | b'='))) => {
+                let params: Vec<u16> = body[1..]
+                    .split(|&byte| byte == b';')
+                    .map(|param| {
+                        let first = param.split(|&byte| byte == b':').next().unwrap_or_default();
+                        std::str::from_utf8(first)
+                            .ok()
+                            .and_then(|number| number.parse().ok())
+                            .unwrap_or(0)
+                    })
+                    .collect();
+                kitty(&mut self.kitty[current], mark, &params);
+            }
             (b'h' | b'l', Some(b'?')) => {
                 let set = last == b'h';
                 for mode in numbers(&body[1..]) {
                     match mode {
                         6 => self.margins[usize::from(self.alternate)].origin = set,
-                        // 1049 clears the alternate screen's margins with it.
+                        // 1049 clears the alternate screen's margins and
+                        // keyboard with it.
                         1049 => {
                             self.alternate = set;
                             if set {
                                 self.margins[1] = Margins::default();
+                                self.kitty[1].clear();
                             }
                         }
+                        1004 => self.focus = set,
                         47 | 1047 => self.alternate = set,
                         2026 if set => {
                             self.synchronized.get_or_insert_with(Instant::now);
@@ -149,6 +172,60 @@ impl Stream {
     /// The margins of the main or the alternate screen.
     pub fn margins(&self, alternate: bool) -> Margins {
         self.margins[usize::from(alternate)]
+    }
+    /// What sets the kitty keyboard's flags of the main or the alternate
+    /// screen on a terminal on that screen whose own are not known: what it
+    /// had pushed is popped first.
+    pub fn keyboard(&self, alternate: bool) -> String {
+        let mut out = String::from("\x1b[<99u");
+        for flags in &self.kitty[usize::from(alternate)] {
+            out.push_str(&format!("\x1b[>{flags}u"));
+        }
+        out
+    }
+    /// What sets the focus reports as a program left them.
+    pub fn focus(&self) -> &'static str {
+        if self.focus {
+            "\x1b[?1004h"
+        } else {
+            "\x1b[?1004l"
+        }
+    }
+}
+/// Follows `CSI > flags u` (push), `CSI < n u` (pop) and
+/// `CSI = flags ; how u` (set: 1 to, 2 add, 3 remove) on `stack`.
+fn kitty(stack: &mut Vec<u16>, mark: u8, params: &[u16]) {
+    let param = |at: usize, default: u16| {
+        params
+            .get(at)
+            .copied()
+            .filter(|&n| n > 0)
+            .unwrap_or(default)
+    };
+    match mark {
+        b'>' => {
+            if stack.len() == KITTY_STACK {
+                stack.remove(0);
+            }
+            stack.push(params.first().copied().unwrap_or(0));
+        }
+        b'<' => {
+            let keep = stack.len().saturating_sub(usize::from(param(0, 1)));
+            stack.truncate(keep);
+        }
+        _ => {
+            let flags = params.first().copied().unwrap_or(0);
+            if stack.is_empty() {
+                stack.push(0);
+            }
+            if let Some(top) = stack.last_mut() {
+                *top = match param(1, 1) {
+                    2 => *top | flags,
+                    3 => *top & !flags,
+                    _ => flags,
+                };
+            }
+        }
     }
 }
 /// What gives a terminal that shows `screen` and takes the output as it
@@ -191,4 +268,26 @@ pub fn raw_state(screen: &vt100::Screen, margins: Margins) -> Vec<u8> {
         out.extend(format!("\x1b[?6h\x1b[{row};{}H", col + 1).as_bytes());
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_screen_keeps_its_own_keyboard_flags() {
+        let mut stream = Stream::default();
+        stream.feed(b"\x1b[>1u\x1b[?1049h\x1b[>3u\x1b[=4;2u\x1b[>8u\x1b[<u");
+        assert_eq!(stream.keyboard(false), "\x1b[<99u\x1b[>1u");
+        assert_eq!(stream.keyboard(true), "\x1b[<99u\x1b[>7u");
+        // A new alternate screen starts with none of its own.
+        stream.feed(b"\x1b[?1049l\x1b[?1049h");
+        assert_eq!(stream.keyboard(true), "\x1b[<99u");
+        stream.feed(b"\x1b[?1004h");
+        assert_eq!(stream.focus(), "\x1b[?1004h");
+        // A reset of the terminal ends them all.
+        stream.feed(b"\x1bc");
+        assert_eq!(stream.keyboard(false), "\x1b[<99u");
+        assert_eq!(stream.focus(), "\x1b[?1004l");
+    }
 }

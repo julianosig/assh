@@ -63,6 +63,9 @@ impl Drop for Process {
 pub struct Session {
     pub saved: SavedSession,
     pub parser: vt100::Parser,
+    /// What its screen keeps to itself of the output: see
+    /// [`crate::terminal::stream::Stream`].
+    pub stream: crate::terminal::stream::Stream,
     pub status: SessionStatus,
     pub(crate) process: Option<Process>,
     retry_at: Instant,
@@ -133,6 +136,7 @@ impl Session {
         Self {
             saved,
             parser: new_parser(24, 80),
+            stream: crate::terminal::stream::Stream::default(),
             status: SessionStatus::Waiting,
             process: None,
             retry_at: Instant::now(),
@@ -256,6 +260,7 @@ impl Session {
                     break;
                 };
                 self.parser.process(&output);
+                self.stream.feed(&output);
                 self.attached = true;
             }
             match process.child.try_wait() {
@@ -269,6 +274,7 @@ impl Session {
                     // Drain final diagnostics before removing the PTY.
                     for output in process.final_output().await {
                         self.parser.process(&output);
+                        self.stream.feed(&output);
                     }
                     self.status = SessionStatus::Exited(status.to_string());
                     // 255 is OpenSSH's transport error: reconnect. Anything

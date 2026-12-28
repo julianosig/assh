@@ -19,6 +19,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in its history, as the smaller one does.
 - A window on a slow link that falls behind a shell printing a lot is no
   longer disconnected: it catches up with the screen drawn whole.
+- Leaving a tab where a program turned on the kitty keyboard's modes or
+  focus reports turns them off, so the next tab and the dashboard get
+  plain keys. The shell and a full-screen program each keep their own
+  keyboard flags, as the protocol has them for the two screens.
 - In a shared session, the larger window no longer shows half of an
   update a program makes in one go (synchronized output), so
   full-screen programs that use it no longer flicker there.

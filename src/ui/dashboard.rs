@@ -3155,8 +3155,15 @@ mod tests {
         footer.reserve(logical.screen(), &mut output).unwrap();
         // Exercise wrapping and scrolling before a table like the user's example.
         for _ in 0..45 {
-            footer.output("Saída longa da aplicação remota: acompanhando os serviços e preservando o terminal durante a execução. ".repeat(3).as_bytes(), &mut logical, &mut output).unwrap();
-            footer.output(b"\r\n", &mut logical, &mut output).unwrap();
+            footer.output("Saída longa da aplicação remota: acompanhando os serviços e preservando o terminal durante a execução. ".repeat(3).as_bytes(), &mut logical, &mut crate::terminal::stream::Stream::default(), &mut output).unwrap();
+            footer
+                .output(
+                    b"\r\n",
+                    &mut logical,
+                    &mut crate::terminal::stream::Stream::default(),
+                    &mut output,
+                )
+                .unwrap();
         }
         let top = format!("┌{}┬{}┐", "─".repeat(24), "─".repeat(78));
         let divider = format!("├{}┼{}┤", "─".repeat(24), "─".repeat(78));
@@ -3195,7 +3202,12 @@ mod tests {
         ]);
         let table = lines.join("\r\n");
         footer
-            .output(table.as_bytes(), &mut logical, &mut output)
+            .output(
+                table.as_bytes(),
+                &mut logical,
+                &mut crate::terminal::stream::Stream::default(),
+                &mut output,
+            )
             .unwrap();
         footer
             .draw(

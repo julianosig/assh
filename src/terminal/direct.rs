@@ -17,7 +17,7 @@ impl Drop for RawGuard {
     fn drop(&mut self) {
         let _ = crossterm::terminal::disable_raw_mode();
         let _ = std::io::stdout().write_all(
-            b"\x18\x1b\\\x1b[r\x1b[?6l\x1b[?1007h\x1b[?9;1000;1002;1003;1005;1006;1015;1016l\x1b[?2004l\x1b[?1049l\x1b[0m\x1b[?25h",
+            b"\x18\x1b\\\x1b[r\x1b[?6l\x1b[?1007h\x1b[?9;1000;1002;1003;1005;1006;1015;1016l\x1b[?2004l\x1b[<99u\x1b[?1004l\x1b[?1049l\x1b[<99u\x1b[0m\x1b[?25h",
         );
     }
 }
@@ -263,6 +263,7 @@ async fn run_inner(
                     break;
                 };
                 session.parser.process(&bytes);
+                session.stream.feed(&bytes);
             }
         }
     } else {
@@ -283,7 +284,12 @@ async fn run_inner(
     if restoring {
         let snapshot = session.parser.screen().state_formatted();
         let mut parser = crate::terminal::parser::new_parser(footer.content_rows(), cols);
-        footer.output(snapshot.as_bytes(), &mut parser, &mut output)?;
+        footer.output(
+            snapshot.as_bytes(),
+            &mut parser,
+            &mut crate::terminal::stream::Stream::default(),
+            &mut output,
+        )?;
         // Preserve the real parser and its scrollback across tab switches.
     }
     let mut status = if restoring {
@@ -393,7 +399,12 @@ async fn run_inner(
                 // output moves things around.
                 erase(&mut overlay, &footer, session.parser.screen(), &mut output)?;
                 let start = output.len();
-                footer.output(&bytes, &mut session.parser, &mut output)?;
+                footer.output(
+                    &bytes,
+                    &mut session.parser,
+                    &mut session.stream,
+                    &mut output,
+                )?;
                 if viewport.active() {
                     output.truncate(start);
                 }
@@ -405,7 +416,12 @@ async fn run_inner(
             if let Some(exit_status) = process.child.try_wait()? {
                 erase(&mut overlay, &footer, session.parser.screen(), &mut output)?;
                 for bytes in process.final_output().await {
-                    footer.output(&bytes, &mut session.parser, &mut output)?;
+                    footer.output(
+                        &bytes,
+                        &mut session.parser,
+                        &mut session.stream,
+                        &mut output,
+                    )?;
                 }
                 output.flush()?;
                 if exit_status.code().unwrap_or(1) != 255 {
@@ -1399,7 +1415,12 @@ async fn settle(
         let Some(bytes) = bytes else {
             break;
         };
-        footer.output(&bytes, &mut session.parser, &mut output)?;
+        footer.output(
+            &bytes,
+            &mut session.parser,
+            &mut session.stream,
+            &mut output,
+        )?;
         if !show(display, &output, idle).await? {
             return Ok(None);
         }
@@ -1574,7 +1595,12 @@ async fn browse_keys(
                 shell_wrote = true;
                 session.attached = true;
                 output.clear();
-                footer.output(&bytes, &mut session.parser, &mut output)?;
+                footer.output(
+                    &bytes,
+                    &mut session.parser,
+                    &mut session.stream,
+                    &mut output,
+                )?;
                 continue;
             }
             BrowseEvent::Output(None) => {

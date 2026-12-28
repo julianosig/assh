@@ -283,7 +283,7 @@ impl RemoteSession {
                     shown: None,
                     rows: client.size.0,
                     lines,
-                    modes: Some(&parser.callbacks().modes),
+                    modes: Some(stream),
                     margins: raw.then(|| stream.margins(false)),
                 };
                 client.stale = false;
@@ -391,8 +391,6 @@ impl RemoteSession {
 struct Passed {
     /// What it collected since it was last asked.
     events: Events,
-    /// The terminal's modes the screen does not keep, as they stand.
-    modes: Modes,
 }
 /// What the shell's programs send the terminal that its screen keeps no
 /// trace of, collected while its output is read.
@@ -411,71 +409,6 @@ struct Events {
     copies: Vec<u8>,
     /// The rows gone off the top of the main screen, formatted.
     scrolled: Vec<String>,
-}
-/// The terminal's modes a program set that the screen does not keep, for
-/// a terminal that comes to the shell late or lost some of its output.
-#[derive(Default, Clone, Debug, PartialEq, Eq)]
-struct Modes {
-    /// Whether focus changes are reported (`?1004`).
-    focus: bool,
-    /// The kitty keyboard's stack of flags, the current last.
-    kitty: Vec<u16>,
-}
-/// The most entries of the kitty keyboard's stack kept, as kitty keeps.
-const KITTY_STACK: usize = 16;
-impl Modes {
-    /// Sets these modes on a terminal whose own are not known.
-    fn restore(&self) -> String {
-        // Whatever it had pushed is popped first.
-        let mut out = String::from("\x1b[<99u");
-        for flags in &self.kitty {
-            out.push_str(&format!("\x1b[>{flags}u"));
-        }
-        out.push_str(if self.focus {
-            "\x1b[?1004h"
-        } else {
-            "\x1b[?1004l"
-        });
-        out
-    }
-    /// Follows `CSI > flags u` (push), `CSI < n u` (pop) and
-    /// `CSI = flags ; how u` (set: 1 to, 2 add, 3 remove).
-    fn kitty(&mut self, mark: u8, params: &[&[u16]]) {
-        let param = |at: usize, default: u16| {
-            params
-                .get(at)
-                .and_then(|param| param.first().copied())
-                .unwrap_or(default)
-        };
-        match mark {
-            b'>' => {
-                if self.kitty.len() == KITTY_STACK {
-                    self.kitty.remove(0);
-                }
-                self.kitty.push(param(0, 0));
-            }
-            b'<' => {
-                let keep = self
-                    .kitty
-                    .len()
-                    .saturating_sub(usize::from(param(0, 1).max(1)));
-                self.kitty.truncate(keep);
-            }
-            _ => {
-                let flags = param(0, 0);
-                if self.kitty.is_empty() {
-                    self.kitty.push(0);
-                }
-                if let Some(top) = self.kitty.last_mut() {
-                    *top = match param(1, 1) {
-                        2 => *top | flags,
-                        3 => *top & !flags,
-                        _ => flags,
-                    };
-                }
-            }
-        }
-    }
 }
 /// The most bytes kept of each from one read of the output.
 const PASSED_LIMIT: usize = 4096;
@@ -529,13 +462,10 @@ impl vt100::Callbacks for Passed {
             | (Some(b'$'), None, 'p', _)
             | (Some(b'?'), Some(b'$'), 'p', _) => (&mut events.queries, params),
             // The kitty keyboard's flags pushed, popped or set.
-            (Some(mark @ (b'>' | b'<' | b'=')), None, 'u', _) => {
-                self.modes.kitty(mark, params);
-                (&mut events.modes, params)
-            }
+            // (followed for later terminals in `Stream`).
+            (Some(b'>' | b'<' | b'='), None, 'u', _) => (&mut events.modes, params),
             // Focus reports, among modes the screen does not keep.
             (Some(b'?'), None, 'h' | 'l', _) if params.contains(&&[1004][..]) => {
-                self.modes.focus = last == 'h';
                 (&mut events.modes, &[&[1004][..]][..])
             }
             _ => return,
@@ -629,8 +559,9 @@ struct Whole<'a> {
     rows: u16,
     /// Lines for its scrollback first, oldest first.
     lines: &'a [String],
-    /// The terminal's modes, for one whose own are not known.
-    modes: Option<&'a Modes>,
+    /// The terminal's modes a program set, for one whose own are not
+    /// known.
+    modes: Option<&'a Stream>,
     /// The margins, for one that takes the output as it comes next, which
     /// gets the saved cursor too.
     margins: Option<Margins>,
@@ -647,6 +578,12 @@ fn whole(screen: &vt100::Screen, how: Whole<'_>) -> Vec<u8> {
         }
         Some(shown) => shown.alternate_screen(),
     };
+    // Each screen has its own keyboard flags, set while it is on it.
+    if let Some(stream) = how.modes
+        && !alternate
+    {
+        out.extend(stream.keyboard(false).as_bytes());
+    }
     if !how.lines.is_empty() {
         // Only the main screen keeps lines, and only a scroll of all of it.
         if alternate {
@@ -666,10 +603,15 @@ fn whole(screen: &vt100::Screen, how: Whole<'_>) -> Vec<u8> {
     }
     if screen.alternate_screen() != alternate {
         out.extend(switch_to(screen.alternate_screen()));
+        if let Some(stream) = how.modes
+            && screen.alternate_screen()
+        {
+            out.extend(stream.keyboard(true).as_bytes());
+        }
     }
     out.extend(render(screen, None));
-    if let Some(modes) = how.modes {
-        out.extend(modes.restore().as_bytes());
+    if let Some(stream) = how.modes {
+        out.extend(stream.focus().as_bytes());
     }
     if let Some(margins) = how.margins {
         out.extend(raw_state(screen, margins));
@@ -830,10 +772,7 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
                 break;
             }
             let Ok(mut state) = output.lock() else { return };
-            // A reset ends the modes a program set before it.
-            if state.stream.feed(&buf[..n]) {
-                state.parser.callbacks_mut().modes = Modes::default();
-            }
+            state.stream.feed(&buf[..n]);
             state.parser.process(&buf[..n]);
             // A terminal drawn whole with this read takes the output as it
             // comes from the next one.
