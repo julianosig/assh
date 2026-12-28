@@ -1075,8 +1075,12 @@ fn shell_row(
     width: usize,
 ) -> Vec<Span<'static>> {
     let t = &text.ui;
-    // On a narrow screen the age gives way to what tells the shells apart.
-    let age = if width >= age_width + 3 + 14 {
+    // What the name may take when cut, and the least the title keeps.
+    let code_room = (width / 2).max(10);
+    const TITLE_MIN: usize = 6;
+    // On a narrow screen the age gives way first: the title and the part of
+    // the name that tells the shells apart stay.
+    let age = if age_width + 3 + TITLE_MIN + 2 + code_room <= width {
         let age = shell_age(shell, text);
         format!("{age}{}", " ".repeat(age_width.saturating_sub(age.width())))
     } else {
@@ -1098,7 +1102,8 @@ fn shell_row(
     let code = if title.width() + 2 + name.width() <= left {
         name
     } else {
-        distinct_part(&name, all, (width / 2).max(10).min(left.saturating_sub(2)))
+        let room = code_room.min(left.saturating_sub(2 + TITLE_MIN));
+        distinct_part(&name, all, room)
     };
     let room = left.saturating_sub(code.width() + 2);
     // The names line up in a column after the titles.
@@ -1714,7 +1719,15 @@ mod tests {
         for lang in Lang::ALL {
             app.text = lang.text();
             let (t, k) = (&app.text.ui, &app.text.keys);
-            for (width, height) in [(120, 40), (80, 24), (60, 20), (50, 16), (40, 14), (30, 10)] {
+            for (width, height) in [
+                (120, 40),
+                (80, 24),
+                (60, 20),
+                (50, 16),
+                (40, 14),
+                (35, 12),
+                (30, 10),
+            ] {
                 for selected in [0, 3] {
                     app.picker = Some(Picker {
                         host: "dev".into(),
@@ -1743,6 +1756,12 @@ mod tests {
                             assert!(all.contains(tail.as_str()), "{at}: {tail}\n{all}");
                         }
                         assert!(all.contains("Enter") && all.contains("Esc"), "{at}\n{all}");
+                    }
+                    // However narrow, each row keeps some of its title.
+                    if width >= 35 {
+                        assert!(all.contains("depl"), "{at}\n{all}");
+                        let unnamed: String = t.shells_unnamed.chars().take(4).collect();
+                        assert!(all.contains(&unnamed), "{at}\n{all}");
                     }
                     if width >= 80 {
                         assert!(all.contains(&(t.shells_age)(Some(0))), "{at}\n{all}");
