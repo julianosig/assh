@@ -461,9 +461,11 @@ mod tests {
             let (y, a, s) = (top as u16 + i, left, left + LETTER as u16);
             for x in (a..s).filter(|&x| buffer[(x, y)].symbol() != " ") {
                 assert_eq!(buffer[(x, y)].fg, Color::Cyan, "A at {x},{y}");
+                assert!(buffer[(x, y)].modifier.contains(Modifier::BOLD));
             }
             for x in (s..s + 3 * LETTER as u16).filter(|&x| buffer[(x, y)].symbol() != " ") {
                 assert_eq!(buffer[(x, y)].fg, Color::White, "SSH at {x},{y}");
+                assert!(buffer[(x, y)].modifier.contains(Modifier::BOLD));
             }
         }
         Some((left, top as u16))
@@ -475,17 +477,13 @@ mod tests {
         for lang in Lang::ALL {
             for lock in [Lock::default(), Lock::for_backup()] {
                 let tall = lock_height(&lock, lang) + WORDMARK.len() as u16 + 1;
-                for (width, height) in [(120, 30), (80, 24), (WORDMARK_WIDTH, tall)] {
+                for (width, height) in [(120, 30), (80, 24), (34, tall)] {
                     assert!(
                         wordmark_at(&lock, lang, width, height).is_some(),
                         "{lang:?} {width}x{height}"
                     );
                 }
-                for (width, height) in [
-                    (WORDMARK_WIDTH - 1, tall),
-                    (WORDMARK_WIDTH, tall - 1),
-                    (40, 6),
-                ] {
+                for (width, height) in [(33, tall), (WORDMARK_WIDTH, tall - 1), (40, 6)] {
                     assert_eq!(
                         wordmark_at(&lock, lang, width, height),
                         None,
