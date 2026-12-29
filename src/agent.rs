@@ -398,16 +398,11 @@ impl RemoteSession {
                     modes: Some(stream),
                     margins: raw.then(|| stream.margins(false)),
                     autowrap: stream.autowrap_mode(),
+                    // A clear of the scrollback among the frames it missed.
+                    clear: cleared < clears,
                 };
                 client.stale = false;
-                // A clear of the scrollback among the frames it missed.
-                let mut frame = if cleared < clears {
-                    b"\x1b[3J".to_vec()
-                } else {
-                    vec![]
-                };
-                frame.extend(whole(screen, how));
-                frame
+                whole(screen, how)
             } else if let Some(drawn) = &client.drawn {
                 let how = Whole {
                     shown: Some(drawn),
@@ -418,6 +413,7 @@ impl RemoteSession {
                     // comes once that can follow on what it shows.
                     margins: raw.then(|| stream.margins(false)),
                     autowrap: stream.autowrap_mode(),
+                    clear: false,
                 };
                 if lines.is_empty() && !raw {
                     render(screen, Some(drawn))
@@ -794,6 +790,9 @@ struct Whole<'a> {
     /// it on, and one whose own is not known, or that takes the output as
     /// it comes next, gets it after.
     autowrap: &'static str,
+    /// Whether to clear its scrollback, on the main screen, before the
+    /// lines.
+    clear: bool,
 }
 /// Everything that brings a terminal to the shell's exact state, as
 /// described by `how`.
@@ -807,6 +806,14 @@ fn whole(screen: &vt100::Screen, how: Whole<'_>) -> Vec<u8> {
         }
         Some(shown) => shown.alternate_screen(),
     };
+    if how.clear {
+        // Only the main screen has scrollback.
+        if alternate {
+            out.extend(b"\x1b[?1049l");
+            alternate = false;
+        }
+        out.extend(b"\x1b[3J");
+    }
     // Each screen has its own keyboard flags, set while it is on it.
     if let Some(stream) = how.modes
         && !alternate
@@ -1137,7 +1144,11 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
         // scrollback first (see `draw`). Nothing of the output itself is
         // replayed, so no question to the terminal or copy to the
         // clipboard runs again.
+        // A new terminal has no scrollback to clear.
         let clears = state.clears;
+        if let Ok(mut taken) = queue.taken.lock() {
+            taken.clears = clears;
+        }
         state.clients.push(Client {
             id,
             output: tx,
@@ -1503,8 +1514,19 @@ mod tests {
             let frame = frames.try_recv().unwrap();
             frame.bytes.windows(4).any(|window| window == b"\x1b[3J")
         };
+        // Its terminal: old lines in its scrollback, and on the alternate
+        // screen, which it missed a program leaving.
+        let mut terminal = crate::terminal::parser::new_parser(24, 80);
+        for i in 0..50 {
+            terminal.process(format!("old {i}\r\n").as_bytes());
+        }
+        terminal.process(b"\x1b[?1049h");
         session.draw();
-        assert!(cleared(&frames));
+        let frame = frames.try_recv().unwrap();
+        terminal.process(&frame.bytes);
+        assert!(!terminal.screen().alternate_screen());
+        terminal.screen_mut().set_scrollback(100);
+        assert_eq!(terminal.screen().scrollback(), 0);
         // Behind again with the clear written: none comes.
         if let Ok(mut taken) = queue.taken.lock() {
             taken.clears = 1;
