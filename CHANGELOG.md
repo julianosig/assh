@@ -21,7 +21,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   when a session is reattached, laid out for the new window's width,
   instead of cut where the old one wrapped it.
 - A window on a slow link that falls behind a shell printing a lot is no
-  longer disconnected: it catches up with the screen drawn whole.
+  longer disconnected: it catches up with the screen drawn whole. It
+  falls behind once it is a few screens behind, so `Ctrl+C` on a long
+  output shows the prompt in a moment instead of after all of it.
 - Leaving a tab where a program turned on the kitty keyboard's modes or
   focus reports turns them off, so the next tab and the dashboard get
   plain keys. The shell and a full-screen program each keep their own

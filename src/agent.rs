@@ -173,6 +173,16 @@ struct Client {
 }
 /// The most frames a terminal's queue holds.
 const OUTPUT_FRAMES: usize = 256;
+/// The fewest bytes a terminal's queue holds before it falls behind; see
+/// [`output_bytes`].
+const OUTPUT_BYTES: usize = 64 * 1024;
+/// The bytes a terminal of `size` may have queued before it falls behind
+/// and is drawn whole instead, as tmux allows eight a cell: on a slow link,
+/// a flood of output is skipped instead of holding up what comes after
+/// it, such as the prompt after an interrupt.
+fn output_bytes((rows, cols): (u16, u16)) -> usize {
+    (usize::from(rows) * usize::from(cols) * 8).max(OUTPUT_BYTES)
+}
 /// What a terminal is sent, with what its writer needs to know of it.
 struct Frame {
     /// The terminal's generation it was sent in: see [`Queue::current`].
@@ -188,6 +198,8 @@ struct Frame {
 struct Queue {
     /// The frames in it.
     queued: AtomicUsize,
+    /// Their bytes.
+    bytes: AtomicUsize,
     /// Taken together, as a frame the writer takes must count in `written`
     /// before a recovery reads it.
     taken: Mutex<Taken>,
@@ -211,21 +223,26 @@ impl Client {
             return;
         }
         let generation = self.generation;
+        let room = self.queue.bytes.load(Ordering::Relaxed) < output_bytes(self.size);
+        let len = bytes.len();
         self.queue.queued.fetch_add(1, Ordering::Relaxed);
-        if self
-            .output
-            .try_send(Frame {
-                generation,
-                lines,
-                clears: self.clears,
-                bytes,
-            })
-            .is_ok()
+        self.queue.bytes.fetch_add(len, Ordering::Relaxed);
+        if room
+            && self
+                .output
+                .try_send(Frame {
+                    generation,
+                    lines,
+                    clears: self.clears,
+                    bytes,
+                })
+                .is_ok()
         {
             self.lines = lines;
             return;
         }
         self.queue.queued.fetch_sub(1, Ordering::Relaxed);
+        self.queue.bytes.fetch_sub(len, Ordering::Relaxed);
         self.stale = true;
         self.generation += 1;
         if let Ok(mut taken) = self.queue.taken.lock() {
@@ -1212,6 +1229,7 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
     thread::spawn(move || {
         for frame in rx {
             queue.queued.fetch_sub(1, Ordering::Relaxed);
+            queue.bytes.fetch_sub(frame.bytes.len(), Ordering::Relaxed);
             {
                 let Ok(mut taken) = queue.taken.lock() else {
                     break;
@@ -1567,6 +1585,33 @@ mod tests {
         session.clients[0].stale = true;
         session.draw();
         assert!(!cleared(&frames));
+    }
+    /// A terminal whose link cannot keep up with a flood of output falls
+    /// behind once its queue holds more bytes than its screen is worth,
+    /// not only frames, to be drawn whole when it catches up.
+    #[test]
+    fn a_terminal_falls_behind_on_the_bytes_it_has_queued() {
+        let (output, frames) = mpsc::sync_channel(OUTPUT_FRAMES);
+        let mut client = Client {
+            id: 1,
+            output,
+            queue: Arc::new(Queue::default()),
+            generation: 0,
+            size: (24, 80),
+            drawn: None,
+            stale: false,
+            lines: 0,
+            clears: 0,
+            clear_due: false,
+        };
+        let read = vec![b'x'; 8192];
+        let mut sent = 0;
+        while !client.stale && sent < OUTPUT_FRAMES {
+            client.send(read.clone(), 0);
+            sent += 1;
+        }
+        assert!(client.stale);
+        assert_eq!(frames.try_iter().count(), OUTPUT_BYTES / read.len());
     }
     /// Lines drawn in DEC's line drawing set are kept as such, for a
     /// terminal drawn whole, and the set a program left is given to one
