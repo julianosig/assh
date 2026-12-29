@@ -1524,8 +1524,8 @@ fn a_terminal_that_falls_behind_skips_what_it_missed_but_no_line() {
     fast.wait_for("SKIPPED-DONE");
     slow.wait_for("SKIPPED-DONE");
     assert!(!slow.closed);
-    // The screen and the history, which keeps the last 5000 rows, some
-    // 210 KB here; the queue it had held, 256 frames of the output as it
+    // The screen and the history, which keeps the last 2000 rows, some
+    // 90 KB here; the queue it had held, 256 frames of the output as it
     // came, came on top of them before.
     assert!(slow.raw.len() < 350_000, "{} bytes", slow.raw.len());
     let numbered: Vec<u32> = slow

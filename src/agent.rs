@@ -31,7 +31,7 @@ const LIMIT: usize = 1024 * 1024;
 const INPUT_FRAMES: usize = 16;
 /// The lines kept for a terminal that attaches, the newest: at most this
 /// many, and at most [`HISTORY_BYTES`].
-const HISTORY_LINES: usize = 5000;
+const HISTORY_LINES: usize = crate::terminal::parser::SCROLLBACK;
 const HISTORY_BYTES: usize = 1024 * 1024;
 /// How often a terminal larger than its shell is drawn again at most: the
 /// output of a burst within it is shown at once.
