@@ -406,6 +406,8 @@ impl RemoteSession {
                 };
                 client.stale = false;
                 client.clear_due = false;
+                // This frame has every clear so far.
+                client.clears = clears;
                 whole(screen, how)
             } else if let Some(drawn) = &client.drawn {
                 let how = Whole {
@@ -1535,9 +1537,11 @@ mod tests {
         assert!(!terminal.screen().alternate_screen());
         terminal.screen_mut().set_scrollback(100);
         assert_eq!(terminal.screen().scrollback(), 0);
-        // Behind again with the clear written: none comes.
+        // Behind again once its writer wrote that frame, as it notes it:
+        // no clear comes again.
         if let Ok(mut taken) = queue.taken.lock() {
-            taken.clears = 1;
+            taken.written = frame.lines;
+            taken.clears = frame.clears;
         }
         session.clients[0].stale = true;
         session.draw();
