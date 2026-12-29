@@ -17,7 +17,7 @@ impl Drop for RawGuard {
     fn drop(&mut self) {
         let _ = crossterm::terminal::disable_raw_mode();
         let _ = std::io::stdout().write_all(
-            b"\x18\x1b\\\x1b[r\x1b[?6l\x1b[?1007h\x1b[?9;1000;1002;1003;1005;1006;1015;1016l\x1b[?2004l\x1b[<99u\x1b[?1004l\x1b[?7h\x1b[?1049l\x1b[<99u\x1b[0m\x1b[?25h",
+            b"\x18\x1b\\\x1b[r\x1b[?6l\x1b[?1007h\x1b[?9;1000;1002;1003;1005;1006;1015;1016l\x1b[?2004l\x1b[<99u\x1b[?1004l\x1b[?7h\x1b[0 q\x1b[?1049l\x1b[<99u\x1b[0m\x1b[?25h",
         );
     }
 }

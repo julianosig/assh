@@ -52,6 +52,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A program that turned autowrap off keeps it off when its tab comes
   back, after a dialog, after the history view and when the session is
   reattached; leaving the tab turns it on again for the next.
+- Leaving a tab sets the cursor's shape back to the terminal's own, so a
+  bar cursor from an editor no longer shows in the next tab's shell; the
+  editor's comes back with its tab.
 - Leaving the history view of a tab sets again the modes a program
   changed while it was open, such as the kitty keyboard's flags or
   bracketed paste, whose output the view held back.

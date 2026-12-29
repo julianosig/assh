@@ -1494,7 +1494,8 @@ mod tests {
         let mut out = Vec::new();
         f.output(b"\x1b(", &mut l, &mut stream, &mut out).unwrap();
         assert!(!f.boundary());
-        f.output(b"0q\x1b(B", &mut l, &mut stream, &mut out).unwrap();
+        f.output(b"0q\x1b(B", &mut l, &mut stream, &mut out)
+            .unwrap();
         assert!(f.boundary());
     }
     #[test]
