@@ -910,7 +910,10 @@ fn render(screen: &vt100::Screen, before: Option<&vt100::Screen>) -> Vec<u8> {
         Some(before) => (before, screen.input_mode_diff(before), String::new()),
         None => {
             blank = vt100::Parser::new(rows, cols, 0);
-            let modes = screen.input_mode_formatted();
+            // Those it gives only when set, as a program may have set them
+            // in frames this one does not follow from.
+            let off = "\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[0 q";
+            let modes = format!("{off}{}", screen.input_mode_formatted());
             // Origin mode and margins left by the history it replayed would
             // move the rows placed below.
             let start = "\x1b[?25l\x1b[?6l\x1b[r\x1b[0m\x1b[2J";
@@ -1553,6 +1556,39 @@ mod tests {
         session.clients[0].stale = true;
         session.draw();
         assert!(!cleared(&frames));
+    }
+    /// A terminal drawn from the screen loses the mouse reporting of a
+    /// program that left the alternate screen.
+    #[test]
+    fn a_drawn_terminal_stops_reporting_the_mouse_with_the_program() {
+        let (mut session, _keys) = session();
+        let (output, frames) = mpsc::sync_channel(OUTPUT_FRAMES);
+        session.clients.push(Client {
+            id: 1,
+            output,
+            queue: Arc::new(Queue::default()),
+            generation: 0,
+            size: (30, 100),
+            drawn: Some(session.parser.screen().clone()),
+            stale: false,
+            lines: 0,
+            clears: 0,
+            clear_due: false,
+        });
+        let mut terminal = crate::terminal::parser::new_parser(30, 100);
+        let mut step = |session: &mut RemoteSession, bytes: &[u8]| {
+            session.feed(bytes);
+            session.pass_on();
+            session.draw();
+            while let Ok(frame) = frames.try_recv() {
+                terminal.process(&frame.bytes);
+            }
+            terminal.screen().mouse_protocol_mode()
+        };
+        let editor = step(&mut session, b"\x1b[?1049h\x1b[?1000h\x1b[?1006hEDITOR");
+        assert_eq!(editor, vt100::MouseProtocolMode::PressRelease);
+        let shell = step(&mut session, b"\x1b[?1000l\x1b[?1006l\x1b[?1049lSHELL");
+        assert_eq!(shell, vt100::MouseProtocolMode::None);
     }
     /// A terminal drawn from the screen that grows, pulling lines down
     /// from its scrollback, is drawn again, though the shell keeps its size.
