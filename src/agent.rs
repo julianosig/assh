@@ -292,12 +292,61 @@ impl RemoteSession {
                 pixel_height: 0,
             })?;
         }
+        // A taller screen takes back from the top the lines that went off
+        // it, as a terminal's own scrollback gives them, and tmux its
+        // history: vt100 leaves those rows blank, the cursor moved down
+        // past them.
+        // Origin mode would move the rows written; the shell never has it.
+        let before = (rows > self.size.0 && !self.stream.margins(false).origin)
+            .then(|| main_cursor(&mut self.parser).0);
         // Rows a smaller size pushes off go to the history too.
         self.parser.set_size(rows.try_into()?, cols.try_into()?);
         self.stream.resized();
         self.size = (rows, cols);
         self.collect();
+        if let Some(before) = before {
+            let pulled = main_cursor(&mut self.parser).0.saturating_sub(before);
+            self.pull_back(usize::from(pulled));
+        }
         Ok(())
+    }
+    /// Writes the newest lines of the history in the blank rows a taller
+    /// screen has at its top, the first `pulled`, and takes them out of
+    /// the history, which they come back to when they go off it again.
+    fn pull_back(&mut self, pulled: usize) {
+        let count = pulled.min(self.history.len());
+        if count == 0 {
+            return;
+        }
+        let lines = self.history.range(self.history.len() - count..);
+        let autowrap = self.stream.autowrap_mode();
+        on_main(&mut self.parser, |parser| {
+            use std::fmt::Write as _;
+            let screen = parser.screen();
+            let (row, col) = screen.cursor_position();
+            // Autowrap off: a line wider than a narrower screen stops at
+            // its edge.
+            let mut bytes = String::from("\x1b[?7l");
+            for (at, line) in (pulled - count..).zip(lines) {
+                let _ = write!(bytes, "\x1b[{};1H\x1b[0m{}", at + 1, line.text);
+            }
+            let _ = write!(
+                bytes,
+                "\x1b[0m{}\x1b[{};{}H{autowrap}",
+                screen.attributes_formatted(),
+                row + 1,
+                col + 1
+            );
+            parser.process(bytes.as_bytes());
+        });
+        for _ in 0..count {
+            if let Some(line) = self.history.pop_back() {
+                self.history_bytes -= line.text.len();
+            }
+        }
+        // Counted again when they go off again; a terminal past them has
+        // them already.
+        self.scrolled -= count as u64;
     }
     /// Gives the PTY the fewest rows and the fewest columns of the
     /// terminals attached, as zellij does, so that each of them shows all
@@ -610,6 +659,26 @@ impl RemoteSession {
 struct Passed {
     /// What it collected since it was last asked.
     events: Events,
+}
+/// Runs `step` on `parser`'s main screen, even while a program shows the
+/// alternate one: vt100 changes screens for `?47` and nothing else.
+fn on_main<T>(
+    parser: &mut vt100::Parser<Passed>,
+    step: impl FnOnce(&mut vt100::Parser<Passed>) -> T,
+) -> T {
+    let alternate = parser.screen().alternate_screen();
+    if alternate {
+        parser.process(b"\x1b[?47l");
+    }
+    let done = step(parser);
+    if alternate {
+        parser.process(b"\x1b[?47h");
+    }
+    done
+}
+/// Where `parser`'s main screen has its cursor.
+fn main_cursor(parser: &mut vt100::Parser<Passed>) -> (u16, u16) {
+    on_main(parser, |parser| parser.screen().cursor_position())
 }
 /// Takes the first character written, and stops the writing there.
 #[derive(Default)]
@@ -1591,6 +1660,32 @@ mod tests {
         session.clients[0].stale = true;
         session.draw();
         assert!(!cleared(&frames));
+    }
+    /// A screen made shorter and then as tall again shows what it showed,
+    /// the lines that went off its top taken back from the history, also
+    /// while a program has the alternate screen.
+    #[test]
+    fn a_screen_grown_back_takes_its_lines_back_from_the_history() {
+        for program in [false, true] {
+            let (mut session, _keys) = session();
+            for i in 0..40 {
+                session.feed(format!("\x1b[3{}mline {i}\x1b[0m\r\n", i % 8).as_bytes());
+            }
+            session.feed(b"$ ");
+            session.collect();
+            let shown = session.parser.screen().contents_formatted();
+            let (scrolled, kept) = (session.scrolled, session.history.len());
+            if program {
+                session.feed(b"\x1b[?1049hEDITOR");
+            }
+            session.resize((10, 80)).unwrap();
+            session.resize((24, 80)).unwrap();
+            if program {
+                session.feed(b"\x1b[?1049l");
+            }
+            assert_eq!(session.parser.screen().contents_formatted(), shown);
+            assert_eq!((session.scrolled, session.history.len()), (scrolled, kept));
+        }
     }
     /// A terminal whose link cannot keep up with a flood of output falls
     /// behind once its queue holds more bytes than its screen is worth,

@@ -64,6 +64,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `reset` and `tput init` in a tab no longer let the shell's output
   scroll over the footer, and the screen kept for coming back to the tab
   takes the reset too.
+- Making a window shorter and then taller again, or closing the smaller
+  window of a shared session, shows the lines that went off the top
+  again instead of blank rows.
 - The file browser and the upload box follow the window when it changes
   size, instead of staying laid out for the size it had.
 - Leaving the history view of a tab sets again the modes a program
