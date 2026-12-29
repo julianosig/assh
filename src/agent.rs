@@ -216,6 +216,11 @@ struct Taken {
     clears: u64,
 }
 impl Client {
+    /// Whether its queue holds fewer frames and bytes than it may.
+    fn has_room(&self) -> bool {
+        self.queue.queued.load(Ordering::Relaxed) < OUTPUT_FRAMES
+            && self.queue.bytes.load(Ordering::Relaxed) < output_bytes(self.size)
+    }
     /// Sends it `bytes`, which take it up to line `lines` of the history,
     /// unless it fell behind or does now.
     fn send(&mut self, bytes: Vec<u8>, lines: u64) {
@@ -223,7 +228,7 @@ impl Client {
             return;
         }
         let generation = self.generation;
-        let room = self.queue.bytes.load(Ordering::Relaxed) < output_bytes(self.size);
+        let room = self.has_room();
         let len = bytes.len();
         self.queue.queued.fetch_add(1, Ordering::Relaxed);
         self.queue.bytes.fetch_add(len, Ordering::Relaxed);
@@ -404,8 +409,9 @@ impl RemoteSession {
             let raw = Some(client.id) == first && takes_raw(client.size, size, screen, stream);
             let frame = if client.stale {
                 // Drawn once its queue has room, from what was written, as
-                // the frames it held are dropped.
-                if client.queue.queued.load(Ordering::Relaxed) >= OUTPUT_FRAMES {
+                // the frames it held are dropped: not before, or the drawing
+                // would be made only to be turned away.
+                if !client.has_room() {
                     continue;
                 }
                 let Some((written, cleared)) = client
@@ -1612,6 +1618,36 @@ mod tests {
         }
         assert!(client.stale);
         assert_eq!(frames.try_iter().count(), OUTPUT_BYTES / read.len());
+    }
+    /// A terminal that fell behind is drawn whole only once its queue has
+    /// room for it in bytes too, not drawn and turned away meanwhile.
+    #[test]
+    fn a_terminal_behind_waits_for_room_in_bytes() {
+        let (mut session, _keys) = session();
+        let (output, frames) = mpsc::sync_channel(OUTPUT_FRAMES);
+        let queue = Arc::new(Queue::default());
+        session.clients.push(Client {
+            id: 1,
+            output,
+            queue: queue.clone(),
+            generation: 1,
+            size: (24, 80),
+            drawn: None,
+            stale: true,
+            lines: 0,
+            clears: 0,
+            clear_due: false,
+        });
+        session.feed(b"SHOWN");
+        queue.bytes.store(OUTPUT_BYTES, Ordering::Relaxed);
+        session.draw();
+        assert!(frames.try_recv().is_err());
+        assert!(session.clients[0].stale);
+        assert_eq!(session.clients[0].generation, 1);
+        queue.bytes.store(0, Ordering::Relaxed);
+        session.draw();
+        assert!(frames.try_recv().is_ok());
+        assert!(!session.clients[0].stale);
     }
     /// Lines drawn in DEC's line drawing set are kept as such, for a
     /// terminal drawn whole, and the set a program left is given to one
