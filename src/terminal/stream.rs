@@ -37,6 +37,8 @@ pub struct Stream {
     /// Whether the main screen's scrollback was cleared (`CSI 3 J`, as
     /// `clear` sends): see [`Stream::feed_to_clear`].
     pub history_cleared: bool,
+    /// The buffer a control sequence is scanned into, kept between them.
+    spare: Vec<u8>,
     /// The bytes of a sequence or a character the output so far ends in
     /// the middle of, up to [`UNFINISHED`], without the controls in it,
     /// which the screen already shows done: see [`Stream::unfinished`].
@@ -100,7 +102,7 @@ impl Stream {
             },
             (_, 0x1b) => Scan::Escape,
             (Scan::Ground, _) => Scan::Ground,
-            (Scan::Escape, b'[') => Scan::Csi(vec![]),
+            (Scan::Escape, b'[') => Scan::Csi(std::mem::take(&mut self.spare)),
             (Scan::Escape, b']' | b'P' | b'_' | b'^' | b'X') => Scan::Text(false),
             // An intermediate such as `(` in `ESC ( B`, before the last.
             (Scan::Escape, 0x20..=0x2f) => Scan::Escape,
@@ -112,6 +114,8 @@ impl Stream {
             (Scan::Csi(mut sequence), 0x40..=0x7e) => {
                 sequence.push(byte);
                 self.csi(&sequence);
+                sequence.clear();
+                self.spare = sequence;
                 Scan::Ground
             }
             (Scan::Csi(mut sequence), _) if sequence.len() < SCANNED => {

@@ -46,6 +46,8 @@ pub struct Footer {
     needs_reserve: bool,
     owned_screen: bool,
     selection: bool,
+    /// The buffer a control sequence is read into, kept between them.
+    spare: Vec<u8>,
     /// The catalog the frame and the help rows are drawn with.
     text: &'static Text,
     /// The server's gauges and whether they have a row: decided when the
@@ -81,6 +83,7 @@ impl Footer {
             needs_reserve: true,
             owned_screen: false,
             selection: false,
+            spare: Vec::new(),
             gauges: gauges::View::default(),
             gauges_row: false,
             chrome: Chrome::default(),
@@ -397,7 +400,7 @@ impl Footer {
                     }
                 }
                 Decode::Escape => match byte {
-                    b'[' => self.decode = Decode::Csi(vec![]),
+                    b'[' => self.decode = Decode::Csi(std::mem::take(&mut self.spare)),
                     0x20..=0x2f => {
                         forwarded.push(byte);
                         self.decode = Decode::EscapeIntermediate;
@@ -442,9 +445,13 @@ impl Footer {
                         process(&bytes[parsed..=index], parser, stream);
                         parsed = index + 1;
                         self.csi(&sequence, parser.screen(), stream, &mut forwarded)?;
+                        sequence.clear();
+                        self.spare = sequence;
                     } else if sequence.len() > 256 {
                         forwarded.push(b'[');
                         forwarded.extend(&sequence);
+                        sequence.clear();
+                        self.spare = sequence;
                     } else {
                         self.decode = Decode::Csi(sequence);
                     }
