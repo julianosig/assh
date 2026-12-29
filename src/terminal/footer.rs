@@ -279,10 +279,17 @@ impl Footer {
                     cell.italic(),
                     cell.underline(),
                     cell.inverse(),
+                    cell.dim(),
                 );
                 if previous != Some(style) {
                     out.write_all(b"\x1b[0m")?;
-                    for (on, code) in [(style.2, 1), (style.3, 3), (style.4, 4), (style.5, 7)] {
+                    for (on, code) in [
+                        (style.2, 1),
+                        (style.6, 2),
+                        (style.3, 3),
+                        (style.4, 4),
+                        (style.5, 7),
+                    ] {
                         if on {
                             write!(out, "\x1b[{code}m")?;
                         }
@@ -1465,6 +1472,17 @@ mod tests {
             .unwrap();
         let left = String::from_utf8_lossy(&left);
         assert!(left.ends_with("\x1b[<99u\x1b[>1u"), "{left:?}");
+    }
+    #[test]
+    fn dim_text_painted_again_stays_dim() {
+        let (f, mut l, mut p) = setup();
+        l.process(b"\x1b[2msuggested\x1b[0m typed");
+        let mut out = Vec::new();
+        f.paint_view(l.screen(), true, &mut out).unwrap();
+        p.process(&out);
+        let row = f.header_rows();
+        assert!(p.screen().cell(row, 0).unwrap().dim());
+        assert!(!p.screen().cell(row, 10).unwrap().dim());
     }
     #[test]
     fn a_long_line_painted_again_goes_on_in_the_next_row() {
