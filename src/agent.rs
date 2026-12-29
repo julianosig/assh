@@ -134,6 +134,9 @@ struct RemoteSession {
     changed: bool,
     /// Wakes the thread that draws them: see [`RemoteSession::changed`].
     wake: Arc<Condvar>,
+    /// The terminals drawn from the screen owed the terminal's modes as
+    /// they stand, given with the next drawing: see [`RemoteSession::draw`].
+    modes_due: Vec<u64>,
 }
 /// A terminal attached to a shell.
 struct Client {
@@ -348,6 +351,7 @@ impl RemoteSession {
             size,
             history,
             scrolled,
+            modes_due,
             ..
         } = self;
         let (size, screen, scrolled) = (*size, parser.screen(), *scrolled);
@@ -405,6 +409,18 @@ impl RemoteSession {
                 client.drawn = (!raw).then(|| screen.clone());
             }
         }
+        // The modes owed, for the screen just drawn; one that fell behind
+        // gets them when drawn whole.
+        if !modes_due.is_empty() {
+            let mut modes = stream.keyboard(screen.alternate_screen());
+            modes.push_str(stream.focus());
+            for client in clients.iter_mut() {
+                if modes_due.contains(&client.id) {
+                    client.send(modes.as_bytes().to_vec(), client.lines);
+                }
+            }
+            modes_due.clear();
+        }
         // One that fell behind is tried again in a frame.
         self.stalled();
     }
@@ -443,17 +459,20 @@ impl RemoteSession {
                 }
             }
         }
-        self.draw();
-        // The modes as they stand, for the screen drawn: the operations
-        // that set them came in the read with the screen's change, before
-        // or after it, and would apply to the other screen if replayed.
-        let mut modes = Vec::new();
+        // The modes as they stand go with the drawing of the screen they
+        // are for: the operations that set them came in the read with the
+        // screen's change, before or after it, and would apply to the other
+        // screen if replayed, and an update in one go holds the change of
+        // screen back.
         if passed.modes {
-            let alternate = self.parser.screen().alternate_screen();
-            modes.extend(self.stream.keyboard(alternate).as_bytes());
-            modes.extend(self.stream.focus().as_bytes());
+            for id in &drawn {
+                if !self.modes_due.contains(id) {
+                    self.modes_due.push(*id);
+                }
+            }
         }
-        modes.extend(&passed.copies);
+        self.draw();
+        let modes = passed.copies;
         if !raw && !passed.answers.is_empty() {
             // Dropped if the shell's input is full, as no terminal would
             // answer it either.
@@ -950,6 +969,7 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
         size: (rows, cols),
         changed: false,
         wake: wake.clone(),
+        modes_due: vec![],
     }));
     let output = session.clone();
     thread::spawn(move || {
@@ -1393,6 +1413,7 @@ mod tests {
             size: (24, 80),
             changed: false,
             wake: Arc::new(Condvar::new()),
+            modes_due: vec![],
         };
         (session, keys)
     }

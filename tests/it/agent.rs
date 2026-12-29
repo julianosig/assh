@@ -1657,3 +1657,25 @@ fn attaching_sets_autowrap_as_a_program_left_it() {
     let set = text.rfind("\x1b[?7").expect(&text);
     assert!(text[set..].starts_with("\x1b[?7l"), "{text:?}");
 }
+
+/// A program that switches screens and pushes keyboard flags inside an
+/// update made in one go has the flags reach a larger terminal once it is
+/// on that screen, not before: they would apply to the other one.
+#[test]
+fn keyboard_flags_wait_for_the_screen_an_update_in_one_go_holds_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let mut small = Shown::open(&runtime, "held", 24, 80);
+    let mut large = Shown::open(&runtime, "held", 30, 100);
+    frame(
+        &mut small.socket,
+        b'i',
+        b"printf '\\033[?2026h\\033[?1049h\\033[>3uIN''-PROGRAM'; sleep 1; printf '\\033[?2026l'; sleep 5\n",
+    );
+    large.wait_for("IN-PROGRAM");
+    let text = String::from_utf8_lossy(&large.raw).into_owned();
+    let switched = text.find("\x1b[?1049h").expect(&text);
+    let pushed = text.find("\x1b[>3u").expect(&text);
+    assert!(switched < pushed, "{text:?}");
+}
