@@ -641,12 +641,11 @@ impl Footer {
     fn safe_boundary(&self) -> bool {
         matches!(self.decode, Decode::Ground) && self.utf8_tail == 0
     }
-    /// Takes the terminal out of the line drawing set the shell's output
-    /// left it in, for text of its own; [`Footer::restore`] puts it back.
+    /// Takes the terminal out of a line drawing set the shell's output
+    /// may have left it in, for text of its own; [`Footer::restore`] puts
+    /// back the one it is in. Always, as output held back, as in the
+    /// history view, may have left the terminal in another one.
     fn plain_text(&self, out: &mut impl Write) -> io::Result<()> {
-        if self.charsets.is_empty() {
-            return Ok(());
-        }
         out.write_all(b"\x1b(B\x1b)B\x0f")
     }
     fn restore(&self, screen: &vt100::Screen, out: &mut impl Write) -> io::Result<()> {
@@ -1533,6 +1532,14 @@ mod tests {
         let plain = chrome.find("\x1b(B\x1b)B\x0f").unwrap();
         assert!(plain < chrome.find("host").unwrap());
         assert!(chrome.ends_with("\x1b(0"));
+        // Out of it, the chrome still takes the terminal out of a set it
+        // may be in.
+        f.output(b"\x1b(B", &mut l, &mut stream, &mut out).unwrap();
+        let mut chrome = Vec::new();
+        f.invalidate();
+        f.draw(l.screen(), "host", &Notice::ok("ok"), false, &mut chrome)
+            .unwrap();
+        assert!(String::from_utf8_lossy(&chrome).contains("\x1b(B\x1b)B\x0f"));
     }
     #[test]
     fn nothing_goes_between_an_escape_intermediate_and_its_last_byte() {

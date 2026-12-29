@@ -43,6 +43,9 @@ pub struct Stream {
     /// whether G1 is shifted in (SO), which a vt100 screen does not follow.
     graphics: [bool; 2],
     shifted: bool,
+    /// Those the main screen's and the alternate one's saved cursor keeps
+    /// (`ESC 7`, `?1049h`), and sets again when restored.
+    saved_charsets: [([bool; 2], bool); 2],
     /// The bytes last followed with line drawing as Unicode, when there
     /// was any: see [`Stream::shown`].
     shown: Vec<u8>,
@@ -68,6 +71,9 @@ enum Scan {
     LongCsi,
     /// After `ESC (` or `ESC )`, which designates a set as G0 or G1.
     Designate(usize),
+    /// After another intermediate, such as `#` in `ESC # 8`, until the
+    /// last byte.
+    Intermediate,
     /// A string (OSC, DCS, APC, PM, SOS), until BEL or ST; whether its last
     /// byte was ESC.
     Text(bool),
@@ -131,6 +137,14 @@ impl Stream {
             ([true, true], true) => "\x1b(0\x1b)0\x0e",
         }
     }
+    /// Keeps the character sets with the current screen's saved cursor.
+    fn save_charsets(&mut self) {
+        self.saved_charsets[usize::from(self.alternate)] = (self.graphics, self.shifted);
+    }
+    /// Sets again those the current screen's saved cursor keeps.
+    fn restore_charsets(&mut self) {
+        (self.graphics, self.shifted) = self.saved_charsets[usize::from(self.alternate)];
+    }
     /// Follows `byte`, at `at` in `bytes`, keeping [`Stream::shown`].
     fn follow_shown(&mut self, bytes: &[u8], at: usize, byte: u8) {
         let drawn = self.follow(byte);
@@ -174,15 +188,24 @@ impl Stream {
             (Scan::Designate(set), _) => {
                 self.graphics[set] = byte == b'0';
                 if (0x20..=0x2f).contains(&byte) {
-                    Scan::Escape
+                    Scan::Intermediate
                 } else {
                     Scan::Ground
                 }
             }
+            (Scan::Escape, b'7') => {
+                self.save_charsets();
+                Scan::Ground
+            }
+            (Scan::Escape, b'8') => {
+                self.restore_charsets();
+                Scan::Ground
+            }
+            (Scan::Intermediate, 0x20..=0x2f) => Scan::Intermediate,
+            (Scan::Intermediate, _) => Scan::Ground,
             (Scan::Escape, b'[') => Scan::Csi(std::mem::take(&mut self.spare)),
             (Scan::Escape, b']' | b'P' | b'_' | b'^' | b'X') => Scan::Text(false),
-            // An intermediate such as `(` in `ESC ( B`, before the last.
-            (Scan::Escape, 0x20..=0x2f) => Scan::Escape,
+            (Scan::Escape, 0x20..=0x2f) => Scan::Intermediate,
             (Scan::Escape, b'c') => {
                 // What was shown so far of the bytes being followed stays.
                 let (shown, drew_lines) = (std::mem::take(&mut self.shown), self.drew_lines);
@@ -281,12 +304,19 @@ impl Stream {
                         // 1049 clears the alternate screen's margins and
                         // keyboard with it.
                         1049 => {
+                            if set && !self.alternate {
+                                self.save_charsets();
+                            }
                             self.alternate = set;
                             if set {
                                 self.margins[1] = Margins::default();
                                 self.kitty[1].clear();
+                            } else {
+                                self.restore_charsets();
                             }
                         }
+                        1048 if set => self.save_charsets(),
+                        1048 => self.restore_charsets(),
                         1004 => self.focus = set,
                         7 => self.no_autowrap = !set,
                         47 | 1047 => self.alternate = set,
@@ -448,6 +478,11 @@ mod tests {
         assert_eq!(stream.charsets(), "\x1b(0\x1b)0\x0e");
         stream.feed(b"\x1bc");
         assert_eq!(stream.charsets(), "");
+        // A saved cursor keeps them, and `ESC # 8` restores no cursor.
+        let restored = b"\x1b7\x1b(0l\x1b8q\x1b(0\x1b[?1049h\x1b(B\x1b[?1049lq\x1b#8q";
+        stream.feed(restored);
+        let shown = "\x1b7\x1b(0┌\x1b8q\x1b(0\x1b[?1049h\x1b(B\x1b[?1049l─\x1b#8─";
+        assert_eq!(stream.shown(restored), shown.as_bytes());
     }
 
     #[test]
