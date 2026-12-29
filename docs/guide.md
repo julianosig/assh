@@ -97,7 +97,7 @@ asked the terminal or copied to the clipboard back then happens again.
 line longer than the window comes back as one line, laid out for the
 window you reattach from. Switching between tabs works the same way: a
 full-screen program left open in one comes back with its scroll region,
-saved cursor and keyboard settings, and the next tab never gets the keys
+saved cursor, cursor shape and keyboard settings, and the next tab never gets the keys
 in the form that program had asked for.
 
 - `exit` or `Ctrl+D` ends the shell and removes its tab.
