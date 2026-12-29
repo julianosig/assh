@@ -16,7 +16,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   newest lines are kept. Margins, the kitty keyboard's flags and focus
   reports a program set come back too.
 - In a shared session, the larger window keeps the lines that scroll by
-  in its history, as the smaller one does.
+  in its history, as the smaller one does, and hears the bell too.
 - A line longer than the window that scrolled off comes back as one line
   when a session is reattached, laid out for the new window's width,
   instead of cut where the old one wrapped it.

@@ -559,6 +559,7 @@ impl RemoteSession {
             .any(|client| client.drawn.is_none() && !client.stale);
         if !passed.modes
             && !passed.cleared
+            && !passed.bell
             && passed.copies.is_empty()
             && (raw || passed.queries.is_empty() && passed.answers.is_empty())
         {
@@ -577,7 +578,12 @@ impl RemoteSession {
             }
         }
         self.draw();
-        let modes = passed.copies;
+        // What the screen keeps no trace of: copies, and the bell, once
+        // for a read however many times it rang.
+        let mut traceless = passed.copies;
+        if passed.bell {
+            traceless.push(0x07);
+        }
         if !raw && !passed.answers.is_empty() {
             // Dropped if the shell's input is full, as no terminal would
             // answer it either.
@@ -588,7 +594,7 @@ impl RemoteSession {
             if !drawn.contains(&client.id) {
                 continue;
             }
-            let mut sent = modes.clone();
+            let mut sent = traceless.clone();
             // The one on the shell longest answers, so that one answer comes.
             if !raw && std::mem::take(&mut oldest) {
                 sent.extend(&passed.queries);
@@ -720,6 +726,9 @@ struct Events {
     scrolled: Vec<Line>,
     /// Whether a program cleared the scrollback (`CSI 3 J`).
     cleared: bool,
+    /// Whether a program rang the bell, which a terminal drawn from the
+    /// screen is rung too: the screen keeps no trace of it.
+    bell: bool,
 }
 /// The most bytes kept of each from one read of the output.
 const PASSED_LIMIT: usize = 4096;
@@ -742,6 +751,9 @@ impl vt100::Callbacks for Passed {
         let _ = row.write_formatted_basic(&mut first, &mut state);
         let wrapped = first.0 != Some('\n');
         self.events.scrolled.push(Line { text, wrapped });
+    }
+    fn audible_bell(&mut self, _: &mut vt100::Screen) {
+        self.events.bell = true;
     }
     fn copy_to_clipboard(&mut self, _: &mut vt100::Screen, kind: &[u8], data: &[u8]) {
         // Both checked by the parser: selection letters and base64.
@@ -1660,6 +1672,29 @@ mod tests {
         session.clients[0].stale = true;
         session.draw();
         assert!(!cleared(&frames));
+    }
+    /// A terminal drawn from the screen is rung when a program rings the
+    /// bell, which the screen keeps no trace of.
+    #[test]
+    fn a_drawn_terminal_hears_the_bell() {
+        let (mut session, _keys) = session();
+        let (output, frames) = mpsc::sync_channel(OUTPUT_FRAMES);
+        session.clients.push(Client {
+            id: 1,
+            output,
+            queue: Arc::new(Queue::default()),
+            generation: 0,
+            size: (30, 100),
+            drawn: Some(session.parser.screen().clone()),
+            stale: false,
+            lines: 0,
+            clears: 0,
+            clear_due: false,
+        });
+        session.feed(b"done\x07\x07");
+        session.pass_on();
+        let sent: Vec<u8> = frames.try_iter().flat_map(|frame| frame.bytes).collect();
+        assert_eq!(sent.iter().filter(|&&byte| byte == 0x07).count(), 1);
     }
     /// A screen made shorter and then as tall again shows what it showed,
     /// the lines that went off its top taken back from the history, also
