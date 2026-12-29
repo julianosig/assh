@@ -282,8 +282,11 @@ impl RemoteSession {
     /// of it and typing on one never resizes it. With none attached it
     /// keeps its size; a resize that fails keeps the old one until the next
     /// change. After a change every terminal is drawn again from the screen
-    /// as it is now, as each was drawing the old size its own way.
-    fn fit(&mut self) {
+    /// as it is now, as each was drawing the old size its own way, and so is
+    /// `resized_client`, one drawn from the screen whose own size changed:
+    /// its terminal may have moved what it shows, as a taller one pulls
+    /// lines down from its scrollback.
+    fn fit(&mut self, resized_client: Option<u64>) {
         let Some(rows) = self.clients.iter().map(|client| client.size.0).min() else {
             return;
         };
@@ -318,7 +321,7 @@ impl RemoteSession {
                 || Some(client.id) != first
                 || !rest
                 || client.drawn.is_some() && (!resized || screen.alternate_screen());
-            if !resized && drawn == client.drawn.is_some() {
+            if !resized && drawn == client.drawn.is_some() && resized_client != Some(client.id) {
                 continue;
             }
             // One drawn on the other screen than the shell's goes over to
@@ -1169,7 +1172,7 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
             clears,
             clear_due: false,
         });
-        state.fit();
+        state.fit(None);
         state.draw();
     }
     struct Subscription {
@@ -1181,7 +1184,7 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
             if let Ok(mut session) = self.session.lock() {
                 session.clients.retain(|client| client.id != self.id);
                 // The shell grows back when a smaller terminal leaves.
-                session.fit();
+                session.fit(None);
             }
         }
     }
@@ -1226,10 +1229,14 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
             b'r' if bytes.len() == 4 => {
                 let rows = u16::from_be_bytes(bytes[..2].try_into()?).clamp(1, 500);
                 let cols = u16::from_be_bytes(bytes[2..].try_into()?).clamp(1, 1000);
-                if let Some(client) = state.clients.iter_mut().find(|client| client.id == id) {
+                let mut changed = None;
+                if let Some(client) = state.clients.iter_mut().find(|client| client.id == id)
+                    && client.size != (rows, cols)
+                {
                     client.size = (rows, cols);
+                    changed = Some(id);
                 }
-                state.fit();
+                state.fit(changed);
             }
             _ => bail!(i18n::t().msg.input_frame_invalid),
         }
@@ -1546,6 +1553,50 @@ mod tests {
         session.clients[0].stale = true;
         session.draw();
         assert!(!cleared(&frames));
+    }
+    /// A terminal drawn from the screen that grows, pulling lines down
+    /// from its scrollback, is drawn again, though the shell keeps its size.
+    #[test]
+    fn a_drawn_terminal_that_grows_is_drawn_again() {
+        let (mut session, _keys) = session();
+        let mut frames = vec![];
+        for (id, size) in [(1, (24, 80)), (2, (30, 100))] {
+            let (output, received) = mpsc::sync_channel(OUTPUT_FRAMES);
+            session.clients.push(Client {
+                id,
+                output,
+                queue: Arc::new(Queue::default()),
+                generation: 0,
+                size,
+                drawn: (id == 2).then(|| session.parser.screen().clone()),
+                stale: false,
+                lines: 0,
+                clears: 0,
+                clear_due: false,
+            });
+            frames.push(received);
+        }
+        let mut terminal = crate::terminal::parser::new_parser(30, 100);
+        for i in 0..50 {
+            terminal.process(format!("old {i}\r\n").as_bytes());
+        }
+        terminal.process(b"\x1b[2J\x1b[H");
+        session.feed(b"FIRST\r\nSECOND");
+        session.pass_on();
+        session.draw();
+        while let Ok(frame) = frames[1].try_recv() {
+            terminal.process(&frame.bytes);
+        }
+        assert!(terminal.screen().contents().starts_with("FIRST\nSECOND"));
+        terminal
+            .screen_mut()
+            .set_size(40.try_into().unwrap(), 100.try_into().unwrap());
+        session.clients[1].size = (40, 100);
+        session.fit(Some(2));
+        while let Ok(frame) = frames[1].try_recv() {
+            terminal.process(&frame.bytes);
+        }
+        assert!(terminal.screen().contents().starts_with("FIRST\nSECOND"));
     }
     /// A terminal drawn from the screen, on the alternate one when a
     /// program leaves it and `clear` runs, clears the main screen's
