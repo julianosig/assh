@@ -167,6 +167,9 @@ struct Client {
     /// How many times the scrollback had been cleared (see
     /// [`RemoteSession::clears`]) as of what it is sent.
     clears: u64,
+    /// Whether, drawn from the screen, it is owed a clear of its
+    /// scrollback, given with its next drawing on the main screen.
+    clear_due: bool,
 }
 /// The most frames a terminal's queue holds.
 const OUTPUT_FRAMES: usize = 256;
@@ -402,6 +405,7 @@ impl RemoteSession {
                     clear: cleared < clears,
                 };
                 client.stale = false;
+                client.clear_due = false;
                 whole(screen, how)
             } else if let Some(drawn) = &client.drawn {
                 let how = Whole {
@@ -413,13 +417,17 @@ impl RemoteSession {
                     // comes once that can follow on what it shows.
                     margins: raw.then(|| stream.margins(false)),
                     autowrap: stream.autowrap_mode(),
-                    clear: false,
+                    clear: client.clear_due,
                 };
-                if lines.is_empty() && !raw {
+                let frame = if lines.is_empty() && !raw && !client.clear_due {
                     render(screen, Some(drawn))
                 } else {
                     whole(screen, how)
+                };
+                if std::mem::take(&mut client.clear_due) {
+                    client.clears = clears;
                 }
+                frame
             } else {
                 continue;
             };
@@ -472,13 +480,6 @@ impl RemoteSession {
             && (raw || passed.queries.is_empty() && passed.answers.is_empty())
         {
             return;
-        }
-        if passed.cleared {
-            for client in &mut self.clients {
-                if drawn.contains(&client.id) {
-                    client.send(b"\x1b[3J".to_vec(), client.lines);
-                }
-            }
         }
         // The modes as they stand go with the drawing of the screen they
         // are for: the operations that set them came in the read with the
@@ -559,8 +560,13 @@ impl RemoteSession {
         self.history_bytes = 0;
         self.parser.callbacks_mut().events.cleared = true;
         self.clears += 1;
-        for client in &mut self.clients {
-            client.clears = self.clears;
+        for client in self.clients.iter_mut().filter(|client| !client.stale) {
+            if client.drawn.is_some() {
+                client.clear_due = true;
+            } else {
+                // The output it takes as it comes has the clear.
+                client.clears = self.clears;
+            }
         }
     }
 }
@@ -1159,6 +1165,7 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
             stale: true,
             lines: 0,
             clears,
+            clear_due: false,
         });
         state.fit();
         state.draw();
@@ -1508,6 +1515,7 @@ mod tests {
             stale: true,
             lines: 0,
             clears: 0,
+            clear_due: false,
         });
         session.feed(b"before\x1b[3Jafter");
         let cleared = |frames: &mpsc::Receiver<Frame>| {
@@ -1534,6 +1542,41 @@ mod tests {
         session.clients[0].stale = true;
         session.draw();
         assert!(!cleared(&frames));
+    }
+    /// A terminal drawn from the screen, on the alternate one when a
+    /// program leaves it and `clear` runs, clears the main screen's
+    /// scrollback, not the alternate one's.
+    #[test]
+    fn a_drawn_terminal_clears_the_scrollback_of_the_main_screen() {
+        let (mut session, _keys) = session();
+        session.feed(b"\x1b[?1049hIN-PROGRAM");
+        let (output, frames) = mpsc::sync_channel(OUTPUT_FRAMES);
+        session.clients.push(Client {
+            id: 1,
+            output,
+            queue: Arc::new(Queue::default()),
+            generation: 0,
+            size: (30, 100),
+            drawn: Some(session.parser.screen().clone()),
+            stale: false,
+            lines: 0,
+            clears: 0,
+            clear_due: false,
+        });
+        let mut terminal = crate::terminal::parser::new_parser(30, 100);
+        for i in 0..50 {
+            terminal.process(format!("old {i}\r\n").as_bytes());
+        }
+        terminal.process(b"\x1b[?1049hIN-PROGRAM");
+        session.feed(b"\x1b[?1049l\x1b[H\x1b[2J\x1b[3J");
+        session.pass_on();
+        while let Ok(frame) = frames.try_recv() {
+            terminal.process(&frame.bytes);
+        }
+        assert!(!terminal.screen().alternate_screen());
+        terminal.screen_mut().set_scrollback(100);
+        assert_eq!(terminal.screen().scrollback(), 0);
+        assert_eq!(session.clients[0].clears, 1);
     }
     #[test]
     fn a_shell_that_ended_lets_go_of_what_it_held() {
