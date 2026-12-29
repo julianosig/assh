@@ -171,6 +171,9 @@ struct Client {
     /// scrollback, given with its next drawing on the main screen.
     clear_due: bool,
 }
+/// The most rows and columns a terminal is taken to have.
+const MAX_ROWS: u16 = 500;
+const MAX_COLS: u16 = 1000;
 /// The most frames a terminal's queue holds.
 const OUTPUT_FRAMES: usize = 256;
 /// The fewest bytes a terminal's queue holds before it falls behind; see
@@ -297,8 +300,11 @@ impl RemoteSession {
         // history: vt100 leaves those rows blank, the cursor moved down
         // past them.
         // Origin mode would move the rows written; the shell never has it.
-        let before = (rows > self.size.0 && !self.stream.margins(false).origin)
-            .then(|| main_cursor(&mut self.parser).0);
+        // Nor while the output stops inside a sequence or a character, which
+        // what is written would come in the middle of.
+        let before =
+            (rows > self.size.0 && !self.stream.margins(false).origin && self.stream.at_rest())
+                .then(|| main_cursor(&mut self.parser).0);
         // Rows a smaller size pushes off go to the history too.
         self.parser.set_size(rows.try_into()?, cols.try_into()?);
         self.stream.resized();
@@ -318,26 +324,39 @@ impl RemoteSession {
         if count == 0 {
             return;
         }
-        let lines = self.history.range(self.history.len() - count..);
-        let autowrap = self.stream.autowrap_mode();
+        let cols = self.size.1;
+        // Each laid out on a row as wide as a terminal gets, then cut at
+        // this screen's edge, as vt100 has no autowrap to turn off; one
+        // that wrapped at this very width wraps again.
+        let widest = std::num::NonZeroU16::new(MAX_COLS).unwrap_or(std::num::NonZeroU16::MAX);
+        let mut wide = vt100::Parser::new(std::num::NonZeroU16::MIN, widest, 0);
+        let mut bytes = Vec::new();
+        let mut joined = false;
+        for (at, line) in (pulled - count..).zip(self.history.range(self.history.len() - count..)) {
+            wide.process(b"\x1b[0m\x1b[H\x1b[2K");
+            wide.process(line.text.as_bytes());
+            let screen = wide.screen();
+            if !joined {
+                bytes.extend(format!("\x1b[{};1H", at + 1).as_bytes());
+            }
+            bytes.extend(b"\x1b[0m");
+            bytes.extend(
+                screen
+                    .rows_formatted(0, cols)
+                    .next()
+                    .unwrap_or_default()
+                    .as_bytes(),
+            );
+            let filled = |col| screen.cell(0, col).is_some_and(vt100::Cell::has_contents);
+            joined = line.wrapped && filled(cols - 1) && !(cols..MAX_COLS).any(filled);
+        }
         on_main(&mut self.parser, |parser| {
-            use std::fmt::Write as _;
             let screen = parser.screen();
             let (row, col) = screen.cursor_position();
-            // Autowrap off: a line wider than a narrower screen stops at
-            // its edge.
-            let mut bytes = String::from("\x1b[?7l");
-            for (at, line) in (pulled - count..).zip(lines) {
-                let _ = write!(bytes, "\x1b[{};1H\x1b[0m{}", at + 1, line.text);
-            }
-            let _ = write!(
-                bytes,
-                "\x1b[0m{}\x1b[{};{}H{autowrap}",
-                screen.attributes_formatted(),
-                row + 1,
-                col + 1
-            );
-            parser.process(bytes.as_bytes());
+            bytes.extend(b"\x1b[0m");
+            bytes.extend(screen.attributes_formatted().as_bytes());
+            bytes.extend(format!("\x1b[{};{}H", row + 1, col + 1).as_bytes());
+            parser.process(&bytes);
         });
         for _ in 0..count {
             if let Some(line) = self.history.pop_back() {
@@ -1076,8 +1095,8 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
     if !valid_name(&spec.name) {
         bail!(i18n::t().msg.session_name_invalid);
     }
-    let rows = spec.rows.clamp(1, 500);
-    let cols = spec.cols.clamp(1, 1000);
+    let rows = spec.rows.clamp(1, MAX_ROWS);
+    let cols = spec.cols.clamp(1, MAX_COLS);
     let pair = portable_pty::native_pty_system().openpty(PtySize {
         rows,
         cols,
@@ -1261,7 +1280,7 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
     let (tx, rx) = mpsc::sync_channel::<Frame>(OUTPUT_FRAMES);
     let queue = Arc::new(Queue::default());
     // This terminal's size, which the shell's size takes into account.
-    let own = (spec.rows.clamp(1, 500), spec.cols.clamp(1, 1000));
+    let own = (spec.rows.clamp(1, MAX_ROWS), spec.cols.clamp(1, MAX_COLS));
     {
         let mut state = session.lock().unwrap();
         if state.ended {
@@ -1346,8 +1365,8 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
                 }
             }
             b'r' if bytes.len() == 4 => {
-                let rows = u16::from_be_bytes(bytes[..2].try_into()?).clamp(1, 500);
-                let cols = u16::from_be_bytes(bytes[2..].try_into()?).clamp(1, 1000);
+                let rows = u16::from_be_bytes(bytes[..2].try_into()?).clamp(1, MAX_ROWS);
+                let cols = u16::from_be_bytes(bytes[2..].try_into()?).clamp(1, MAX_COLS);
                 let mut changed = None;
                 if let Some(client) = state.clients.iter_mut().find(|client| client.id == id)
                     && client.size != (rows, cols)
@@ -1721,6 +1740,60 @@ mod tests {
             assert_eq!(session.parser.screen().contents_formatted(), shown);
             assert_eq!((session.scrolled, session.history.len()), (scrolled, kept));
         }
+    }
+    /// Lines taken back on a narrower screen are cut at its edge, a line
+    /// that wrapped at its width wraps again, and nothing is taken back
+    /// while the output stops inside a sequence.
+    #[test]
+    fn lines_taken_back_fit_the_screen() {
+        let (mut session, _keys) = session();
+        for i in 0..40 {
+            session.feed(format!("{i:02} {}\r\n", "x".repeat(60)).as_bytes());
+        }
+        // One line of 120 characters, wrapped at 80.
+        session.feed(format!("{}\r\n", "w".repeat(120)).as_bytes());
+        for _ in 0..20 {
+            session.feed(b"after\r\n");
+        }
+        session.collect();
+        session.resize((10, 80)).unwrap();
+        session.resize((24, 80)).unwrap();
+        let screen = session.parser.screen();
+        assert!(screen.contents().starts_with("39 x"));
+        assert!(screen.row_wrapped(1));
+        assert!(screen.contents().contains(&"w".repeat(120)));
+        // Narrower, then taller: cut at the edge, the rows below intact.
+        session.resize((10, 40)).unwrap();
+        session.resize((24, 40)).unwrap();
+        let rows: Vec<String> = session.parser.screen().rows(0, 40).collect();
+        assert_eq!(rows[0], format!("39 {}", "x".repeat(37)));
+        assert_eq!(rows[1], "w".repeat(40));
+        assert_eq!(rows[3], "after");
+        // Inside a sequence, the rest of which completes it.
+        session.resize((10, 40)).unwrap();
+        session.feed(b"\x1b[31");
+        session.resize((24, 40)).unwrap();
+        session.feed(b"mRED");
+        let screen = session.parser.screen();
+        assert!(!screen.contents().contains("mRED"));
+        let (row, col) = screen.cursor_position();
+        let red = screen.cell(row, col - 1).map(vt100::Cell::fgcolor);
+        assert_eq!(red, Some(vt100::Color::Idx(1)));
+    }
+    /// The last line taken back, wider than a narrower screen, stops at its
+    /// edge instead of running into the row below, which was on it.
+    #[test]
+    fn a_wide_line_taken_back_leaves_the_row_below() {
+        let (mut session, _keys) = session();
+        for i in 0..30 {
+            session.feed(format!("{i:02} {}\r\n", "x".repeat(57)).as_bytes());
+        }
+        session.collect();
+        session.resize((10, 40)).unwrap();
+        session.resize((24, 40)).unwrap();
+        let rows: Vec<String> = session.parser.screen().rows(0, 40).collect();
+        assert_eq!(rows[13], format!("20 {}", "x".repeat(37)));
+        assert_eq!(rows[14], format!("21 {}", "x".repeat(37)));
     }
     /// A terminal whose link cannot keep up with a flood of output falls
     /// behind once its queue holds more bytes than its screen is worth,
