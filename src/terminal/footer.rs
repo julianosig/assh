@@ -16,6 +16,9 @@ struct Margins {
 enum Decode {
     Ground,
     Escape,
+    /// After an intermediate such as `(` in `ESC ( B`, until the last
+    /// byte: nothing goes in between.
+    EscapeIntermediate,
     Csi(Vec<u8>),
     String {
         osc: bool,
@@ -387,8 +390,18 @@ impl Footer {
                     }
                     forwarded.push(byte);
                 }
+                Decode::EscapeIntermediate => {
+                    forwarded.push(byte);
+                    if (0x20..=0x2f).contains(&byte) {
+                        self.decode = Decode::EscapeIntermediate;
+                    }
+                }
                 Decode::Escape => match byte {
                     b'[' => self.decode = Decode::Csi(vec![]),
+                    0x20..=0x2f => {
+                        forwarded.push(byte);
+                        self.decode = Decode::EscapeIntermediate;
+                    }
                     b']' | b'P' | b'_' | b'^' | b'X' => {
                         forwarded.push(byte);
                         self.decode = Decode::String {
@@ -1473,6 +1486,16 @@ mod tests {
             .unwrap();
         let left = String::from_utf8_lossy(&left);
         assert!(left.ends_with("\x1b[<99u\x1b[>1u"), "{left:?}");
+    }
+    #[test]
+    fn nothing_goes_between_an_escape_intermediate_and_its_last_byte() {
+        let (mut f, mut l, _) = setup();
+        let mut stream = Stream::default();
+        let mut out = Vec::new();
+        f.output(b"\x1b(", &mut l, &mut stream, &mut out).unwrap();
+        assert!(!f.boundary());
+        f.output(b"0q\x1b(B", &mut l, &mut stream, &mut out).unwrap();
+        assert!(f.boundary());
     }
     #[test]
     fn dim_text_painted_again_stays_dim() {
