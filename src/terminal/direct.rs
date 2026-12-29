@@ -130,10 +130,10 @@ fn show_overlay(
     screen: &vt100::Screen,
     text: &Text,
     upload: &crate::remote::upload::Upload,
-    cols: u16,
     output: &mut Vec<u8>,
 ) -> Result<()> {
-    let Some(rect) = crate::terminal::progress::place(footer.content_rows(), cols) else {
+    // The terminal's size now, which may have changed since the tab opened.
+    let Some(rect) = crate::terminal::progress::place(footer.content_rows(), footer.cols()) else {
         return erase(overlay, footer, screen, output);
     };
     let lines = crate::terminal::progress::lines(text, upload, rect.width);
@@ -534,7 +534,6 @@ async fn run_inner(
                     session.parser.screen(),
                     text,
                     &upload,
-                    cols,
                     &mut output,
                 )?;
             }
@@ -2600,6 +2599,33 @@ impl Replies {
 
 #[cfg(test)]
 mod tests {
+    /// The upload box stays inside a window made narrower while it shows.
+    #[test]
+    fn the_upload_box_follows_the_window() {
+        let text = crate::i18n::Lang::En.text();
+        let mut footer = crate::terminal::footer::Footer::new(120, 30, text);
+        let screen = crate::terminal::parser::new_parser(footer.content_rows(), 120);
+        let upload = crate::remote::upload::Upload {
+            name: "file".into(),
+            done: 1,
+            total: 2,
+            started: Instant::now(),
+        };
+        let mut overlay = None;
+        let mut output = Vec::new();
+        footer.resize(60, 30);
+        show_overlay(
+            &mut overlay,
+            &footer,
+            screen.screen(),
+            text,
+            &upload,
+            &mut output,
+        )
+        .unwrap();
+        let rect = overlay.unwrap().rect;
+        assert!(rect.left + rect.width <= 60);
+    }
     #[test]
     fn clipboard_text_cannot_end_a_bracketed_paste_early() {
         let mut session = Session::new(crate::state::SavedSession {
