@@ -181,6 +181,8 @@ a program uses the kitty keyboard protocol, as Neovim does in terminals
 that support it. The tabs sit on the top row as
 on the dashboard, the current one in bold; hiding them with `h` gives their
 two rows to the shell. The footer always shows the keys that work right now.
+Running `reset` or `tput init` in a tab keeps the tabs and the footer in
+place: the shell's output never scrolls over them.
 
 On Linux servers the footer also shows the server's CPU, memory and disk,
 live, so you can see when an agent is eating the machine. It needs key or
