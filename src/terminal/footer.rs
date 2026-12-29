@@ -1540,16 +1540,18 @@ mod tests {
         let (mut f, mut l, _) = setup();
         let mut stream = Stream::default();
         let mut out = Vec::new();
-        f.output(b"\x1b[?6h\x1b[2;5r", &mut l, &mut stream, &mut out)
+        f.output(b"\x1b[2;5r\x1b[8;5H", &mut l, &mut stream, &mut out)
             .unwrap();
         out.clear();
         f.output(b"\x1b[!p", &mut l, &mut stream, &mut out).unwrap();
-        let reserved = format!(
-            "\x1b[!p\x1b[{};{}r",
-            f.header_rows() + 1,
-            f.header_rows() + f.content_rows()
-        );
-        assert!(String::from_utf8_lossy(&out).starts_with(&reserved));
+        let header = f.header_rows();
+        let reserved = format!("\x1b[!p\x1b[{};{}r", header + 1, header + f.content_rows());
+        let out = String::from_utf8_lossy(&out);
+        assert!(out.starts_with(&reserved));
+        // The cursor stays where the shell left it, as a soft reset keeps
+        // it.
+        assert!(out.contains(&format!("\x1b[{};5H", header + 8)));
+        assert_eq!(l.screen().cursor_position(), (7, 4));
     }
     /// The chrome is drawn in the usual character sets, and the shell's
     /// set back after it.

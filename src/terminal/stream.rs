@@ -82,11 +82,12 @@ enum Scan {
 }
 /// What a vt100 screen, which knows no soft reset (`CSI ! p`), is given for
 /// its last byte: that byte, then what the reset does that the screen
-/// keeps, as xterm does it: the cursor shown, replace mode, no origin mode
-/// or margins, plain attributes and character sets, the usual cursor keys
-/// and keypad, and autowrap.
+/// keeps, as xterm does it: no origin mode or margins, the cursor staying
+/// where it is (vt100 takes it home for those, so it is saved around
+/// them), the cursor shown, replace mode, plain attributes and character
+/// sets, the usual cursor keys and keypad, and autowrap.
 const SOFT_RESET: &str =
-    "p\x1b[?25h\x1b[4l\x1b[?6l\x1b[r\x1b[0m\x1b(B\x1b)B\x0f\x1b[?1l\x1b>\x1b[?7h";
+    "p\x1b7\x1b[?6l\x1b[r\x1b8\x1b[?25h\x1b[4l\x1b[0m\x1b(B\x1b)B\x0f\x1b[?1l\x1b>\x1b[?7h";
 /// What a byte drawn in DEC's line drawing set stands for, as xterm draws
 /// it.
 fn line_drawing(byte: u8) -> Option<&'static str> {
@@ -490,8 +491,10 @@ mod tests {
         let shown = format!("\x1b[!{SOFT_RESET}q");
         assert_eq!(stream.shown(reset), shown.as_bytes());
         let mut screen = crate::terminal::parser::new_parser(10, 20);
-        screen.process(b"\x1b[?1h\x1b[31m");
+        screen.process(b"\x1b[?1h\x1b[31m\x1b[2;5r\x1b[4;3H");
         screen.process(stream.shown(reset));
+        // The cursor stays where it was, the `q` after it.
+        assert_eq!(screen.screen().cursor_position(), (3, 3));
         assert!(!screen.screen().application_cursor());
         assert_eq!(screen.screen().fgcolor(), vt100::Color::Default);
     }
