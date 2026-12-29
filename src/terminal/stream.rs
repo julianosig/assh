@@ -214,6 +214,15 @@ impl Stream {
     pub fn autowrap(&self) -> bool {
         !self.no_autowrap
     }
+    /// What sets autowrap as a program left it, on a terminal whose own is
+    /// not known.
+    pub fn autowrap_mode(&self) -> &'static str {
+        if self.no_autowrap {
+            "\x1b[?7l"
+        } else {
+            "\x1b[?7h"
+        }
+    }
     /// Whether the output so far ends between sequences and characters, so
     /// that what follows can be taken as it comes.
     pub fn at_rest(&self) -> bool {

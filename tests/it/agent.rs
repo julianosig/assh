@@ -1637,3 +1637,23 @@ fn clearing_the_scrollback_clears_the_history() {
     assert!(find(&late.raw, b"OLD3").is_none(), "{text:?}");
     assert!(find(&late.raw, b"NEW5").is_some(), "{text:?}");
 }
+
+/// A terminal attaching gets autowrap as a program left it.
+#[test]
+fn attaching_sets_autowrap_as_a_program_left_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let _agent = serve(&runtime, dir.path());
+    let mut first = Shown::open(&runtime, "unwrapped", 24, 80);
+    frame(
+        &mut first.socket,
+        b'i',
+        b"printf '\\033[?7lNO''-WRAP'; sleep 5\n",
+    );
+    first.wait_for("NO-WRAP");
+    let mut late = Shown::open(&runtime, "unwrapped", 24, 80);
+    late.wait_for("NO-WRAP");
+    let text = String::from_utf8_lossy(&late.raw).into_owned();
+    let set = text.rfind("\x1b[?7").expect(&text);
+    assert!(text[set..].starts_with("\x1b[?7l"), "{text:?}");
+}

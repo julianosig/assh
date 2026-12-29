@@ -17,7 +17,7 @@ impl Drop for RawGuard {
     fn drop(&mut self) {
         let _ = crossterm::terminal::disable_raw_mode();
         let _ = std::io::stdout().write_all(
-            b"\x18\x1b\\\x1b[r\x1b[?6l\x1b[?1007h\x1b[?9;1000;1002;1003;1005;1006;1015;1016l\x1b[?2004l\x1b[<99u\x1b[?1004l\x1b[?1049l\x1b[<99u\x1b[0m\x1b[?25h",
+            b"\x18\x1b\\\x1b[r\x1b[?6l\x1b[?1007h\x1b[?9;1000;1002;1003;1005;1006;1015;1016l\x1b[?2004l\x1b[<99u\x1b[?1004l\x1b[?7h\x1b[?1049l\x1b[<99u\x1b[0m\x1b[?25h",
         );
     }
 }
@@ -1390,7 +1390,7 @@ async fn modal_start(
     let bracketed = screen.bracketed_paste();
     // Plain keys and no focus reports while assh reads them; `modal_end`
     // sets the program's again.
-    let mut start = b"\x1b[<99u\x1b[?1004l".to_vec();
+    let mut start = b"\x1b[<99u\x1b[?1004l\x1b[?7h".to_vec();
     if !bracketed {
         start.extend(b"\x1b[?2004h");
     }
@@ -1419,6 +1419,7 @@ async fn modal_end(
     }
     output.extend(stream.keyboard(screen.alternate_screen()).as_bytes());
     output.extend(stream.focus().as_bytes());
+    output.extend(stream.autowrap_mode().as_bytes());
     show(display, &output, idle).await
 }
 
@@ -2374,6 +2375,7 @@ fn terminal_modes(screen: &vt100::Screen, stream: &crate::terminal::stream::Stre
         screen.alternate_screen(),
         [main, alternate],
         stream.focus(),
+        stream.autowrap(),
     )
 }
 type Modes = (
@@ -2381,6 +2383,7 @@ type Modes = (
     bool,
     [(crate::terminal::stream::Margins, String); 2],
     &'static str,
+    bool,
 );
 /// The releases still to come of keys assh read, given back to
 /// [`Tabs::unreleased`] however the attachment ends.

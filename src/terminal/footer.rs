@@ -206,6 +206,7 @@ impl Footer {
         self.output(&restored, &mut parser, &mut scratch, out)?;
         out.extend(stream.keyboard(alternate).as_bytes());
         out.extend(stream.focus().as_bytes());
+        out.extend(stream.autowrap_mode().as_bytes());
         self.output(stream.unfinished(), &mut parser, &mut scratch, out)
     }
     pub fn own_screen(&mut self, screen: &vt100::Screen, out: &mut impl Write) -> io::Result<()> {

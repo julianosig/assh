@@ -375,6 +375,7 @@ impl RemoteSession {
                     lines,
                     modes: Some(stream),
                     margins: raw.then(|| stream.margins(false)),
+                    autowrap: stream.autowrap_mode(),
                 };
                 client.stale = false;
                 whole(screen, how)
@@ -387,6 +388,7 @@ impl RemoteSession {
                     // One of the shell's size goes back to the output as it
                     // comes once that can follow on what it shows.
                     margins: raw.then(|| stream.margins(false)),
+                    autowrap: stream.autowrap_mode(),
                 };
                 if lines.is_empty() && !raw {
                     render(screen, Some(drawn))
@@ -740,6 +742,10 @@ struct Whole<'a> {
     /// The margins, for one that takes the output as it comes next, which
     /// gets the saved cursor too.
     margins: Option<Margins>,
+    /// What sets autowrap as the program left it: lines are written with
+    /// it on, and one whose own is not known, or that takes the output as
+    /// it comes next, gets it after.
+    autowrap: &'static str,
 }
 /// Everything that brings a terminal to the shell's exact state, as
 /// described by `how`.
@@ -765,7 +771,7 @@ fn whole(screen: &vt100::Screen, how: Whole<'_>) -> Vec<u8> {
             out.extend(b"\x1b[?1049l");
             alternate = false;
         }
-        out.extend(b"\x1b[?6l\x1b[r\x1b[0m\x1b[2J\x1b[H");
+        out.extend(b"\x1b[?7h\x1b[?6l\x1b[r\x1b[0m\x1b[2J\x1b[H");
         // Written as they came, a line wider than this terminal wraps as
         // its own would, a wrapped one going on in the next row as it did;
         // then each is scrolled into its scrollback.
@@ -790,6 +796,9 @@ fn whole(screen: &vt100::Screen, how: Whole<'_>) -> Vec<u8> {
     out.extend(render(screen, None));
     if let Some(stream) = how.modes {
         out.extend(stream.focus().as_bytes());
+    }
+    if how.modes.is_some() || how.margins.is_some() || !how.lines.is_empty() {
+        out.extend(how.autowrap.as_bytes());
     }
     if let Some(margins) = how.margins {
         out.extend(raw_state(screen, margins));

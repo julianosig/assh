@@ -49,6 +49,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A shell that ended on the server no longer keeps its terminal, its
   screen and up to 1 MiB of history in the agent until it restarts: only
   its place in the list stays.
+- A program that turned autowrap off keeps it off when its tab comes
+  back, after a dialog, after the history view and when the session is
+  reattached; leaving the tab turns it on again for the next.
 - Leaving the history view of a tab sets again the modes a program
   changed while it was open, such as the kitty keyboard's flags or
   bracketed paste, whose output the view held back.
