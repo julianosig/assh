@@ -61,6 +61,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   terminal's line drawing set come back as lines, not letters, when a
   tab or a session comes back and in the larger window of a shared
   session; the tab bar and the footer are no longer drawn in that set.
+- The file browser and the upload box follow the window when it changes
+  size, instead of staying laid out for the size it had.
 - Leaving the history view of a tab sets again the modes a program
   changed while it was open, such as the kitty keyboard's flags or
   bracketed paste, whose output the view held back.
