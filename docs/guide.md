@@ -137,7 +137,9 @@ in the form that program had asked for.
   the server answers where the cursor is itself. Keyboard and focus
   modes a program sets reach every window. When the size changes, every
   terminal is drawn again, and so is one on a slow link that fell
-  behind, once it catches up. This needs the agent on the server to be 0.1.5 or later:
+  behind, once it catches up: a window more than a few screens of
+  output behind skips the rest, so `Ctrl+C` on a long output shows the
+  prompt at once, and the lines skipped still go to its history. This needs the agent on the server to be 0.1.5 or later:
   one that was already running keeps its old behaviour until it
   restarts, which ends its sessions. `Ctrl+B` `x` closes only your tab, and the
   shell goes on for the other; `exit` or `Ctrl+D` ends it for both. A
