@@ -598,6 +598,17 @@ impl Footer {
         }
         out.push(b'[');
         out.extend(sequence);
+        // A soft reset (`CSI ! p`, as `reset` sends) gives the terminal the
+        // whole screen to scroll: the shell's rows are reserved again.
+        if sequence == b"!p" {
+            self.sgr.clear();
+            self.margins[self.alternate] = Margins {
+                top: 1,
+                bottom: self.content_rows(),
+                origin: false,
+            };
+            return self.reserve(screen, out);
+        }
         if last == b'm' {
             // One that starts with a reset, as `0;32m` does, replaces all
             // that came before it.
@@ -1521,6 +1532,24 @@ mod tests {
             .unwrap();
         let left = String::from_utf8_lossy(&left);
         assert!(left.ends_with("\x1b[<99u\x1b[>1u"), "{left:?}");
+    }
+    /// A soft reset, which gives the terminal the whole screen to scroll,
+    /// has the shell's rows reserved again.
+    #[test]
+    fn a_soft_reset_keeps_the_chrome_out_of_the_scroll() {
+        let (mut f, mut l, _) = setup();
+        let mut stream = Stream::default();
+        let mut out = Vec::new();
+        f.output(b"\x1b[?6h\x1b[2;5r", &mut l, &mut stream, &mut out)
+            .unwrap();
+        out.clear();
+        f.output(b"\x1b[!p", &mut l, &mut stream, &mut out).unwrap();
+        let reserved = format!(
+            "\x1b[!p\x1b[{};{}r",
+            f.header_rows() + 1,
+            f.header_rows() + f.content_rows()
+        );
+        assert!(String::from_utf8_lossy(&out).starts_with(&reserved));
     }
     /// The chrome is drawn in the usual character sets, and the shell's
     /// set back after it.

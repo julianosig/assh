@@ -50,6 +50,8 @@ pub struct Stream {
     /// was any: see [`Stream::shown`].
     shown: Vec<u8>,
     drew_lines: bool,
+    /// Whether the sequence just followed was a soft reset.
+    soft_reset: bool,
     /// The bytes of a sequence or a character the output so far ends in
     /// the middle of, up to [`UNFINISHED`], without the controls in it,
     /// which the screen already shows done: see [`Stream::unfinished`].
@@ -78,6 +80,13 @@ enum Scan {
     /// byte was ESC.
     Text(bool),
 }
+/// What a vt100 screen, which knows no soft reset (`CSI ! p`), is given for
+/// its last byte: that byte, then what the reset does that the screen
+/// keeps, as xterm does it: the cursor shown, replace mode, no origin mode
+/// or margins, plain attributes and character sets, the usual cursor keys
+/// and keypad, and autowrap.
+const SOFT_RESET: &str =
+    "p\x1b[?25h\x1b[4l\x1b[?6l\x1b[r\x1b[0m\x1b(B\x1b)B\x0f\x1b[?1l\x1b>\x1b[?7h";
 /// What a byte drawn in DEC's line drawing set stands for, as xterm draws
 /// it.
 fn line_drawing(byte: u8) -> Option<&'static str> {
@@ -114,7 +123,7 @@ impl Stream {
     /// What a vt100 screen is given for `followed`, the bytes last
     /// followed: those same bytes, with what was drawn in DEC's line
     /// drawing set as the Unicode it stands for, as the screen knows no
-    /// other set than its own.
+    /// other set than its own, and a soft reset spelled out.
     pub fn shown<'a>(&'a self, followed: &'a [u8]) -> &'a [u8] {
         if self.drew_lines {
             &self.shown
@@ -159,8 +168,8 @@ impl Stream {
             self.shown.push(byte);
         }
     }
-    /// Follows `byte`: what it stands for, when it is drawn in DEC's line
-    /// drawing set.
+    /// Follows `byte`: what a vt100 screen is given for it instead, when it
+    /// is drawn in DEC's line drawing set or ends a soft reset.
     fn follow(&mut self, byte: u8) -> Option<&'static str> {
         let printed = matches!(self.scan, Scan::Ground) && self.utf8 == 0;
         self.utf8 = match byte {
@@ -236,6 +245,9 @@ impl Stream {
         } else if (byte >= 0x20 || byte == 0x1b) && self.unfinished.len() < UNFINISHED {
             self.unfinished.push(byte);
         }
+        if std::mem::take(&mut self.soft_reset) {
+            return Some(SOFT_RESET);
+        }
         let graphics = self.graphics[usize::from(self.shifted)];
         (printed && graphics && matches!(self.scan, Scan::Ground))
             .then(|| line_drawing(byte))
@@ -273,8 +285,16 @@ impl Stream {
                 };
                 self.margins[current].region = region;
             }
-            // DECSTR, a soft reset, ends them.
-            (b'p', Some(b'!')) => self.margins[current] = Margins::default(),
+            // DECSTR, a soft reset, ends them, the character sets and
+            // those the saved cursor keeps, and turns autowrap on, as xterm
+            // does; see [`SOFT_RESET`] for the screen's part.
+            (b'p', Some(b'!')) => {
+                self.margins[current] = Margins::default();
+                (self.graphics, self.shifted) = ([false; 2], false);
+                self.saved_charsets = Default::default();
+                self.no_autowrap = false;
+                self.soft_reset = true;
+            }
             // ED and DECSED 3: the alternate screen has no scrollback.
             (b'J', _) if !self.alternate => {
                 let params = body.strip_prefix(b"?").unwrap_or(body);
@@ -457,6 +477,24 @@ pub fn raw_state(screen: &vt100::Screen, margins: Margins) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    /// A soft reset, which a vt100 screen ignores, is spelled out for it.
+    #[test]
+    fn a_soft_reset_is_followed_and_spelled_out() {
+        let mut stream = Stream::default();
+        stream.feed(b"\x1b[2;5r\x1b(0\x1b[?7l");
+        let reset = b"\x1b[!pq";
+        stream.feed(reset);
+        assert_eq!(stream.margins(false), Margins::default());
+        assert_eq!(stream.charsets(), "");
+        assert_eq!(stream.autowrap_mode(), "\x1b[?7h");
+        let shown = format!("\x1b[!{SOFT_RESET}q");
+        assert_eq!(stream.shown(reset), shown.as_bytes());
+        let mut screen = crate::terminal::parser::new_parser(10, 20);
+        screen.process(b"\x1b[?1h\x1b[31m");
+        screen.process(stream.shown(reset));
+        assert!(!screen.screen().application_cursor());
+        assert_eq!(screen.screen().fgcolor(), vt100::Color::Default);
+    }
     #[test]
     fn line_drawing_is_shown_as_unicode() {
         let mut stream = Stream::default();
