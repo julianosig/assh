@@ -199,7 +199,8 @@ with them on the way back. In Terminal.app keep **View › Allow Mouse Reporting
 screenshot or any image, as PNG (on Linux, only a PNG counts as an image). Their paths are typed into the prompt, so an
 agent can read them right away. Text is pasted as text. Dragging files into
 the terminal uploads them too. A box shows how much the server has received,
-and a file that arrives incomplete is thrown away.
+centred in the window even after it changes size, and a file that
+arrives incomplete is thrown away.
 
 Uploads land in `~/.local/share/assh/uploads` on the server and stay until
 you delete them. On Linux, if the shell runs as another user (after `su`),
@@ -208,6 +209,7 @@ the typed path shows where it went.
 
 **Download** with `Ctrl+B` `g`. It opens in the folder you are working in:
 browse with the arrows, type to filter, or paste a path, then press Enter.
+The list is laid out again when the window changes size.
 The file is saved in the folder you started ASSH from, with a number added if
 the name is taken, and on a Mac it is also put on the clipboard.
 
