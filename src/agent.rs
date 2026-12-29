@@ -434,14 +434,18 @@ impl RemoteSession {
         {
             return;
         }
+        if passed.cleared {
+            for client in &mut self.clients {
+                if drawn.contains(&client.id) {
+                    client.send(b"\x1b[3J".to_vec(), client.lines);
+                }
+            }
+        }
         self.draw();
         // The modes as they stand, for the screen drawn: the operations
         // that set them came in the read with the screen's change, before
         // or after it, and would apply to the other screen if replayed.
         let mut modes = Vec::new();
-        if passed.cleared {
-            modes.extend(b"\x1b[3J");
-        }
         if passed.modes {
             let alternate = self.parser.screen().alternate_screen();
             modes.extend(self.stream.keyboard(alternate).as_bytes());
@@ -473,8 +477,13 @@ impl RemoteSession {
     /// gone off the top go to the history, the newest kept, and the rest
     /// is returned to be passed on.
     fn collect(&mut self) -> Events {
-        let mut events = std::mem::take(&mut self.parser.callbacks_mut().events);
-        for line in events.scrolled.drain(..) {
+        self.keep_scrolled();
+        std::mem::take(&mut self.parser.callbacks_mut().events)
+    }
+    /// Moves the lines gone off the top to the history, the newest kept.
+    fn keep_scrolled(&mut self) {
+        let scrolled = std::mem::take(&mut self.parser.callbacks_mut().events.scrolled);
+        for line in scrolled {
             self.scrolled += 1;
             self.history_bytes += line.text.len();
             self.history.push_back(line);
@@ -485,15 +494,28 @@ impl RemoteSession {
                 self.history_bytes -= old.text.len();
             }
         }
-        // Cleared with what scrolled off in the same read, as the terminals
-        // taking the output as it comes clear theirs; the count of lines
-        // ever kept goes on.
-        if std::mem::take(&mut self.stream.history_cleared) {
-            self.history.clear();
-            self.history_bytes = 0;
-            events.cleared = true;
+    }
+    /// Follows the shell's output, taken apart where the scrollback is
+    /// cleared, so that the history loses only the lines from before.
+    fn feed(&mut self, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            let taken = self.stream.feed_to_clear(bytes);
+            self.parser.process(&bytes[..taken]);
+            if self.stream.history_cleared {
+                self.clear_history();
+            }
+            bytes = &bytes[taken..];
         }
-        events
+    }
+    /// Clears the history, with what scrolled off before, as a program
+    /// cleared the scrollback of the terminals taking the output as it
+    /// comes; the count of lines ever kept goes on, and the terminals drawn
+    /// from the screen clear theirs before they are drawn next.
+    fn clear_history(&mut self) {
+        self.keep_scrolled();
+        self.history.clear();
+        self.history_bytes = 0;
+        self.parser.callbacks_mut().events.cleared = true;
     }
 }
 /// What the parser hands the agent beyond the screen: see
@@ -928,8 +950,7 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
                 break;
             }
             let Ok(mut state) = output.lock() else { return };
-            state.stream.feed(&buf[..n]);
-            state.parser.process(&buf[..n]);
+            state.feed(&buf[..n]);
             // A terminal drawn whole with this read takes the output as it
             // comes from the next one.
             let raw: Vec<u64> = state
@@ -1332,8 +1353,9 @@ mod tests {
     use super::*;
     /// A shell that ended keeps no PTY, no thread for its keys, no screen
     /// and no history, only its place in the list.
-    #[test]
-    fn a_shell_that_ended_lets_go_of_what_it_held() {
+    /// A session of 24 rows of 80 columns on a PTY with no shell, and the
+    /// end its keys reach.
+    fn session() -> (RemoteSession, mpsc::Receiver<Vec<u8>>) {
         let size = PtySize {
             rows: 24,
             cols: 80,
@@ -1342,7 +1364,7 @@ mod tests {
         };
         let pair = portable_pty::native_pty_system().openpty(size).unwrap();
         let (input, keys) = mpsc::sync_channel(1);
-        let mut session = RemoteSession {
+        let session = RemoteSession {
             master: Some(pair.master),
             input,
             child: None,
@@ -1353,12 +1375,9 @@ mod tests {
                 0,
                 Passed::default(),
             ),
-            history: VecDeque::from([Line {
-                text: "kept".into(),
-                wrapped: false,
-            }]),
-            history_bytes: 4,
-            scrolled: 1,
+            history: VecDeque::new(),
+            history_bytes: 0,
+            scrolled: 0,
             stream: Stream::default(),
             clients: vec![],
             ended: false,
@@ -1366,6 +1385,45 @@ mod tests {
             changed: false,
             wake: Arc::new(Condvar::new()),
         };
+        (session, keys)
+    }
+    /// Clearing the scrollback clears the history of the lines from before
+    /// it, and only those, wherever it falls in a read.
+    #[test]
+    fn clearing_the_scrollback_keeps_what_comes_after_it() {
+        let (mut session, _keys) = session();
+        let mut output = Vec::new();
+        for i in 0..30 {
+            output.extend(format!("OLD{i}\r\n").as_bytes());
+        }
+        output.extend(b"\x1b[H\x1b[2J\x1b[3J");
+        for i in 0..40 {
+            output.extend(format!("NEW{i}\r\n").as_bytes());
+        }
+        session.feed(&output);
+        let events = session.collect();
+        assert!(events.cleared);
+        let kept: Vec<&str> = session
+            .history
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect();
+        assert!(kept.iter().all(|line| !line.contains("OLD")), "{kept:?}");
+        assert!(
+            kept.first().is_some_and(|line| line.starts_with("NEW0")),
+            "{kept:?}"
+        );
+        // 7 lines scrolled before it, 17 after.
+        assert_eq!(session.scrolled, 7 + 17);
+    }
+    #[test]
+    fn a_shell_that_ended_lets_go_of_what_it_held() {
+        let (mut session, keys) = session();
+        session.history.push_back(Line {
+            text: "kept".into(),
+            wrapped: false,
+        });
+        session.history_bytes = 4;
         session.end();
         assert!(session.ended && session.master.is_none());
         assert!(session.history.is_empty() && session.history_bytes == 0);

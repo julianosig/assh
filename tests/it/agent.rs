@@ -1621,21 +1621,19 @@ fn clearing_the_scrollback_clears_the_history() {
     frame(
         &mut small.socket,
         b'i',
-        b"i=0; while [ $i -lt 40 ]; do echo OLD$i; i=$((i+1)); done; printf '\\033[H\\033[2J\\033[3J'; echo CLEARED''-DONE; sleep 5\n",
+        // The clear and the screens after it in one write: only what came
+        // before it goes.
+        b"i=0; while [ $i -lt 40 ]; do echo OLD$i; i=$((i+1)); done; s=$(i=0; while [ $i -lt 40 ]; do echo NEW$i; i=$((i+1)); done); printf '\\033[H\\033[2J\\033[3J%s\\n' \"$s\"; echo CLEARED''-DONE; sleep 5\n",
     );
     small.wait_for("CLEARED-DONE");
     large.wait_for("CLEARED-DONE");
-    let has = |raw: &[u8], text: &[u8]| raw.windows(text.len()).any(|window| window == text);
-    assert!(
-        has(&large.raw, b"\x1b[3J"),
-        "{:?}",
-        String::from_utf8_lossy(&large.raw)
-    );
+    let find = |raw: &[u8], text: &[u8]| raw.windows(text.len()).rposition(|window| window == text);
+    let text = String::from_utf8_lossy(&large.raw).into_owned();
+    let cleared = find(&large.raw, b"\x1b[3J").expect(&text);
+    assert!(find(&large.raw[cleared..], b"NEW5").is_some(), "{text:?}");
     let mut late = Shown::open(&runtime, "cleared", 10, 80);
     late.wait_for("CLEARED-DONE");
-    assert!(
-        !has(&late.raw, b"OLD3"),
-        "{:?}",
-        String::from_utf8_lossy(&late.raw)
-    );
+    let text = String::from_utf8_lossy(&late.raw).into_owned();
+    assert!(find(&late.raw, b"OLD3").is_none(), "{text:?}");
+    assert!(find(&late.raw, b"NEW5").is_some(), "{text:?}");
 }

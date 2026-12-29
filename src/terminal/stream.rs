@@ -35,7 +35,7 @@ pub struct Stream {
     /// Whether a program turned autowrap off (`?7l`).
     no_autowrap: bool,
     /// Whether the main screen's scrollback was cleared (`CSI 3 J`, as
-    /// `clear` sends) since whoever keeps a history last took this.
+    /// `clear` sends): see [`Stream::feed_to_clear`].
     pub history_cleared: bool,
     /// The bytes of a sequence or a character the output so far ends in
     /// the middle of, up to [`UNFINISHED`], without the controls in it,
@@ -66,49 +66,65 @@ impl Stream {
     /// Follows `bytes`.
     pub fn feed(&mut self, bytes: &[u8]) {
         for &byte in bytes {
-            self.utf8 = match byte {
-                0x80..=0xbf => self.utf8.saturating_sub(1),
-                0xc0..=0xdf => 1,
-                0xe0..=0xef => 2,
-                0xf0..=0xf7 => 3,
-                _ => 0,
-            };
-            self.scan = match (std::mem::take(&mut self.scan), byte) {
-                // CAN and SUB end any sequence.
-                (_, 0x18 | 0x1a) => Scan::Ground,
-                (Scan::Text(escaped), _) => match byte {
-                    0x07 => Scan::Ground,
-                    b'\\' if escaped => Scan::Ground,
-                    _ => Scan::Text(byte == 0x1b),
-                },
-                (_, 0x1b) => Scan::Escape,
-                (Scan::Ground, _) => Scan::Ground,
-                (Scan::Escape, b'[') => Scan::Csi(vec![]),
-                (Scan::Escape, b']' | b'P' | b'_' | b'^' | b'X') => Scan::Text(false),
-                // An intermediate such as `(` in `ESC ( B`, before the last.
-                (Scan::Escape, 0x20..=0x2f) => Scan::Escape,
-                (Scan::Escape, b'c') => {
-                    *self = Self::default();
-                    Scan::Ground
-                }
-                (Scan::Escape, _) => Scan::Ground,
-                (Scan::Csi(mut sequence), 0x40..=0x7e) => {
-                    sequence.push(byte);
-                    self.csi(&sequence);
-                    Scan::Ground
-                }
-                (Scan::Csi(mut sequence), _) if sequence.len() < SCANNED => {
-                    sequence.push(byte);
-                    Scan::Csi(sequence)
-                }
-                (Scan::LongCsi, 0x40..=0x7e) => Scan::Ground,
-                (Scan::Csi(_) | Scan::LongCsi, _) => Scan::LongCsi,
-            };
-            if self.at_rest() {
-                self.unfinished.clear();
-            } else if (byte >= 0x20 || byte == 0x1b) && self.unfinished.len() < UNFINISHED {
-                self.unfinished.push(byte);
+            self.follow(byte);
+        }
+    }
+    /// Follows `bytes` up to the end of the first sequence that clears the
+    /// scrollback, so that what comes after it can be told apart: how many
+    /// it took. [`Stream::history_cleared`] says whether one did.
+    pub fn feed_to_clear(&mut self, bytes: &[u8]) -> usize {
+        self.history_cleared = false;
+        for (at, &byte) in bytes.iter().enumerate() {
+            self.follow(byte);
+            if self.history_cleared {
+                return at + 1;
             }
+        }
+        bytes.len()
+    }
+    fn follow(&mut self, byte: u8) {
+        self.utf8 = match byte {
+            0x80..=0xbf => self.utf8.saturating_sub(1),
+            0xc0..=0xdf => 1,
+            0xe0..=0xef => 2,
+            0xf0..=0xf7 => 3,
+            _ => 0,
+        };
+        self.scan = match (std::mem::take(&mut self.scan), byte) {
+            // CAN and SUB end any sequence.
+            (_, 0x18 | 0x1a) => Scan::Ground,
+            (Scan::Text(escaped), _) => match byte {
+                0x07 => Scan::Ground,
+                b'\\' if escaped => Scan::Ground,
+                _ => Scan::Text(byte == 0x1b),
+            },
+            (_, 0x1b) => Scan::Escape,
+            (Scan::Ground, _) => Scan::Ground,
+            (Scan::Escape, b'[') => Scan::Csi(vec![]),
+            (Scan::Escape, b']' | b'P' | b'_' | b'^' | b'X') => Scan::Text(false),
+            // An intermediate such as `(` in `ESC ( B`, before the last.
+            (Scan::Escape, 0x20..=0x2f) => Scan::Escape,
+            (Scan::Escape, b'c') => {
+                *self = Self::default();
+                Scan::Ground
+            }
+            (Scan::Escape, _) => Scan::Ground,
+            (Scan::Csi(mut sequence), 0x40..=0x7e) => {
+                sequence.push(byte);
+                self.csi(&sequence);
+                Scan::Ground
+            }
+            (Scan::Csi(mut sequence), _) if sequence.len() < SCANNED => {
+                sequence.push(byte);
+                Scan::Csi(sequence)
+            }
+            (Scan::LongCsi, 0x40..=0x7e) => Scan::Ground,
+            (Scan::Csi(_) | Scan::LongCsi, _) => Scan::LongCsi,
+        };
+        if self.at_rest() {
+            self.unfinished.clear();
+        } else if (byte >= 0x20 || byte == 0x1b) && self.unfinished.len() < UNFINISHED {
+            self.unfinished.push(byte);
         }
     }
     /// The bytes that bring a terminal to the middle of the sequence or the
@@ -318,6 +334,12 @@ mod tests {
         assert!(!stream.history_cleared);
         stream.feed(b"\x1b[H\x1b[2J\x1b[3J");
         assert!(std::mem::take(&mut stream.history_cleared));
+        // Taken apart where it clears, so what follows can be told apart.
+        let bytes = b"before\x1b[3Jafter";
+        assert_eq!(stream.feed_to_clear(bytes), 10);
+        assert!(stream.history_cleared);
+        assert_eq!(stream.feed_to_clear(&bytes[10..]), 5);
+        assert!(!stream.history_cleared);
         // Also the selective form; never on the alternate screen, which
         // has no scrollback.
         stream.feed(b"\x1b[?3J");
