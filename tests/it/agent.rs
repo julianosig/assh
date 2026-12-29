@@ -615,7 +615,7 @@ fn the_daemon_sizes_a_shell_to_the_smallest_of_its_connections() {
     ask(&mut wide, "W0", "30 100");
     // The size changed: the one already on it is drawn again from scratch,
     // after whatever sequence it was in the middle of is ended.
-    const REDRAW: &[u8] = b"\x18\x1b\\\x1b[2J\x1b[H";
+    const REDRAW: &[u8] = b"\x18\x1b\\\x1b(B\x1b)B\x0f\x1b[2J\x1b[H";
     read_until(&mut tall, REDRAW);
     ask(&mut tall, "T1", "30 100");
     // A size from one, smaller in rows and larger in columns.

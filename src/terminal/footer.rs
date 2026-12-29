@@ -48,6 +48,9 @@ pub struct Footer {
     selection: bool,
     /// The buffer a control sequence is read into, kept between them.
     spare: Vec<u8>,
+    /// The character sets the shell's output left, which the chrome is
+    /// drawn without: see [`Stream::charsets`].
+    charsets: &'static str,
     /// The catalog the frame and the help rows are drawn with.
     text: &'static Text,
     /// The server's gauges and whether they have a row: decided when the
@@ -84,6 +87,7 @@ impl Footer {
             owned_screen: false,
             selection: false,
             spare: Vec::new(),
+            charsets: "",
             gauges: gauges::View::default(),
             gauges_row: false,
             chrome: Chrome::default(),
@@ -209,6 +213,9 @@ impl Footer {
             screen,
             stream.margins(alternate),
         ));
+        // The character sets last, after the screen's text, which has the
+        // lines they draw already as Unicode.
+        restored.extend(stream.charsets().as_bytes());
         self.output(&restored, &mut parser, &mut scratch, out)?;
         out.extend(stream.keyboard(alternate).as_bytes());
         out.extend(stream.focus().as_bytes());
@@ -258,6 +265,7 @@ impl Footer {
         autowrap: bool,
         out: &mut impl Write,
     ) -> io::Result<()> {
+        self.plain_text(out)?;
         out.write_all(b"\x1b[?25l\x1b[?6l\x1b]8;;\x1b\\\x1b[0m")?;
         // Margins of all the rows, so that a row written into the next one
         // never scrolls a program's region instead.
@@ -377,8 +385,9 @@ impl Footer {
         out: &mut impl Write,
     ) -> io::Result<()> {
         let process = |range: &[u8], parser: &mut vt100::Parser, stream: &mut Stream| {
-            parser.process(range);
             stream.feed(range);
+            parser.process(stream.shown(range));
+            stream.charsets()
         };
         let mut forwarded = Vec::with_capacity(bytes.len() + 128);
         let mut parsed = 0;
@@ -422,7 +431,7 @@ impl Footer {
                             self.sgr = self.saved_sgr.clone();
                         }
                         if byte == b'c' {
-                            process(&bytes[parsed..=index], parser, stream);
+                            self.charsets = process(&bytes[parsed..=index], parser, stream);
                             parsed = index + 1;
                             self.sgr.clear();
                             self.hyperlink.clear();
@@ -442,7 +451,7 @@ impl Footer {
                 Decode::Csi(mut sequence) => {
                     sequence.push(byte);
                     if (0x40..=0x7e).contains(&byte) {
-                        process(&bytes[parsed..=index], parser, stream);
+                        self.charsets = process(&bytes[parsed..=index], parser, stream);
                         parsed = index + 1;
                         self.csi(&sequence, parser.screen(), stream, &mut forwarded)?;
                         sequence.clear();
@@ -479,7 +488,7 @@ impl Footer {
                 }
             }
         }
-        process(&bytes[parsed..], parser, stream);
+        self.charsets = process(&bytes[parsed..], parser, stream);
         out.write_all(&forwarded)?;
         // Text alone stays within the shell's rows, whose margins keep it
         // off the chrome: only a control or an escape can reach it.
@@ -632,6 +641,14 @@ impl Footer {
     fn safe_boundary(&self) -> bool {
         matches!(self.decode, Decode::Ground) && self.utf8_tail == 0
     }
+    /// Takes the terminal out of the line drawing set the shell's output
+    /// left it in, for text of its own; [`Footer::restore`] puts it back.
+    fn plain_text(&self, out: &mut impl Write) -> io::Result<()> {
+        if self.charsets.is_empty() {
+            return Ok(());
+        }
+        out.write_all(b"\x1b(B\x1b)B\x0f")
+    }
     fn restore(&self, screen: &vt100::Screen, out: &mut impl Write) -> io::Result<()> {
         let margin = self.margins[self.alternate];
         // Do not use DECSC/DECRC: the remote application owns its saved cursor.
@@ -650,7 +667,7 @@ impl Footer {
         if !self.hyperlink.is_empty() {
             out.write_all(&self.hyperlink)?;
         }
-        Ok(())
+        out.write_all(self.charsets.as_bytes())
     }
     pub fn draw(
         &mut self,
@@ -683,6 +700,7 @@ impl Footer {
             self.dirty = false;
             return Ok(());
         }
+        self.plain_text(out)?;
         out.write_all(b"\x1b[?25l\x1b[?6l\x1b]8;;\x1b\\\x1b[0m\x1b[48;5;236m\x1b[38;5;252m")?;
         // The header is drawn even when the footer is hidden, and the other
         // way round.
@@ -749,6 +767,7 @@ impl Footer {
             return Ok(());
         }
         let row = self.prompt_row() - self.header_rows() - 1;
+        self.plain_text(out)?;
         write!(
             out,
             // The row comes back without the shell's open hyperlink, which
@@ -775,6 +794,7 @@ impl Footer {
         if !self.safe_boundary() {
             return Ok(false);
         }
+        self.plain_text(out)?;
         out.write_all(b"\x1b[?25l\x1b[?6l\x1b]8;;\x1b\\\x1b[0;48;5;236;38;5;252m")?;
         for (row, line) in (rect.top..rect.top.saturating_add(rect.height)).zip(lines) {
             if row >= self.content_rows() {
@@ -800,6 +820,7 @@ impl Footer {
         count: u16,
         out: &mut impl Write,
     ) -> io::Result<()> {
+        self.plain_text(out)?;
         out.write_all(b"\x1b[?25l\x1b[?6l\x1b]8;;\x1b\\\x1b[0m")?;
         let end = first.saturating_add(count).min(self.content_rows());
         for (row, line) in screen
@@ -1493,6 +1514,25 @@ mod tests {
             .unwrap();
         let left = String::from_utf8_lossy(&left);
         assert!(left.ends_with("\x1b[<99u\x1b[>1u"), "{left:?}");
+    }
+    /// The chrome is drawn in the usual character sets, and the shell's
+    /// set back after it.
+    #[test]
+    fn the_chrome_is_not_drawn_in_line_drawing() {
+        let (mut f, mut l, _) = setup();
+        let mut stream = Stream::default();
+        let mut out = Vec::new();
+        f.output(b"\x1b(0lqq", &mut l, &mut stream, &mut out)
+            .unwrap();
+        assert!(l.screen().contents().starts_with("┌──"));
+        let mut chrome = Vec::new();
+        f.invalidate();
+        f.draw(l.screen(), "host", &Notice::ok("ok"), false, &mut chrome)
+            .unwrap();
+        let chrome = String::from_utf8_lossy(&chrome);
+        let plain = chrome.find("\x1b(B\x1b)B\x0f").unwrap();
+        assert!(plain < chrome.find("host").unwrap());
+        assert!(chrome.ends_with("\x1b(0"));
     }
     #[test]
     fn nothing_goes_between_an_escape_intermediate_and_its_last_byte() {

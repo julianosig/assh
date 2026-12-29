@@ -39,6 +39,14 @@ pub struct Stream {
     pub history_cleared: bool,
     /// The buffer a control sequence is scanned into, kept between them.
     spare: Vec<u8>,
+    /// Whether DEC's line drawing set is designated as G0 and as G1, and
+    /// whether G1 is shifted in (SO), which a vt100 screen does not follow.
+    graphics: [bool; 2],
+    shifted: bool,
+    /// The bytes last followed with line drawing as Unicode, when there
+    /// was any: see [`Stream::shown`].
+    shown: Vec<u8>,
+    drew_lines: bool,
     /// The bytes of a sequence or a character the output so far ends in
     /// the middle of, up to [`UNFINISHED`], without the controls in it,
     /// which the screen already shows done: see [`Stream::unfinished`].
@@ -58,17 +66,29 @@ enum Scan {
     Csi(Vec<u8>),
     /// One too long to follow, until its last byte.
     LongCsi,
+    /// After `ESC (` or `ESC )`, which designates a set as G0 or G1.
+    Designate(usize),
     /// A string (OSC, DCS, APC, PM, SOS), until BEL or ST; whether its last
     /// byte was ESC.
     Text(bool),
+}
+/// What a byte drawn in DEC's line drawing set stands for, as xterm draws
+/// it.
+fn line_drawing(byte: u8) -> Option<&'static str> {
+    const DRAWN: [&str; 32] = [
+        "\u{a0}", "◆", "▒", "␉", "␌", "␍", "␊", "°", "±", "␤", "␋", "┘", "┐", "┌", "└", "┼", "⎺",
+        "⎻", "─", "⎼", "⎽", "├", "┤", "┴", "┬", "│", "≤", "≥", "π", "≠", "£", "·",
+    ];
+    DRAWN.get(usize::from(byte.checked_sub(0x5f)?)).copied()
 }
 /// The longest control sequence followed; a longer one is not one of those.
 const SCANNED: usize = 64;
 impl Stream {
     /// Follows `bytes`.
     pub fn feed(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
-            self.follow(byte);
+        self.drew_lines = false;
+        for (at, &byte) in bytes.iter().enumerate() {
+            self.follow_shown(bytes, at, byte);
         }
     }
     /// Follows `bytes` up to the end of the first sequence that clears the
@@ -76,15 +96,59 @@ impl Stream {
     /// it took. [`Stream::history_cleared`] says whether one did.
     pub fn feed_to_clear(&mut self, bytes: &[u8]) -> usize {
         self.history_cleared = false;
+        self.drew_lines = false;
         for (at, &byte) in bytes.iter().enumerate() {
-            self.follow(byte);
+            self.follow_shown(bytes, at, byte);
             if self.history_cleared {
                 return at + 1;
             }
         }
         bytes.len()
     }
-    fn follow(&mut self, byte: u8) {
+    /// What a vt100 screen is given for `followed`, the bytes last
+    /// followed: those same bytes, with what was drawn in DEC's line
+    /// drawing set as the Unicode it stands for, as the screen knows no
+    /// other set than its own.
+    pub fn shown<'a>(&'a self, followed: &'a [u8]) -> &'a [u8] {
+        if self.drew_lines {
+            &self.shown
+        } else {
+            followed
+        }
+    }
+    /// What designates and shifts in the character sets a program left, as
+    /// a terminal taking the output as it comes next must have them: none
+    /// for the usual ones.
+    pub fn charsets(&self) -> &'static str {
+        match (self.graphics, self.shifted) {
+            ([false, false], false) => "",
+            ([false, false], true) => "\x0e",
+            ([true, false], false) => "\x1b(0",
+            ([true, false], true) => "\x1b(0\x0e",
+            ([false, true], false) => "\x1b)0",
+            ([false, true], true) => "\x1b)0\x0e",
+            ([true, true], false) => "\x1b(0\x1b)0",
+            ([true, true], true) => "\x1b(0\x1b)0\x0e",
+        }
+    }
+    /// Follows `byte`, at `at` in `bytes`, keeping [`Stream::shown`].
+    fn follow_shown(&mut self, bytes: &[u8], at: usize, byte: u8) {
+        let drawn = self.follow(byte);
+        if let Some(line) = drawn {
+            if !self.drew_lines {
+                self.drew_lines = true;
+                self.shown.clear();
+                self.shown.extend(&bytes[..at]);
+            }
+            self.shown.extend(line.as_bytes());
+        } else if self.drew_lines {
+            self.shown.push(byte);
+        }
+    }
+    /// Follows `byte`: what it stands for, when it is drawn in DEC's line
+    /// drawing set.
+    fn follow(&mut self, byte: u8) -> Option<&'static str> {
+        let printed = matches!(self.scan, Scan::Ground) && self.utf8 == 0;
         self.utf8 = match byte {
             0x80..=0xbf => self.utf8.saturating_sub(1),
             0xc0..=0xdf => 1,
@@ -101,13 +165,32 @@ impl Stream {
                 _ => Scan::Text(byte == 0x1b),
             },
             (_, 0x1b) => Scan::Escape,
+            (Scan::Ground, 0x0e | 0x0f) => {
+                self.shifted = byte == 0x0e;
+                Scan::Ground
+            }
             (Scan::Ground, _) => Scan::Ground,
+            (Scan::Escape, b'(' | b')') => Scan::Designate(usize::from(byte == b')')),
+            (Scan::Designate(set), _) => {
+                self.graphics[set] = byte == b'0';
+                if (0x20..=0x2f).contains(&byte) {
+                    Scan::Escape
+                } else {
+                    Scan::Ground
+                }
+            }
             (Scan::Escape, b'[') => Scan::Csi(std::mem::take(&mut self.spare)),
             (Scan::Escape, b']' | b'P' | b'_' | b'^' | b'X') => Scan::Text(false),
             // An intermediate such as `(` in `ESC ( B`, before the last.
             (Scan::Escape, 0x20..=0x2f) => Scan::Escape,
             (Scan::Escape, b'c') => {
-                *self = Self::default();
+                // What was shown so far of the bytes being followed stays.
+                let (shown, drew_lines) = (std::mem::take(&mut self.shown), self.drew_lines);
+                *self = Self {
+                    shown,
+                    drew_lines,
+                    ..Self::default()
+                };
                 Scan::Ground
             }
             (Scan::Escape, _) => Scan::Ground,
@@ -130,6 +213,10 @@ impl Stream {
         } else if (byte >= 0x20 || byte == 0x1b) && self.unfinished.len() < UNFINISHED {
             self.unfinished.push(byte);
         }
+        let graphics = self.graphics[usize::from(self.shifted)];
+        (printed && graphics && matches!(self.scan, Scan::Ground))
+            .then(|| line_drawing(byte))
+            .flatten()
     }
     /// The bytes that bring a terminal to the middle of the sequence or the
     /// character the output so far ends in, so that what comes next ends
@@ -339,6 +426,29 @@ pub fn raw_state(screen: &vt100::Screen, margins: Margins) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn line_drawing_is_shown_as_unicode() {
+        let mut stream = Stream::default();
+        let plain = b"\x1b[1mplain text";
+        stream.feed(plain);
+        assert!(std::ptr::eq(stream.shown(plain), plain.as_slice()));
+        let ncurses = b"\x1b(0lqk\x1b(B x\x1b]0;q\x07";
+        stream.feed(ncurses);
+        let shown = "\x1b(0┌─┐\x1b(B x\x1b]0;q\x07";
+        assert_eq!(stream.shown(ncurses), shown.as_bytes());
+        assert_eq!(stream.charsets(), "");
+        // Across reads, and through G1 shifted in.
+        stream.feed(b"\x1b)");
+        stream.feed(b"0");
+        let shifted = b"\x0eqx\x0fq";
+        stream.feed(shifted);
+        assert_eq!(stream.shown(shifted), "\x0e─│\x0fq".as_bytes());
+        stream.feed(b"\x1b(0\x0e");
+        assert_eq!(stream.charsets(), "\x1b(0\x1b)0\x0e");
+        stream.feed(b"\x1bc");
+        assert_eq!(stream.charsets(), "");
+    }
 
     #[test]
     fn clearing_the_scrollback_and_autowrap_are_followed() {

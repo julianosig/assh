@@ -55,6 +55,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Leaving a tab sets the cursor's shape back to the terminal's own, so a
   bar cursor from an editor no longer shows in the next tab's shell; the
   editor's comes back with its tab.
+- Boxes that programs such as ncdu, dialog and whiptail draw with the
+  terminal's line drawing set come back as lines, not letters, when a
+  tab or a session comes back and in the larger window of a shared
+  session; the tab bar and the footer are no longer drawn in that set.
 - Leaving the history view of a tab sets again the modes a program
   changed while it was open, such as the kitty keyboard's flags or
   bracketed paste, whose output the view held back.

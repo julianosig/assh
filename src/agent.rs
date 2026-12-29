@@ -301,7 +301,7 @@ impl RemoteSession {
         // whatever the shell draws at the new size. CAN and ST first end
         // any sequence a terminal was in the middle of, so that the redraw
         // is not read as part of it.
-        let mut redraw = b"\x18\x1b\\\x1b[2J\x1b[H".to_vec();
+        let mut redraw = b"\x18\x1b\\\x1b(B\x1b)B\x0f\x1b[2J\x1b[H".to_vec();
         redraw.extend(render(self.parser.screen(), None));
         // A terminal is drawn whole when the size changed, each having drawn
         // the old one its own way, and when it starts being drawn from the
@@ -315,6 +315,7 @@ impl RemoteSession {
         // Nor while the shell's output so far ends inside a sequence or a
         // character, which the rest of would come apart from it.
         let rest = self.stream.at_rest();
+        let charsets = self.stream.charsets();
         let first = first_of_size(&self.clients, size);
         for client in self.clients.iter_mut().filter(|client| !client.stale) {
             let drawn = client.size != size
@@ -328,6 +329,9 @@ impl RemoteSession {
             // it first, as the redraw does not change screens.
             let mut sent = screen_change(client.drawn.as_ref(), screen).to_vec();
             sent.extend(&redraw);
+            if !drawn {
+                sent.extend(charsets.as_bytes());
+            }
             client.drawn = drawn.then(|| screen.clone());
             client.send(sent, client.lines);
         }
@@ -404,6 +408,7 @@ impl RemoteSession {
                     modes: Some(stream),
                     margins: raw.then(|| stream.margins(false)),
                     autowrap: stream.autowrap_mode(),
+                    charsets: if raw { stream.charsets() } else { "" },
                     // A clear of the scrollback among the frames it missed.
                     clear: cleared < clears,
                 };
@@ -422,6 +427,7 @@ impl RemoteSession {
                     // comes once that can follow on what it shows.
                     margins: raw.then(|| stream.margins(false)),
                     autowrap: stream.autowrap_mode(),
+                    charsets: if raw { stream.charsets() } else { "" },
                     clear: client.clear_due,
                 };
                 let frame = if lines.is_empty() && !raw && !client.clear_due {
@@ -548,7 +554,7 @@ impl RemoteSession {
     fn feed(&mut self, mut bytes: &[u8]) {
         while !bytes.is_empty() {
             let taken = self.stream.feed_to_clear(bytes);
-            self.parser.process(&bytes[..taken]);
+            self.parser.process(self.stream.shown(&bytes[..taken]));
             if self.stream.history_cleared {
                 self.clear_history();
             }
@@ -804,15 +810,19 @@ struct Whole<'a> {
     /// Whether to clear its scrollback, on the main screen, before the
     /// lines.
     clear: bool,
+    /// The character sets a program left, for one that takes the output
+    /// as it comes next.
+    charsets: &'static str,
 }
 /// Everything that brings a terminal to the shell's exact state, as
 /// described by `how`.
 fn whole(screen: &vt100::Screen, how: Whole<'_>) -> Vec<u8> {
     let mut out = Vec::new();
     let mut alternate = match how.shown {
-        // CAN and ST end a sequence it may be in the middle of.
+        // CAN and ST end a sequence it may be in the middle of; the text
+        // drawn is in the usual character sets.
         None => {
-            out.extend(b"\x18\x1b\\\x1b[?1049l");
+            out.extend(b"\x18\x1b\\\x1b(B\x1b)B\x0f\x1b[?1049l");
             false
         }
         Some(shown) => shown.alternate_screen(),
@@ -869,6 +879,7 @@ fn whole(screen: &vt100::Screen, how: Whole<'_>) -> Vec<u8> {
     if let Some(margins) = how.margins {
         out.extend(raw_state(screen, margins));
     }
+    out.extend(how.charsets.as_bytes());
     out
 }
 /// What takes a terminal that shows `shown` to the screen, main or
@@ -1556,6 +1567,29 @@ mod tests {
         session.clients[0].stale = true;
         session.draw();
         assert!(!cleared(&frames));
+    }
+    /// Lines drawn in DEC's line drawing set are kept as such, for a
+    /// terminal drawn whole, and the set a program left is given to one
+    /// taking the output as it comes next.
+    #[test]
+    fn line_drawing_is_kept_for_a_terminal_drawn_whole() {
+        let (mut session, _keys) = session();
+        session.feed(b"\x1b(0lqk\x1b(B\r\n\x1b(0x");
+        assert!(session.parser.screen().contents().starts_with("┌─┐\n│"));
+        let stream = &session.stream;
+        let how = Whole {
+            shown: None,
+            rows: 24,
+            lines: &[],
+            modes: Some(stream),
+            margins: Some(stream.margins(false)),
+            autowrap: stream.autowrap_mode(),
+            clear: false,
+            charsets: stream.charsets(),
+        };
+        let drawn = whole(session.parser.screen(), how);
+        assert!(drawn.starts_with(b"\x18\x1b\\\x1b(B\x1b)B\x0f"));
+        assert!(drawn.ends_with(b"\x1b(0"));
     }
     /// A terminal drawn from the screen loses the mouse reporting of a
     /// program that left the alternate screen.

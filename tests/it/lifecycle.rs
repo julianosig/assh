@@ -2168,7 +2168,7 @@ fn keyboard_modes_follow_the_tab_and_its_dialogs() {
     workspace.wait_text("\x1b[<99u\x1b[>5u\x1b[?1004h\x1b[?7l");
     // Leaving the tab turns them off on both screens.
     workspace.send(b"\x02d");
-    workspace.wait_text("\x1b[<99u\x1b[?1004l\x1b[?7h\x1b[0 q\x1b[?1049l\x1b[<99u");
+    workspace.wait_text("\x1b[<99u\x1b[?1004l\x1b[?7h\x1b[0 q\x1b(B\x1b)B\x0f\x1b[?1049l\x1b[<99u");
     workspace.wait_text("SESSIONS");
     workspace.send(b"n");
     workspace.wait_text("OTHER");

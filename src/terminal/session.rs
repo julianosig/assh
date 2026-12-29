@@ -259,8 +259,8 @@ impl Session {
                 let Ok(output) = process.output.try_recv() else {
                     break;
                 };
-                self.parser.process(&output);
                 self.stream.feed(&output);
+                self.parser.process(self.stream.shown(&output));
                 self.attached = true;
             }
             match process.child.try_wait() {
@@ -273,8 +273,8 @@ impl Session {
                 Ok(Some(status)) => {
                     // Drain final diagnostics before removing the PTY.
                     for output in process.final_output().await {
-                        self.parser.process(&output);
                         self.stream.feed(&output);
+                        self.parser.process(self.stream.shown(&output));
                     }
                     self.status = SessionStatus::Exited(status.to_string());
                     // 255 is OpenSSH's transport error: reconnect. Anything
