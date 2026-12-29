@@ -1610,6 +1610,8 @@ enum BrowseEvent {
     Read(PromptRead),
     /// What the shell wrote; none once it can write no more.
     Output(Option<Vec<u8>>),
+    /// The window changed size.
+    Resized,
 }
 
 async fn browse_keys(
@@ -1622,8 +1624,9 @@ async fn browse_keys(
     text: &'static Text,
 ) -> Result<Option<Browsed>> {
     use crate::terminal::browse::{Action, Browser, Key, sequence_key};
-    let (cols, _) = crossterm::terminal::size().unwrap_or((80, 24));
-    let (top, height) = (footer.header_rows() + 1, footer.content_rows());
+    let mut window = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change())?;
+    let mut cols = footer.cols();
+    let (mut top, mut height) = (footer.header_rows() + 1, footer.content_rows());
     let mut browser = Browser::new(remote.host);
     browser.resize(height);
     let (config, host, name) = (
@@ -1644,9 +1647,15 @@ async fn browse_keys(
     let mut dirty = true;
     let mut shell_open = true;
     let mut shell_wrote = false;
+    // Whether the window changed size, leaving what it showed laid out
+    // for the old one.
+    let mut resized = false;
     loop {
         if std::mem::take(&mut dirty) {
             output.clear();
+            if std::mem::take(&mut resized) {
+                output.extend_from_slice(b"\x1b[0m\x1b[2J");
+            }
             browser.render(text, top, height, cols, &mut output);
             if !show(display, &output, idle).await? {
                 return Ok(None);
@@ -1668,6 +1677,7 @@ async fn browse_keys(
                 }
             } => BrowseEvent::Reply(Box::new((back, reply))),
             read = prompt_byte(queue, input, idle, paste.deadline()) => BrowseEvent::Read(read?),
+            _ = window.recv() => BrowseEvent::Resized,
         };
         let keys = match event {
             BrowseEvent::Output(Some(bytes)) => {
@@ -1684,6 +1694,20 @@ async fn browse_keys(
             }
             BrowseEvent::Output(None) => {
                 shell_open = false;
+                continue;
+            }
+            BrowseEvent::Resized => {
+                // The shell and the footer take the new size as they do
+                // outside the browser, which then lays itself out in it.
+                let (new_cols, rows) = crossterm::terminal::size().unwrap_or((cols, footer.rows()));
+                if footer.resize(new_cols, rows) {
+                    session.resize(footer.content_rows(), new_cols);
+                }
+                cols = footer.cols();
+                (top, height) = (footer.header_rows() + 1, footer.content_rows());
+                browser.resize(height);
+                resized = true;
+                dirty = true;
                 continue;
             }
             BrowseEvent::Reply(answer) => {

@@ -1979,6 +1979,25 @@ fn a_shell_that_keeps_writing_is_read_while_the_file_browser_is_open() {
 }
 
 #[test]
+fn the_file_browser_is_laid_out_again_when_the_window_changes_size() {
+    let dir = fixture(
+        "#!/bin/sh\ncase \"$*\" in *'agent browse'*) exit 1;; esac\nexec /bin/sh -i\n",
+        false,
+    );
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text(&open_tab(0));
+    workspace.send(b"\x02g");
+    workspace.wait_text("Path or filter: ");
+    workspace.resize(16, 70);
+    // Cleared and drawn again for the new size.
+    workspace.wait_text("\x1b[0m\x1b[2J");
+    workspace.wait_text("Path or filter: ");
+    workspace.send(b"\x1b");
+    workspace.wait_text("SSH active");
+    workspace.quit();
+}
+
+#[test]
 fn modes_the_shell_set_while_browsing_reach_the_terminal_on_close() {
     // The shell asks for marked pastes and application keys only once the
     // browser is open, then writes far more than any queue holds, so the

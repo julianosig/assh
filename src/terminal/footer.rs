@@ -96,6 +96,14 @@ impl Footer {
     pub fn content_rows(&self) -> u16 {
         content_rows(self.rows, self.gauges_row, self.chrome)
     }
+    /// The terminal's columns, as last given to [`Footer::resize`].
+    pub fn cols(&self) -> u16 {
+        self.cols
+    }
+    /// And its rows.
+    pub fn rows(&self) -> u16 {
+        self.rows
+    }
     /// Shows or hides the tab frame and the footer. Only before the
     /// attachment draws anything: the shell area is sized once with it.
     pub fn with_chrome(mut self, chrome: Chrome) -> Self {
