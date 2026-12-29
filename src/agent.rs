@@ -134,6 +134,10 @@ struct RemoteSession {
     changed: bool,
     /// Wakes the thread that draws them: see [`RemoteSession::changed`].
     wake: Arc<Condvar>,
+    /// How many times a program cleared the scrollback: one that fell
+    /// behind before its terminal got the last clear gets it when drawn
+    /// whole.
+    clears: u64,
     /// The terminals drawn from the screen owed the terminal's modes as
     /// they stand, given with the next drawing: see [`RemoteSession::draw`].
     modes_due: Vec<u64>,
@@ -160,6 +164,9 @@ struct Client {
     /// Up to which of the lines gone to the history (see
     /// [`RemoteSession::scrolled`]) it has in its scrollback.
     lines: u64,
+    /// How many times the scrollback had been cleared (see
+    /// [`RemoteSession::clears`]) as of what it is sent.
+    clears: u64,
 }
 /// The most frames a terminal's queue holds.
 const OUTPUT_FRAMES: usize = 256;
@@ -169,6 +176,8 @@ struct Frame {
     generation: u64,
     /// Up to which line of the history the terminal has with it.
     lines: u64,
+    /// How many clears of the scrollback it has with it.
+    clears: u64,
     bytes: Vec<u8>,
 }
 /// What a terminal's writer and the session share of its queue.
@@ -188,6 +197,8 @@ struct Taken {
     /// Up to which line of the history the frames written, or being
     /// written, take it.
     written: u64,
+    /// And how many clears of the scrollback.
+    clears: u64,
 }
 impl Client {
     /// Sends it `bytes`, which take it up to line `lines` of the history,
@@ -203,6 +214,7 @@ impl Client {
             .try_send(Frame {
                 generation,
                 lines,
+                clears: self.clears,
                 bytes,
             })
             .is_ok()
@@ -352,9 +364,10 @@ impl RemoteSession {
             history,
             scrolled,
             modes_due,
+            clears,
             ..
         } = self;
-        let (size, screen, scrolled) = (*size, parser.screen(), *scrolled);
+        let (size, screen, scrolled, clears) = (*size, parser.screen(), *scrolled, *clears);
         let history = history.make_contiguous();
         let first = first_of_size(clients, size);
         for client in clients.iter_mut() {
@@ -368,7 +381,12 @@ impl RemoteSession {
                 if client.queue.queued.load(Ordering::Relaxed) >= OUTPUT_FRAMES {
                     continue;
                 }
-                let Some(written) = client.queue.taken.lock().ok().map(|taken| taken.written)
+                let Some((written, cleared)) = client
+                    .queue
+                    .taken
+                    .lock()
+                    .ok()
+                    .map(|taken| (taken.written, taken.clears))
                 else {
                     continue;
                 };
@@ -382,7 +400,14 @@ impl RemoteSession {
                     autowrap: stream.autowrap_mode(),
                 };
                 client.stale = false;
-                whole(screen, how)
+                // A clear of the scrollback among the frames it missed.
+                let mut frame = if cleared < clears {
+                    b"\x1b[3J".to_vec()
+                } else {
+                    vec![]
+                };
+                frame.extend(whole(screen, how));
+                frame
             } else if let Some(drawn) = &client.drawn {
                 let how = Whole {
                     shown: Some(drawn),
@@ -537,6 +562,10 @@ impl RemoteSession {
         self.history.clear();
         self.history_bytes = 0;
         self.parser.callbacks_mut().events.cleared = true;
+        self.clears += 1;
+        for client in &mut self.clients {
+            client.clears = self.clears;
+        }
     }
 }
 /// What the parser hands the agent beyond the screen: see
@@ -969,6 +998,7 @@ fn spawn(spec: &Attach) -> Result<Arc<Mutex<RemoteSession>>> {
         size: (rows, cols),
         changed: false,
         wake: wake.clone(),
+        clears: 0,
         modes_due: vec![],
     }));
     let output = session.clone();
@@ -1107,6 +1137,7 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
         // scrollback first (see `draw`). Nothing of the output itself is
         // replayed, so no question to the terminal or copy to the
         // clipboard runs again.
+        let clears = state.clears;
         state.clients.push(Client {
             id,
             output: tx,
@@ -1116,6 +1147,7 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
             drawn: None,
             stale: true,
             lines: 0,
+            clears,
         });
         state.fit();
         state.draw();
@@ -1151,6 +1183,7 @@ fn handle(mut socket: UnixStream, sessions: Sessions) -> Result<()> {
                     continue;
                 }
                 taken.written = frame.lines;
+                taken.clears = frame.clears;
             }
             if writer.write_all(&frame.bytes).is_err() {
                 break;
@@ -1413,6 +1446,7 @@ mod tests {
             size: (24, 80),
             changed: false,
             wake: Arc::new(Condvar::new()),
+            clears: 0,
             modes_due: vec![],
         };
         (session, keys)
@@ -1445,6 +1479,39 @@ mod tests {
         );
         // 7 lines scrolled before it, 17 after.
         assert_eq!(session.scrolled, 7 + 17);
+    }
+    /// A terminal that fell behind gets a clear of the scrollback it did
+    /// not get written when it is drawn whole, and only then.
+    #[test]
+    fn a_terminal_behind_on_a_clear_gets_it_when_drawn_whole() {
+        let (mut session, _keys) = session();
+        let (output, frames) = mpsc::sync_channel(OUTPUT_FRAMES);
+        let queue = Arc::new(Queue::default());
+        session.clients.push(Client {
+            id: 1,
+            output,
+            queue: queue.clone(),
+            generation: 0,
+            size: (24, 80),
+            drawn: None,
+            stale: true,
+            lines: 0,
+            clears: 0,
+        });
+        session.feed(b"before\x1b[3Jafter");
+        let cleared = |frames: &mpsc::Receiver<Frame>| {
+            let frame = frames.try_recv().unwrap();
+            frame.bytes.windows(4).any(|window| window == b"\x1b[3J")
+        };
+        session.draw();
+        assert!(cleared(&frames));
+        // Behind again with the clear written: none comes.
+        if let Ok(mut taken) = queue.taken.lock() {
+            taken.clears = 1;
+        }
+        session.clients[0].stale = true;
+        session.draw();
+        assert!(!cleared(&frames));
     }
     #[test]
     fn a_shell_that_ended_lets_go_of_what_it_held() {
