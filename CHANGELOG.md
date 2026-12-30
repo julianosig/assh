@@ -18,7 +18,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The shortcuts left the footer for a box in the middle of the screen
   that shows while `Ctrl+B` waits for its key, one per line, with what
   each does in a few words; `Esc` closes it without reaching the
-  program. The footer is now a single row on the terminal's own
+  program. The footer is now the status row alone, on the terminal's own
   background, giving the shell two more rows.
 - In a tab, the server's CPU, memory and disk sit above the status row,
   a blank row apart from the shell, and the status row is the last.
