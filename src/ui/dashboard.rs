@@ -367,10 +367,8 @@ fn header(app: &App, frame: &mut Frame, area: Rect) {
         return;
     }
     // The open tab, or the selected one while the sessions have the arrows.
-    let marked = app
-        .picked()
-        .or(app.active)
-        .or((app.focus == Column::Sessions)
+    let marked =
+        app.active.or((app.focus == Column::Sessions)
             .then(|| app.selected_session.min(app.sessions.len() - 1)));
     let tabs = app
         .sessions
@@ -758,7 +756,7 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
         .is_some_and(|picker| !picker.new_allowed);
     // A tab chosen with the arrows is named instead of the idle keys, the
     // arrows among them, which now move the choice.
-    let idle = !dialog && !picking && !app.prefix && app.tab_pick.is_none() && !opening && !failed;
+    let idle = !dialog && !picking && !app.prefix && !opening && !failed;
     let (t, k) = (&app.text.ui, &app.text.keys);
     let (variants, colors): (Vec<Vec<Row>>, Vec<Color>) = if retrying {
         (
@@ -892,18 +890,7 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
         .filter(|_| failed)
         .and_then(|i| app.sessions.get(i))
         .map(|s| safe_text(&s.status.text(app.text)));
-    // The tab chosen with the arrows, named: the tabs are not always shown.
-    let pick = app.picked().filter(|_| !dialog).map(|i| {
-        let title = fit(app.sessions[i].saved.display_title(), 24);
-        format!(
-            "← {i} {} → · {}",
-            safe_text(&title),
-            app.text.term.pick_hint
-        )
-    });
-    let notice = if let Some(pick) = &pick {
-        pick
-    } else if app.prefix && !dialog {
+    let notice = if app.prefix && !dialog {
         t.prefix_notice
     } else if !app.message.is_empty() {
         &app.message
@@ -1502,7 +1489,6 @@ mod tests {
             active: None,
             prefix: false,
             prefix_byte: 0,
-            tab_pick: None,
             direct_requested: false,
             message: "NOTICE".into(),
             text: Lang::En.text(),
@@ -1620,7 +1606,6 @@ mod tests {
             active: None,
             prefix: false,
             prefix_byte: 0,
-            tab_pick: None,
             direct_requested: false,
             message: String::new(),
             text: Lang::En.text(),
@@ -1944,7 +1929,6 @@ mod tests {
             active: None,
             prefix: false,
             prefix_byte: 0,
-            tab_pick: None,
             direct_requested: false,
             message: String::new(),
             text: Lang::En.text(),
@@ -2529,32 +2513,6 @@ mod tests {
         assert!(rows[25..].join("\n").contains(app.text.ui.prefix_title));
     }
 
-    /// A tab chosen with the arrows on the dashboard is named in the
-    /// footer, in place of the idle keys the arrows no longer do.
-    #[test]
-    fn the_footer_names_the_tab_chosen_with_the_arrows() {
-        for lang in Lang::ALL {
-            let dir = tempfile::tempdir().unwrap();
-            let mut app = tabs_app(dir.path());
-            app.text = lang.text();
-            app.sessions = vec![
-                tab("api", SessionStatus::Saved),
-                tab("web", SessionStatus::Saved),
-            ];
-            app.tab_pick = Some(("dev".into(), "web".into()));
-            let full = screen(&mut app, 120, 30)[25..].join("\n");
-            assert!(full.contains(app.text.term.pick_hint), "{lang:?}: {full}");
-            let compact = screen(&mut app, 56, 24)[18..].join("\n");
-            for footer in [full, compact] {
-                assert!(footer.contains("← 1 "), "{lang:?}: {footer}");
-                assert!(
-                    !footer.contains(app.text.keys.columns),
-                    "{lang:?}: {footer}"
-                );
-            }
-        }
-    }
-
     #[test]
     fn a_long_configured_forward_leaves_room_for_the_name_and_state() {
         let dir = tempfile::tempdir().unwrap();
@@ -2719,7 +2677,6 @@ mod tests {
             active: None,
             prefix: false,
             prefix_byte: 0,
-            tab_pick: None,
             direct_requested: false,
             message: "Mirror saved.".into(),
             text: Lang::En.text(),
@@ -2804,7 +2761,6 @@ mod tests {
             active: None,
             prefix: false,
             prefix_byte: 0,
-            tab_pick: None,
             direct_requested: false,
             message: String::new(),
             text: Lang::En.text(),
@@ -2990,7 +2946,6 @@ mod tests {
                 active: Some(2),
                 prefix: false,
                 prefix_byte: 0,
-                tab_pick: None,
                 direct_requested: false,
                 message: String::new(),
                 text,
@@ -3085,7 +3040,6 @@ mod tests {
             active: Some(1),
             prefix: false,
             prefix_byte: 0,
-            tab_pick: None,
             direct_requested: true,
             message: String::new(),
             text: Lang::En.text(),

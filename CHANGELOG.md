@@ -8,10 +8,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- After `Ctrl+B`, on the dashboard or in a tab, the left and right
-  arrows choose among the open tabs without opening them; `Enter` opens
-  the one chosen and `Esc` gives up. The footer names it, as the tabs
-  may be hidden. A number after `Ctrl+B` still opens its tab at once.
+- After `Ctrl+B` in a tab, the left and right arrows choose among the
+  open tabs without opening them; `Enter` opens the one chosen and `Esc`
+  gives up. The footer names it, as the tabs may be hidden. On the
+  dashboard they open the first tab, or going back the last. A number
+  after `Ctrl+B` still opens its tab at once.
+
+### Fixed
+
+- `Ctrl+B` and the left arrow, or `[`, on the dashboard opened the tab
+  before the last instead of the last.
 
 ### Changed
 

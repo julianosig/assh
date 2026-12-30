@@ -169,7 +169,7 @@ without sending anything to the program:
 | `d` | Back to the dashboard; the session keeps running |
 | `0`–`99` | Go to that tab |
 | `[` / `]` | Previous / next tab |
-| `←` / `→` | Choose a tab without opening it: more arrows move, `Enter` opens it, `Esc` gives up; nothing with only one tab |
+| `←` / `→` | Choose a tab without opening it: more arrows move, `Enter` opens it, `Esc` gives up; nothing with only one tab. On the dashboard: open the first tab, or the last |
 | `,` | Rename the tab |
 | `p` | Paste files, a screenshot or text to the server |
 | `g` | Download a file from the server |
