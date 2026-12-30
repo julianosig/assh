@@ -849,7 +849,7 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
             }]],
             vec![PURPLE],
         )
-    } else if compact {
+    } else if compact && idle {
         (
             vec![vec![
                 Row {
@@ -2545,16 +2545,16 @@ mod tests {
                 tab("web", SessionStatus::Saved),
             ];
             app.tab_pick = Some(("dev".into(), "web".into()));
-            let footer = screen(&mut app, 120, 30)[25..].join("\n");
-            assert!(footer.contains("← 1 "), "{lang:?}: {footer}");
-            assert!(
-                footer.contains(app.text.term.pick_hint),
-                "{lang:?}: {footer}"
-            );
-            assert!(
-                !footer.contains(app.text.keys.columns),
-                "{lang:?}: {footer}"
-            );
+            let full = screen(&mut app, 120, 30)[25..].join("\n");
+            assert!(full.contains(app.text.term.pick_hint), "{lang:?}: {full}");
+            let compact = screen(&mut app, 56, 24)[18..].join("\n");
+            for footer in [full, compact] {
+                assert!(footer.contains("← 1 "), "{lang:?}: {footer}");
+                assert!(
+                    !footer.contains(app.text.keys.columns),
+                    "{lang:?}: {footer}"
+                );
+            }
         }
     }
 
