@@ -26,7 +26,7 @@ pub static TEXT: Text = Text {
         new_session: "new session",
         retry: "try again",
         open_tab: "open tab",
-        choose_tab: "choose tab",
+        choose_tab: "first/last tab",
         tunnel: "tunnel",
         tabs: "tabs",
         on_off: "on/off",
