@@ -755,7 +755,9 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
         .picker
         .as_ref()
         .is_some_and(|picker| !picker.new_allowed);
-    let idle = !dialog && !picking && !app.prefix && !opening && !failed;
+    // A tab chosen with the arrows is named instead of the idle keys, the
+    // arrows among them, which now move the choice.
+    let idle = !dialog && !picking && !app.prefix && app.tab_pick.is_none() && !opening && !failed;
     let (t, k) = (&app.text.ui, &app.text.keys);
     let (variants, colors): (Vec<Vec<Row>>, Vec<Color>) = if retrying {
         (
@@ -2528,6 +2530,32 @@ mod tests {
         assert!(body.contains(app.text.ui.sessions_title), "{body}");
         assert!(!keys.iter().any(|key| body.contains(key)), "{body}");
         assert!(rows[25..].join("\n").contains(app.text.ui.prefix_title));
+    }
+
+    /// A tab chosen with the arrows on the dashboard is named in the
+    /// footer, in place of the idle keys the arrows no longer do.
+    #[test]
+    fn the_footer_names_the_tab_chosen_with_the_arrows() {
+        for lang in Lang::ALL {
+            let dir = tempfile::tempdir().unwrap();
+            let mut app = tabs_app(dir.path());
+            app.text = lang.text();
+            app.sessions = vec![
+                tab("api", SessionStatus::Saved),
+                tab("web", SessionStatus::Saved),
+            ];
+            app.tab_pick = Some(("dev".into(), "web".into()));
+            let footer = screen(&mut app, 120, 30)[25..].join("\n");
+            assert!(footer.contains("← 1 "), "{lang:?}: {footer}");
+            assert!(
+                footer.contains(app.text.term.pick_hint),
+                "{lang:?}: {footer}"
+            );
+            assert!(
+                !footer.contains(app.text.keys.columns),
+                "{lang:?}: {footer}"
+            );
+        }
     }
 
     #[test]
