@@ -190,7 +190,8 @@ Running `reset` or `tput init` in a tab keeps the tabs and the footer in
 place: the shell's output never scrolls over them.
 
 On Linux servers the footer also shows the server's CPU, memory and disk,
-live, so you can see when an agent is eating the machine. It needs key or
+live, so you can see when an agent is eating the machine: on a row above
+the status, a blank row apart from the shell. It needs key or
 ssh-agent login; otherwise it shows dashes.
 
 Your terminal is untouched: colors, the mouse, links and images pass straight

@@ -135,7 +135,8 @@ impl Footer {
         write!(
             out,
             "\x1b[?25l\x1b[?6l\x1b]8;;\x1b\\\x1b[{};1H\x1b[0;38;5;252m\x1b[2K{}\x1b[0m",
-            self.rows,
+            // Above the status row, which stays last.
+            self.rows.saturating_sub(1),
             gauges::row(
                 &self.gauges,
                 self.text,
@@ -734,21 +735,22 @@ impl Footer {
         // The header is drawn even when the footer is hidden, and the other
         // way round.
         self.draw_header(host, out)?;
-        // The gauges take the last row, so status and prompts stay where
-        // they always are.
+        // The status row is the last, so status and prompts stay where
+        // they always are; the gauges sit above it, a blank row apart from
+        // the shell.
         let gauges = self.gauges_row && self.chrome.footer && self.rows >= GAUGES_MIN_ROWS;
-        let status_rows = height.saturating_sub(u16::from(gauges));
         for offset in 0..height {
             write!(
                 out,
                 "\x1b[{};1H\x1b[0;38;5;252m\x1b[2K",
                 self.header_rows() + self.content_rows() + offset + 1
             )?;
-            if offset < status_rows {
-                self.draw_status_row(host, status, prefix, out)?;
-            } else {
+            let below = height - offset;
+            if gauges && below == 2 {
                 let width = usize::from(self.cols.saturating_sub(1));
                 out.write_all(gauges::row(&self.gauges, self.text, width).as_bytes())?;
+            } else if !gauges || below == 1 {
+                self.draw_status_row(host, status, prefix, out)?;
             }
         }
         self.restore(screen, out)?;
@@ -777,13 +779,11 @@ impl Footer {
         self.invalidate();
         Ok(())
     }
-    /// The row a prompt is typed on: the footer's first, or, with the footer
-    /// hidden, the shell's last, which the caller paints back afterwards.
+    /// The row a prompt is typed on, the last: the status row, or, with the
+    /// footer hidden, the shell's last, which the caller paints back
+    /// afterwards.
     fn prompt_row(&self) -> u16 {
-        self.header_rows()
-            .saturating_add(self.content_rows())
-            .saturating_add(1)
-            .min(self.rows)
+        self.rows
     }
     /// Paints the shell's last row back from `screen`, after a prompt wrote
     /// over it with the footer hidden.
@@ -1038,7 +1038,8 @@ fn footer_rows(rows: u16, gauges: bool, chrome: Chrome) -> u16 {
         return 0;
     }
     // The status row: the shortcuts show in a box while the prefix is on.
-    1.min(rows.saturating_sub(2)) + u16::from(gauges && rows >= GAUGES_MIN_ROWS)
+    // Above it the gauges, a blank row apart from the shell.
+    1.min(rows.saturating_sub(2)) + 2 * u16::from(gauges && rows >= GAUGES_MIN_ROWS)
 }
 pub fn content_rows(rows: u16, gauges: bool, chrome: Chrome) -> u16 {
     rows.saturating_sub(header_rows(rows, chrome) + footer_rows(rows, gauges, chrome))
@@ -1704,6 +1705,44 @@ mod tests {
             }
             // Smaller, still only the status row.
             assert!(drawn(80, 3, "dev", lang)[2].contains("dev"));
+        }
+    }
+    /// With the gauges, the footer is a blank row, the gauges and the
+    /// status row last, where prompts are typed.
+    #[test]
+    fn the_gauges_sit_between_a_blank_row_and_the_status() {
+        for lang in Lang::ALL {
+            let t = lang.text();
+            let mut footer = Footer::new(80, 24, t).with_gauges_row();
+            assert_eq!(footer.content_rows(), 19);
+            let logical = crate::terminal::parser::new_parser(footer.content_rows(), 80);
+            let mut physical = crate::terminal::parser::new_parser(24, 80);
+            let mut output = vec![];
+            footer.reserve(logical.screen(), &mut output).unwrap();
+            footer
+                .draw(
+                    logical.screen(),
+                    "dev",
+                    &Notice::ok("ok"),
+                    false,
+                    &mut output,
+                )
+                .unwrap();
+            physical.process(&output);
+            let rows: Vec<String> = physical.screen().rows(0, 80).collect();
+            assert_eq!(rows[21].trim(), "", "{lang:?}");
+            assert!(
+                rows[22].contains(t.term.metrics_cpu),
+                "{lang:?}: {:?}",
+                rows[22]
+            );
+            assert!(rows[23].contains("dev"), "{lang:?}: {:?}", rows[23]);
+            assert_eq!(footer.prompt_row(), 24);
+            let mut output = vec![];
+            footer.draw_gauges_only(&mut output).unwrap();
+            physical.process(&output);
+            let rows: Vec<String> = physical.screen().rows(0, 80).collect();
+            assert!(rows[22].contains(t.term.metrics_cpu) && rows[23].contains("dev"));
         }
     }
     /// The tab chosen with the arrows is drawn as the selected one and
@@ -2424,7 +2463,7 @@ mod tests {
         assert_eq!(content(true, false, false), 28);
         assert_eq!(content(false, false, false), 30);
         // The gauges belong to the footer and go with it.
-        assert_eq!(content(true, true, true), 26);
+        assert_eq!(content(true, true, true), 25);
         assert_eq!(content(true, false, true), 28);
         // Tiny terminals keep at least one row of shell, whatever is shown.
         for rows in 1..8 {

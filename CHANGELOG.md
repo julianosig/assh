@@ -20,6 +20,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   each does in a few words; `Esc` closes it without reaching the
   program. The footer is now a single row on the terminal's own
   background, giving the shell two more rows.
+- In a tab, the server's CPU, memory and disk sit above the status row,
+  a blank row apart from the shell, and the status row is the last.
 - The dashboard's footer is set apart by a blank row instead of a line,
   and its keys after `Ctrl+B`, like the box, offer the arrows to change
   tabs; `[` and `]` still work.

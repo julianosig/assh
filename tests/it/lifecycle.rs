@@ -738,9 +738,10 @@ fn the_server_gauges_fill_the_footer_and_go_with_the_last_tab() {
     workspace.wait_text("44/80 GiB");
     let connection = fs::read_to_string(dir.path().join("metrics-connections")).unwrap();
     let pid = connection.lines().next().unwrap().to_string();
-    // The shell sees the row the gauges took: a terminal one line shorter.
+    // The shell sees the rows the gauges took, theirs and the blank one
+    // above: a terminal two lines shorter.
     workspace.send(b"stty size\n");
-    workspace.wait_text("26 120");
+    workspace.wait_text("25 120");
     // The server's last tab ends, and its connection with it, for good.
     workspace.send(b"\x04");
     wait_until(|| history(dir.path()) == "[]");
@@ -859,9 +860,10 @@ fn the_frame_and_the_footer_hide_and_the_choice_is_kept() {
     let dir = fixture("#!/bin/sh\nexec /bin/sh -i\n", false);
     let mut workspace = Workspace::start_mode(dir.path(), true);
     workspace.wait_text(&open_tab(0));
-    // 30 rows: two for the tabs, one for the footer, one for gauges.
+    // 30 rows: two for the tabs, one for the status, one for the gauges
+    // and a blank one above them.
     workspace.send(b"stty size\n");
-    workspace.wait_text("26 120");
+    workspace.wait_text("25 120");
     // Without the footer (and its gauges): the shell runs to the last row.
     // The scroll region the terminal gets says the tab is attached again.
     workspace.send(b"\x02f");
@@ -886,9 +888,9 @@ fn the_frame_and_the_footer_hide_and_the_choice_is_kept() {
     restarted.wait_text("30 120");
     // And the footer comes back on request.
     restarted.send(b"\x02f");
-    restarted.wait_text("\x1b[1;28r");
+    restarted.wait_text("\x1b[1;27r");
     restarted.send(b"stty size\n");
-    restarted.wait_text("28 120");
+    restarted.wait_text("27 120");
     restarted.quit();
 }
 
