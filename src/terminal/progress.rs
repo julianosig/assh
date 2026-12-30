@@ -1,4 +1,5 @@
-//! The box over the middle of the shell that shows how far an upload is.
+//! The box over the middle of the shell that shows how far an upload is,
+//! and how such boxes are framed.
 use crate::{
     i18n::Text,
     remote::upload::Upload,
@@ -40,7 +41,7 @@ pub fn place(rows: u16, cols: u16) -> Option<Rect> {
 }
 
 /// `text` cut and padded to exactly `width` cells.
-fn padded(text: &str, width: usize) -> String {
+pub fn padded(text: &str, width: usize) -> String {
     let cut = fit(text, u16::try_from(width).unwrap_or(u16::MAX));
     let used = text_width(&cut);
     format!("{cut}{}", " ".repeat(width.saturating_sub(used)))
@@ -55,8 +56,6 @@ pub fn lines(text: &Text, upload: &Upload, width: u16) -> Vec<String> {
     // The end of a long name is kept: it holds the extension.
     let room = u16::try_from(inner.saturating_sub(4)).unwrap_or(0);
     let name = fit_end(&upload.name, room.saturating_sub(10));
-    let title = fit(&format!(" {} ", (t.upload_box_title)(&name)), room);
-    let top = format!("┌{title}{}┐", "─".repeat(inner - text_width(&title)));
     let (bar, amount) = {
         let total = upload.total.max(1);
         let done = upload.done.min(upload.total);
@@ -77,12 +76,26 @@ pub fn lines(text: &Text, upload: &Upload, width: u16) -> Vec<String> {
             (t.upload_box_amount)(&human_bytes(done), &human_bytes(upload.total)),
         )
     };
-    vec![
-        top,
-        format!("│{}│", padded(&bar, inner)),
-        format!("│{}│", padded(&format!(" {amount}"), inner)),
-        format!("└{}┘", "─".repeat(inner)),
-    ]
+    framed(
+        &(t.upload_box_title)(&name),
+        vec![padded(&bar, inner), padded(&format!(" {amount}"), inner)],
+        width,
+    )
+}
+
+/// A box `width` cells wide: a border with `title` in it, cut to fit, the
+/// `rows`, each exactly as wide as its inside, and the border closing it.
+pub fn framed(title: &str, rows: Vec<String>, width: u16) -> Vec<String> {
+    let inner = usize::from(width.saturating_sub(2));
+    let room = u16::try_from(inner.saturating_sub(4)).unwrap_or(0);
+    let title = fit(&format!(" {title} "), room);
+    let mut lines = vec![format!(
+        "┌{title}{}┐",
+        "─".repeat(inner - text_width(&title))
+    )];
+    lines.extend(rows.into_iter().map(|row| format!("│{row}│")));
+    lines.push(format!("└{}┘", "─".repeat(inner)));
+    lines
 }
 
 #[cfg(test)]

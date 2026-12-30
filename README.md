@@ -71,7 +71,8 @@ Inside a session, press `Ctrl+B`, let go, then:
 | `t` | Open a server port on your computer |
 | `q` | Quit (sessions keep running) |
 
-The footer always shows the keys that work right now.
+A box in the middle of the screen lists every shortcut while ASSH waits
+for the key; `Esc` closes it.
 
 ## Learn more
 

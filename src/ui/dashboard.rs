@@ -3242,7 +3242,6 @@ mod tests {
         assert!(text.contains("Logs de aplicação"));
         assert!(text.contains("Validação do workspace SSH"));
         assert!(text.contains("Ctrl+B"));
-        assert!(text.contains("rename"));
         export("ssh", terminal.backend().buffer());
     }
 }

@@ -160,7 +160,9 @@ in the form that program had asked for.
 
 ## Keys inside a session
 
-Press `Ctrl+B`, let go, then a key:
+Press `Ctrl+B`, let go, then a key. While ASSH waits for it, a box in the
+middle of the screen lists the shortcuts, one per line; `Esc` closes it
+without sending anything to the program:
 
 | Key | What it does |
 | --- | --- |
@@ -181,7 +183,8 @@ Press `Ctrl+B`, let go, then a key:
 a program uses the kitty keyboard protocol, as Neovim does in terminals
 that support it. The tabs sit on the top row as
 on the dashboard, the current one in bold; hiding them with `h` gives their
-two rows to the shell. The footer always shows the keys that work right now.
+two rows to the shell. The footer is one row on the terminal's own
+background: the server, what is going on, and `Ctrl+B → shortcuts`.
 Running `reset` or `tput init` in a tab keeps the tabs and the footer in
 place: the shell's output never scrolls over them.
 

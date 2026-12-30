@@ -740,7 +740,7 @@ fn the_server_gauges_fill_the_footer_and_go_with_the_last_tab() {
     let pid = connection.lines().next().unwrap().to_string();
     // The shell sees the row the gauges took: a terminal one line shorter.
     workspace.send(b"stty size\n");
-    workspace.wait_text("24 120");
+    workspace.wait_text("26 120");
     // The server's last tab ends, and its connection with it, for good.
     workspace.send(b"\x04");
     wait_until(|| history(dir.path()) == "[]");
@@ -767,14 +767,38 @@ fn the_server_gauges_fill_the_footer_and_go_with_the_last_tab() {
     );
 }
 
+/// `Ctrl+B` shows the shortcuts in a box; `Esc` closes it and never
+/// reaches the program, which it could interrupt.
+#[test]
+fn the_prefix_shows_the_shortcuts_and_escape_closes_them() {
+    let dir = fixture(
+        "#!/bin/sh\nstty raw -echo\nprintf 'READY\\r\\n'\nexec cat > \"$ASSH_TEST_DIR/typed\"\n",
+        false,
+    );
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text(&open_tab(0));
+    workspace.wait_text("READY");
+    workspace.send(b"\x02");
+    workspace.wait_text(" Shortcuts ");
+    workspace.wait_text("Back to the dashboard");
+    workspace.send(b"\x1b");
+    // Closed: the footer asks for the prefix again.
+    workspace.wait_text("Ctrl+B → shortcuts");
+    workspace.send(b"after");
+    let typed = dir.path().join("typed");
+    wait_until(|| fs::read(&typed).is_ok_and(|typed| typed.ends_with(b"after")));
+    assert_eq!(fs::read(&typed).unwrap(), b"after");
+    workspace.quit();
+}
+
 #[test]
 fn the_frame_and_the_footer_hide_and_the_choice_is_kept() {
     let dir = fixture("#!/bin/sh\nexec /bin/sh -i\n", false);
     let mut workspace = Workspace::start_mode(dir.path(), true);
     workspace.wait_text(&open_tab(0));
-    // 30 rows: two for the tabs, three for the footer, one for gauges.
+    // 30 rows: two for the tabs, one for the footer, one for gauges.
     workspace.send(b"stty size\n");
-    workspace.wait_text("24 120");
+    workspace.wait_text("26 120");
     // Without the footer (and its gauges): the shell runs to the last row.
     // The scroll region the terminal gets says the tab is attached again.
     workspace.send(b"\x02f");
@@ -799,9 +823,9 @@ fn the_frame_and_the_footer_hide_and_the_choice_is_kept() {
     restarted.wait_text("30 120");
     // And the footer comes back on request.
     restarted.send(b"\x02f");
-    restarted.wait_text("\x1b[1;26r");
+    restarted.wait_text("\x1b[1;28r");
     restarted.send(b"stty size\n");
-    restarted.wait_text("26 120");
+    restarted.wait_text("28 120");
     restarted.quit();
 }
 

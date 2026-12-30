@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The shortcuts left the footer for a box in the middle of the screen
+  that shows while `Ctrl+B` waits for its key, one per line, with what
+  each does in a few words; `Esc` closes it without reaching the
+  program. The footer is now a single row on the terminal's own
+  background, giving the shell two more rows.
+
 ## [0.1.6] - 2026-12-29
 
 ### Changed

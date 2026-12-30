@@ -128,15 +128,12 @@ fn show_overlay(
     overlay: &mut Option<Overlay>,
     footer: &crate::terminal::footer::Footer,
     screen: &vt100::Screen,
-    text: &Text,
-    upload: &crate::remote::upload::Upload,
+    wanted: Option<(crate::terminal::progress::Rect, Vec<String>)>,
     output: &mut Vec<u8>,
 ) -> Result<()> {
-    // The terminal's size now, which may have changed since the tab opened.
-    let Some(rect) = crate::terminal::progress::place(footer.content_rows(), footer.cols()) else {
+    let Some((rect, lines)) = wanted else {
         return erase(overlay, footer, screen, output);
     };
-    let lines = crate::terminal::progress::lines(text, upload, rect.width);
     if overlay
         .as_ref()
         .is_some_and(|drawn| drawn.rect == rect && drawn.lines == lines)
@@ -150,6 +147,24 @@ fn show_overlay(
         *overlay = Some(Overlay { rect, lines });
     }
     Ok(())
+}
+
+/// The upload box for the upload under way, placed for the terminal's size
+/// now, once it has run long enough to show; at once when a box is already
+/// drawn, as it moves on to the next file.
+fn upload_box(
+    text: &Text,
+    footer: &crate::terminal::footer::Footer,
+    uploading: Option<&Progress>,
+    drawn: bool,
+) -> Option<(crate::terminal::progress::Rect, Vec<String>)> {
+    let upload = uploading?.snapshot()?;
+    if !drawn && upload.started.elapsed() < crate::terminal::progress::SHOW_AFTER {
+        return None;
+    }
+    let rect = crate::terminal::progress::place(footer.content_rows(), footer.cols())?;
+    let lines = crate::terminal::progress::lines(text, &upload, rect.width);
+    Some((rect, lines))
 }
 
 /// The open tabs as the top frame lists them, and which one this is.
@@ -523,20 +538,18 @@ async fn run_inner(
                 prefix,
                 &mut output,
             )?;
-            if let Some(upload) = uploading.as_ref().and_then(|progress| progress.snapshot())
-                // Once shown, it moves on to the next file at once.
-                && (overlay.is_some()
-                    || upload.started.elapsed() >= crate::terminal::progress::SHOW_AFTER)
-            {
-                show_overlay(
-                    &mut overlay,
-                    &footer,
-                    session.parser.screen(),
-                    text,
-                    &upload,
-                    &mut output,
-                )?;
-            }
+            let wanted = if prefix {
+                crate::terminal::shortcuts::layout(text, footer.content_rows(), footer.cols())
+            } else {
+                upload_box(text, &footer, uploading.as_deref(), overlay.is_some())
+            };
+            show_overlay(
+                &mut overlay,
+                &footer,
+                session.parser.screen(),
+                wanted,
+                &mut output,
+            )?;
         }
         // Every wait below races the lock deadline, so neither a terminal
         // that stopped reading nor a silent keyboard can postpone the lock.
@@ -855,11 +868,29 @@ async fn run_inner(
                 footer.invalidate();
                 continue;
             }
-            // An Escape after the prefix ends the shortcut unused: it may
-            // open a paste, which is read below as one.
+            // The key after the prefix, whatever it does, closes the box of
+            // shortcuts first: a prompt or a download may take a while
+            // before the next drawing.
+            if prefix && overlay.is_some() {
+                erase(&mut overlay, &footer, session.parser.screen(), &mut output)?;
+                if !show(&display, &output, idle).await? {
+                    queue.push_front(byte);
+                    leave_unread(&mut queue, &mut paste);
+                    publish(&paste_state, &mut paste_shared, &paste, skipping.as_ref());
+                    return Ok(Exit::Locked);
+                }
+                output.clear();
+            }
+            // An Escape after the prefix ends the shortcut unused. Alone, it
+            // only closes the box, and never reaches the program, which it
+            // would interrupt; with more after it, it may open a paste,
+            // which is read below as one.
             if prefix && byte == 0x1b {
                 prefix = false;
                 footer.invalidate();
+                if queue.is_empty() {
+                    continue;
+                }
             }
             if prefix {
                 idle.touch();
@@ -2605,24 +2636,13 @@ mod tests {
         let text = crate::i18n::Lang::En.text();
         let mut footer = crate::terminal::footer::Footer::new(120, 30, text);
         let screen = crate::terminal::parser::new_parser(footer.content_rows(), 120);
-        let upload = crate::remote::upload::Upload {
-            name: "file".into(),
-            done: 1,
-            total: 2,
-            started: Instant::now(),
-        };
+        let progress = Progress::default();
+        progress.start("file", 2);
         let mut overlay = None;
         let mut output = Vec::new();
         footer.resize(60, 30);
-        show_overlay(
-            &mut overlay,
-            &footer,
-            screen.screen(),
-            text,
-            &upload,
-            &mut output,
-        )
-        .unwrap();
+        let wanted = upload_box(text, &footer, Some(&progress), true);
+        show_overlay(&mut overlay, &footer, screen.screen(), wanted, &mut output).unwrap();
         let rect = overlay.unwrap().rect;
         assert!(rect.left + rect.width <= 60);
     }

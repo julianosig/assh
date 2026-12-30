@@ -200,7 +200,7 @@ mod tests {
             !view.active(),
             "header wheel must not reach the application"
         );
-        view.mouse(b"\x1b[<64;10;14M", p.screen(), &f);
+        view.mouse(b"\x1b[<64;10;15M", p.screen(), &f);
         assert!(
             !view.active(),
             "footer wheel must not reach the application"

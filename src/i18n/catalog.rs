@@ -25,9 +25,6 @@ pub struct Keys {
     pub select: &'static str,
     /// ← and → on the dashboard: from one column to the next.
     pub columns: &'static str,
-    /// Show or hide the tab frame, and the footer, of the attached terminal.
-    pub header: &'static str,
-    pub footer: &'static str,
     pub open_ssh: &'static str,
     pub mirror_port: &'static str,
     pub reload: &'static str,
@@ -50,14 +47,6 @@ pub struct Keys {
     pub tunnel: &'static str,
     pub tabs: &'static str,
     pub on_off: &'static str,
-    pub reconnect_short: &'static str,
-    // The attached terminal.
-    pub switch: &'static str,
-    pub rename: &'static str,
-    pub rename_short: &'static str,
-    pub paste: &'static str,
-    pub download: &'static str,
-    pub select_short: &'static str,
     pub language: &'static str,
 }
 
@@ -164,8 +153,8 @@ pub struct Term {
     pub metrics_disk: &'static str,
     pub prefix_hint: &'static str,
     pub prefix_active: &'static str,
-    pub tabs_title: &'static str,
-    pub session_title: &'static str,
+    /// The box of shortcuts shown while the prefix is on.
+    pub shortcuts: Shortcuts,
     pub active: &'static str,
     pub resumed: &'static str,
     pub reconnecting: &'static str,
@@ -470,4 +459,25 @@ pub struct Cli {
     pub check_summary: fn(usize, usize) -> String,
     pub check_ssh_config: fn(&str) -> String,
     pub check_no_network: &'static str,
+}
+
+/// The box of shortcuts the attached terminal shows after `Ctrl+B`: what
+/// each key does, in a few plain words.
+pub struct Shortcuts {
+    pub title: &'static str,
+    pub dashboard: &'static str,
+    pub switch: &'static str,
+    pub open: &'static str,
+    pub rename: &'static str,
+    pub header: &'static str,
+    pub footer: &'static str,
+    pub paste: &'static str,
+    pub download: &'static str,
+    pub tunnel: &'static str,
+    pub select: &'static str,
+    pub reconnect: &'static str,
+    pub quit: &'static str,
+    /// `Ctrl+B` again.
+    pub prefix: &'static str,
+    pub close: &'static str,
 }

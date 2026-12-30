@@ -1,5 +1,5 @@
 //! Reserve help rows while forwarding the original terminal protocols.
-use crate::hints::{self, Row};
+
 use crate::i18n::Text;
 use crate::terminal::gauges;
 use crate::terminal::status::{Notice, Tone};
@@ -723,18 +723,18 @@ impl Footer {
         // The header is drawn even when the footer is hidden, and the other
         // way round.
         self.draw_header(host, out)?;
-        // The gauges take the last row, so status, keys and prompts stay
-        // where they always are.
+        // The gauges take the last row, so status and prompts stay where
+        // they always are.
         let gauges = self.gauges_row && self.chrome.footer && self.rows >= GAUGES_MIN_ROWS;
-        let help = height.saturating_sub(u16::from(gauges));
+        let status_rows = height.saturating_sub(u16::from(gauges));
         for offset in 0..height {
             write!(
                 out,
                 "\x1b[{};1H\x1b[0;38;5;252m\x1b[2K",
                 self.header_rows() + self.content_rows() + offset + 1
             )?;
-            if offset < help {
-                self.draw_help_row(offset, help, host, status, prefix, out)?;
+            if offset < status_rows {
+                self.draw_status_row(host, status, prefix, out)?;
             } else {
                 let width = usize::from(self.cols.saturating_sub(1));
                 out.write_all(gauges::row(&self.gauges, self.text, width).as_bytes())?;
@@ -890,75 +890,39 @@ impl Footer {
         out.write_all(b"\x1b[0;38;5;252m")?;
         Ok(())
     }
-    fn draw_help_row(
+    /// The status row: the host, what is going on, and how to get the
+    /// shortcuts.
+    fn draw_status_row(
         &self,
-        row: u16,
-        height: u16,
         host: &str,
         status: &Notice,
         prefix: bool,
         out: &mut impl Write,
     ) -> io::Result<()> {
         let width = self.cols.saturating_sub(1);
-        if row == 0 {
-            let guide = format!(
-                " {} ",
-                if prefix {
-                    self.text.term.prefix_active
-                } else {
-                    self.text.term.prefix_hint
-                }
-            );
-            let guide = guide.as_str();
-            let remaining = usize::from(width).saturating_sub(text_width(guide) + 1);
-            let left = fit(&format!(" ● {host}  ·  {}", status.text), remaining as u16);
-            let color = match status.tone {
-                Tone::Error => 210,
-                Tone::Busy => 221,
-                Tone::Ok => 114,
-            };
-            write!(
-                out,
-                "\x1b[38;5;{color}m{}{}\x1b[1;38;5;159;48;5;24m{}",
-                left,
-                " ".repeat(
-                    usize::from(width).saturating_sub(text_width(&left) + text_width(guide))
-                ),
-                fit(guide, width)
-            )?;
-            return Ok(());
-        }
-        let rows = if height >= 3 {
-            help_rows(self.text)
-        } else {
-            vec![essential_rows(self.text)]
-        };
-        let lines = hints::flow(&rows, usize::from(width));
-        let Some(line) = lines.into_iter().nth(usize::from(row) - 1) else {
-            return Ok(());
-        };
-        // Tabs in the colour the dashboard gives sessions, actions in cyan.
-        let color = if row == 1 { 141 } else { 81 };
-        out.write_all(b" ")?;
-        if !line.title.is_empty() {
-            write!(
-                out,
-                "\x1b[1;38;5;{color}m{}\x1b[22;38;5;252m{}",
-                line.title,
-                hints::GAP
-            )?;
-        }
-        for (index, cell) in line.cells.iter().enumerate() {
-            if index > 0 {
-                out.write_all(hints::GAP.as_bytes())?;
+        let guide = format!(
+            " {} ",
+            if prefix {
+                self.text.term.prefix_active
+            } else {
+                self.text.term.prefix_hint
             }
-            write!(
-                out,
-                "\x1b[1;38;5;{color}m{}\x1b[22;38;5;252m {}",
-                cell.key, cell.label
-            )?;
-        }
-        Ok(())
+        );
+        let guide = guide.as_str();
+        let remaining = usize::from(width).saturating_sub(text_width(guide) + 1);
+        let left = fit(&format!(" ● {host}  ·  {}", status.text), remaining as u16);
+        let color = match status.tone {
+            Tone::Error => 210,
+            Tone::Busy => 221,
+            Tone::Ok => 114,
+        };
+        write!(
+            out,
+            "\x1b[38;5;{color}m{}{}\x1b[1;38;5;159;48;5;24m{}",
+            left,
+            " ".repeat(usize::from(width).saturating_sub(text_width(&left) + text_width(guide))),
+            fit(guide, width)
+        )
     }
     /// Translate terminal replies/mouse positions from the physical viewport.
     pub fn input(&self, bytes: &[u8]) -> Option<Vec<u8>> {
@@ -1023,77 +987,6 @@ impl Footer {
 /// The two help rows of a full footer, from the most to the least
 /// descriptive labels. The first hints of each row are the ones kept when
 /// the terminal is too narrow for all of them.
-fn help_rows(text: &Text) -> Vec<Vec<Row<'_>>> {
-    let (t, k) = (&text.term, &text.keys);
-    let long = vec![
-        Row {
-            title: t.tabs_title,
-            hints: vec![
-                ("d", k.dashboard),
-                ("[ ]", k.switch),
-                ("0-99", k.open),
-                (",", k.rename),
-                ("h", k.header),
-                ("f", k.footer),
-            ],
-        },
-        Row {
-            title: t.session_title,
-            hints: vec![
-                ("p", k.paste),
-                ("g", k.download),
-                ("t", k.mirror_port),
-                ("m", k.select),
-                ("r", k.reconnect),
-                ("q", k.quit),
-            ],
-        },
-    ];
-    let short = |tabs, session| {
-        vec![
-            Row {
-                title: tabs,
-                hints: vec![
-                    ("d", k.dashboard),
-                    ("[ ]", k.switch),
-                    ("0-99", k.open),
-                    (",", k.rename_short),
-                    ("h", k.header),
-                    ("f", k.footer),
-                ],
-            },
-            Row {
-                title: session,
-                hints: vec![
-                    ("p", k.paste),
-                    ("g", k.download),
-                    ("t", k.tunnel),
-                    ("m", k.select_short),
-                    ("r", k.reconnect_short),
-                    ("q", k.quit),
-                ],
-            },
-        ]
-    };
-    vec![long, short(t.tabs_title, t.session_title), short("", "")]
-}
-
-/// The single help row of a terminal too short for both.
-fn essential_rows(text: &Text) -> Vec<Row<'_>> {
-    let k = &text.keys;
-    vec![Row {
-        title: "",
-        hints: vec![
-            ("d", k.dashboard),
-            ("p", k.paste),
-            ("[ ]", k.tabs),
-            ("t", k.tunnel),
-            ("r", k.reconnect_short),
-            ("q", k.quit),
-        ],
-    }]
-}
-
 /// Which parts of the attached terminal's frame are shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Chrome {
@@ -1130,7 +1023,8 @@ fn footer_rows(rows: u16, gauges: bool, chrome: Chrome) -> u16 {
     if !chrome.footer {
         return 0;
     }
-    3.min(rows.saturating_sub(2)) + u16::from(gauges && rows >= GAUGES_MIN_ROWS)
+    // The status row: the shortcuts show in a box while the prefix is on.
+    1.min(rows.saturating_sub(2)) + u16::from(gauges && rows >= GAUGES_MIN_ROWS)
 }
 pub fn content_rows(rows: u16, gauges: bool, chrome: Chrome) -> u16 {
     rows.saturating_sub(header_rows(rows, chrome) + footer_rows(rows, gauges, chrome))
@@ -1693,14 +1587,14 @@ mod tests {
         );
         assert!(p.screen().contents().contains("MAIN VIEW"));
         assert!(p.screen().rows(0, 90).next().unwrap().contains(" 0 eveo  "));
-        assert!(p.screen().rows(0, 90).nth(12).unwrap().contains("Ctrl+B"));
+        assert!(p.screen().rows(0, 90).nth(14).unwrap().contains("Ctrl+B"));
         let mut view = l.screen().clone();
         view.set_scrollback(1);
         let mut out = Vec::new();
         f.paint_view(&view, true, &mut out).unwrap();
         p.process(&out);
         assert!(p.screen().rows(0, 90).next().unwrap().contains(" 0 eveo  "));
-        assert!(p.screen().rows(0, 90).nth(12).unwrap().contains("Ctrl+B"));
+        assert!(p.screen().rows(0, 90).nth(14).unwrap().contains("Ctrl+B"));
         let mut out = Vec::new();
         f.select_locally(true, l.screen(), &mut out).unwrap();
         p.process(&out);
@@ -1765,66 +1659,55 @@ mod tests {
         physical.process(&output);
         physical.screen().rows(0, cols).collect()
     }
+    /// The footer is the status row alone, on the terminal's own
+    /// background: the shortcuts show in a box while the prefix is on.
     #[test]
-    fn help_rows_keep_the_most_useful_keys_as_the_terminal_shrinks() {
+    fn the_footer_is_one_status_row_on_the_terminals_background() {
         for lang in Lang::ALL {
             let t = lang.text();
-            // Wide enough: both groups, titled, with every key.
-            for cols in [80, 90, 120, 200] {
-                let rows = drawn(cols, 24, "dev", lang);
-                let (tabs, session) = (&rows[22], &rows[23]);
-                assert!(tabs.contains(t.term.tabs_title), "{cols}: {tabs:?}");
-                assert!(
-                    session.contains(t.term.session_title),
-                    "{cols}: {session:?}"
-                );
-                for key in [" d ", "[ ]", "0-99", " , "] {
-                    assert!(tabs.contains(key), "{cols}: {key:?} in {tabs:?}");
-                }
-                // The frame's keys come last and are there once there is room.
-                if cols >= 120 {
-                    for (key, label) in [(" h ", t.keys.header), (" f ", t.keys.footer)] {
-                        assert!(tabs.contains(key), "{cols}: {key:?} in {tabs:?}");
-                        assert!(tabs.contains(label), "{cols}: {label:?} in {tabs:?}");
-                    }
-                }
-                for key in [" p ", " g ", " t ", " m ", " r ", " q "] {
-                    assert!(session.contains(key), "{cols}: {key:?} in {session:?}");
-                }
+            let mut footer = Footer::new(80, 24, t);
+            assert_eq!(footer.content_rows(), 21);
+            let logical = crate::terminal::parser::new_parser(footer.content_rows(), 80);
+            let mut physical = crate::terminal::parser::new_parser(24, 80);
+            let mut output = vec![];
+            footer.reserve(logical.screen(), &mut output).unwrap();
+            footer
+                .draw(
+                    logical.screen(),
+                    "dev",
+                    &Notice::ok("ok"),
+                    false,
+                    &mut output,
+                )
+                .unwrap();
+            physical.process(&output);
+            let screen = physical.screen();
+            let status: String = screen.rows(0, 80).nth(23).unwrap();
+            assert!(status.contains("dev") && status.contains(t.term.prefix_hint));
+            for col in 0..10 {
+                let cell = screen.cell(23, col).unwrap();
+                assert_eq!(cell.bgcolor(), vt100::Color::Default, "{lang:?} {col}");
             }
-            // Narrow: the dashboard key and the transfer keys survive;
-            // quitting stays reachable through the dashboard.
-            for cols in [40, 50, 60] {
-                let rows = drawn(cols, 24, "dev", lang);
-                assert!(rows[22].contains("d "), "{cols}: {:?}", rows[22]);
-                for key in ["p ", " g ", " t "] {
-                    assert!(rows[23].contains(key), "{cols}: {key:?} in {:?}", rows[23]);
-                }
-            }
-            // Two footer rows: the status line plus one row of essentials.
-            let rows = drawn(80, 4, "dev", lang);
-            assert!(rows[2].contains("dev"), "{:?}", rows[2]);
-            for key in ["d ", " p ", "[ ]", " t ", " r ", " q "] {
-                assert!(rows[3].contains(key), "{key:?} in {:?}", rows[3]);
-            }
-            // One footer row: only the status line, never a clipped help row.
-            let rows = drawn(80, 3, "dev", lang);
-            assert!(rows[2].contains("dev") && rows[2].contains("Ctrl+B"));
+            // Smaller, still only the status row.
+            assert!(drawn(80, 3, "dev", lang)[2].contains("dev"));
         }
     }
     #[test]
     fn frame_and_prefix_chip_are_translated() {
         let english = drawn(80, 24, "dev", Lang::En);
         assert!(english[0].starts_with(" 0 dev"), "{:?}", english[0]);
-        assert!(english[21].contains("Ctrl+B → key"), "{:?}", english[21]);
+        assert!(
+            english[23].contains("Ctrl+B → shortcuts"),
+            "{:?}",
+            english[23]
+        );
         let portuguese = drawn(80, 24, "dev", Lang::PtBr);
         assert!(portuguese[0].starts_with(" 0 dev"), "{:?}", portuguese[0]);
         assert!(
-            portuguese[21].contains("Ctrl+B → tecla"),
+            portuguese[23].contains("Ctrl+B → atalhos"),
             "{:?}",
-            portuguese[21]
+            portuguese[23]
         );
-        assert!(portuguese[23].contains("q sair"), "{:?}", portuguese[23]);
     }
     #[test]
     fn footer_never_writes_past_the_last_column() {
@@ -1863,7 +1746,7 @@ mod tests {
         for i in 0..70 {
             feed(&mut f, &mut l, &mut p, format!("linha {i}\r\n").as_bytes());
         }
-        assert!(p.screen().rows(0, 90).nth(12).unwrap().contains("Ctrl+B"));
+        assert!(p.screen().rows(0, 90).nth(14).unwrap().contains("Ctrl+B"));
         feed(
             &mut f,
             &mut l,
@@ -1873,13 +1756,13 @@ mod tests {
         assert!(
             p.screen()
                 .rows(0, 90)
-                .nth(11)
+                .nth(13)
                 .unwrap()
                 .contains("FULLSCREEN")
         );
-        assert!(p.screen().rows(0, 90).nth(14).unwrap().contains("q quit"));
+        assert!(p.screen().rows(0, 90).nth(14).unwrap().contains("Ctrl+B"));
         feed(&mut f, &mut l, &mut p, b"\x1b[?1049l");
-        assert!(p.screen().rows(0, 90).nth(14).unwrap().contains("q quit"));
+        assert!(p.screen().rows(0, 90).nth(14).unwrap().contains("Ctrl+B"));
     }
     #[test]
     fn remote_saved_cursor_and_wrap_are_preserved() {
@@ -2458,10 +2341,10 @@ mod tests {
         assert_eq!(rows[1], "");
         assert!(rows[2].starts_with("shell"));
         assert_eq!(f.input(b"\x1b[4;10R").unwrap(), b"\x1b[2;10R");
-        assert_eq!(f.input(b"\x1b[8;15;90t").unwrap(), b"\x1b[8;10;90t");
+        assert_eq!(f.input(b"\x1b[8;15;90t").unwrap(), b"\x1b[8;12;90t");
         assert_eq!(f.input(b"\x1b[<0;10;4M").unwrap(), b"\x1b[<0;10;2M");
         assert!(f.input(b"\x1b[<0;10;2M").is_none());
-        assert!(f.input(b"\x1b[<0;10;14M").is_none());
+        assert!(f.input(b"\x1b[<0;10;15M").is_none());
         f.rename_current("Produção".into());
         feed(&mut f, &mut l, &mut p, b"\x1b[2J");
         assert!(p.screen().rows(0, 90).next().unwrap().contains("Produção"));
@@ -2477,12 +2360,12 @@ mod tests {
             }
             f.content_rows()
         };
-        assert_eq!(content(true, true, false), 25);
-        assert_eq!(content(false, true, false), 27);
+        assert_eq!(content(true, true, false), 27);
+        assert_eq!(content(false, true, false), 29);
         assert_eq!(content(true, false, false), 28);
         assert_eq!(content(false, false, false), 30);
         // The gauges belong to the footer and go with it.
-        assert_eq!(content(true, true, true), 24);
+        assert_eq!(content(true, true, true), 26);
         assert_eq!(content(true, false, true), 28);
         // Tiny terminals keep at least one row of shell, whatever is shown.
         for rows in 1..8 {
