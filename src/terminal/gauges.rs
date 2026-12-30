@@ -12,8 +12,8 @@ pub struct View {
     pub stale: bool,
 }
 
-/// Colours, as the rest of the footer uses them.
-const BACKGROUND: u8 = 235;
+/// Colours, as the rest of the footer uses them, on the terminal's own
+/// background.
 const LABEL: u8 = 110;
 const VALUE: u8 = 252;
 const TRACK: u8 = 238;
@@ -82,7 +82,7 @@ fn bar(share: u16, cells: usize, colour: u8) -> String {
         used += 1;
     }
     format!(
-        "\x1b[38;5;{colour};48;5;{TRACK}m{drawn}{}\x1b[48;5;{BACKGROUND}m",
+        "\x1b[38;5;{colour};48;5;{TRACK}m{drawn}{}\x1b[49m",
         " ".repeat(cells - used)
     )
 }

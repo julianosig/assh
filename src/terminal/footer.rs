@@ -131,7 +131,7 @@ impl Footer {
         }
         write!(
             out,
-            "\x1b[?25l\x1b[?6l\x1b]8;;\x1b\\\x1b[{};1H\x1b[0;48;5;235;38;5;252m\x1b[2K{}\x1b[0m",
+            "\x1b[?25l\x1b[?6l\x1b]8;;\x1b\\\x1b[{};1H\x1b[0;38;5;252m\x1b[2K{}\x1b[0m",
             self.rows,
             gauges::row(
                 &self.gauges,
@@ -719,7 +719,7 @@ impl Footer {
             return Ok(());
         }
         self.plain_text(out)?;
-        out.write_all(b"\x1b[?25l\x1b[?6l\x1b]8;;\x1b\\\x1b[0m\x1b[48;5;236m\x1b[38;5;252m")?;
+        out.write_all(b"\x1b[?25l\x1b[?6l\x1b]8;;\x1b\\\x1b[0;38;5;252m")?;
         // The header is drawn even when the footer is hidden, and the other
         // way round.
         self.draw_header(host, out)?;
@@ -730,7 +730,7 @@ impl Footer {
         for offset in 0..height {
             write!(
                 out,
-                "\x1b[{};1H\x1b[0;48;5;235;38;5;252m\x1b[2K",
+                "\x1b[{};1H\x1b[0;38;5;252m\x1b[2K",
                 self.header_rows() + self.content_rows() + offset + 1
             )?;
             if offset < help {
@@ -758,7 +758,7 @@ impl Footer {
         write!(
             out,
             // A hyperlink the shell left open must not take the prompt in.
-            "\x1b[?6l\x1b]8;;\x1b\\\x1b[0m\x1b[48;5;236m\x1b[38;5;252m\x1b[{};1H\x1b[2K{}\x1b[?25h",
+            "\x1b[?6l\x1b]8;;\x1b\\\x1b[0;38;5;252m\x1b[{};1H\x1b[2K{}\x1b[?25h",
             self.prompt_row(),
             line
         )?;
@@ -887,7 +887,7 @@ impl Footer {
             out.write_all(b"\x1b[2;1H\x1b[0m\x1b[2K")?;
         }
         // The footer is drawn next, in its own colours.
-        out.write_all(b"\x1b[0m\x1b[48;5;236m\x1b[38;5;252m")?;
+        out.write_all(b"\x1b[0;38;5;252m")?;
         Ok(())
     }
     fn draw_help_row(
