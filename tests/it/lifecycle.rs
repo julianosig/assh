@@ -834,6 +834,9 @@ fn the_arrows_after_the_prefix_choose_the_tab_enter_opens() {
     workspace.wait_text(" Shortcuts ");
     workspace.send(b"\x1b[C");
     workspace.wait_text("← 0 ");
+    // A report the terminal sends by itself, as when the mouse moves over
+    // a program that follows it, leaves the choice.
+    workspace.send(b"\x1b[<35;10;5M");
     workspace.send(b"\r");
     workspace.send(b"two\r");
     wait_until(|| typed_in(0).contains("two"));
@@ -842,7 +845,11 @@ fn the_arrows_after_the_prefix_choose_the_tab_enter_opens() {
     workspace.wait_text(&open_tab(1));
     workspace.send(b"three\r");
     wait_until(|| typed_in(1).contains("three"));
-    assert_eq!(typed_in(1), "three\n");
+    let tab = typed_in(1);
+    assert!(
+        tab.ends_with("three\n") && !tab.contains("[C") && !tab.contains("two"),
+        "{tab:?}"
+    );
     assert_eq!(typed_in(0), "one\ntwo\n");
     workspace.quit();
 }

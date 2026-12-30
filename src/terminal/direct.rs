@@ -867,15 +867,17 @@ async fn run_inner(
             }
             // A tab chosen with the arrows: more arrows move the choice, Enter
             // opens it and Esc gives up. Any other key gives up too, and goes
-            // on as it would have.
+            // on as it would have; a report the terminal sends by itself, a
+            // mouse's or the cursor's, goes on and leaves the choice. The
+            // rest of a sequence already begun is gathered as usual.
             if let Some(picked) = picking
                 && paste.is_idle()
             {
-                idle.touch();
                 if byte == 0x1b {
                     if let Some((key, length)) = arrow(queue.make_contiguous()) {
                         queue.drain(..length);
                         if !key.released {
+                            idle.touch();
                             picking = Some(step_tab(picked, key.forward, titles_len));
                             footer.set_picked(picking);
                         }
@@ -892,28 +894,40 @@ async fn run_inner(
                             continue;
                         }
                         owe_release(&mut unreleased, pressed);
-                        byte = pressed;
-                    } else if queue.is_empty() {
-                        // A lone Esc: never the program's.
+                        idle.touch();
+                        picking = None;
+                        footer.set_picked(None);
+                        if pressed == b'\r' && picked != tab_index {
+                            return Ok(Exit::Select {
+                                tab: picked,
+                                typed_enter: true,
+                                rest: queue.drain(..).collect(),
+                            });
+                        }
+                        continue;
+                    }
+                    // A lone Esc: never the program's.
+                    if queue.is_empty() {
+                        idle.touch();
                         picking = None;
                         footer.set_picked(None);
                         continue;
                     }
                 }
-                picking = None;
-                footer.set_picked(None);
-                if byte == b'\r' {
-                    if picked != tab_index {
-                        return Ok(Exit::Select {
-                            tab: picked,
-                            typed_enter: true,
-                            rest: queue.drain(..).collect(),
-                        });
+                if !(byte == 0x1b && is_report(queue.make_contiguous())) {
+                    picking = None;
+                    footer.set_picked(None);
+                    if byte == b'\r' {
+                        idle.touch();
+                        if picked != tab_index {
+                            return Ok(Exit::Select {
+                                tab: picked,
+                                typed_enter: true,
+                                rest: queue.drain(..).collect(),
+                            });
+                        }
+                        continue;
                     }
-                    continue;
-                }
-                if byte == 0x1b && queue.is_empty() {
-                    continue;
                 }
             }
             if paste.is_idle() && PREFIX_BYTES.contains(&byte) && !prefix {
@@ -2224,6 +2238,25 @@ fn arrow(bytes: &[u8]) -> Option<(Arrow, usize)> {
     }
 }
 
+/// Whether the sequence an Escape starts, with `rest` after it, is a report
+/// the terminal sends by itself, a mouse's, the cursor's or the focus', and
+/// not a key.
+fn is_report(rest: &[u8]) -> bool {
+    let mut replies = Replies::default();
+    if replies.key_ends(0x1b) {
+        return false;
+    }
+    for &byte in rest.iter().take(64) {
+        if replies.key_ends(byte) {
+            return false;
+        }
+        if replies.state == ReplyState::Ground {
+            return true;
+        }
+    }
+    false
+}
+
 /// The tab after `current`, or before it, among `count`, round the ends.
 pub(crate) fn step_tab(current: usize, forward: bool, count: usize) -> usize {
     if count == 0 {
@@ -3055,6 +3088,12 @@ mod tests {
         for other in [&b"[A"[..], b"[200~", b"[2C", b"[", b"O", b"[27u", b""] {
             assert_eq!(arrow(other), None, "{other:?}");
         }
+        assert!(is_report(b"[<35;10;5M"));
+        assert!(is_report(b"[12;40R"));
+        assert!(is_report(b"[I"));
+        assert!(!is_report(b"[A"));
+        assert!(!is_report(b"x"));
+        assert!(!is_report(b"[<35;10"));
         assert_eq!(step_tab(0, true, 3), 1);
         assert_eq!(step_tab(2, true, 3), 0);
         assert_eq!(step_tab(0, false, 3), 2);
