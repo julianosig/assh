@@ -367,8 +367,10 @@ fn header(app: &App, frame: &mut Frame, area: Rect) {
         return;
     }
     // The open tab, or the selected one while the sessions have the arrows.
-    let marked =
-        app.active.or((app.focus == Column::Sessions)
+    let marked = app
+        .picked()
+        .or(app.active)
+        .or((app.focus == Column::Sessions)
             .then(|| app.selected_session.min(app.sessions.len() - 1)));
     let tabs = app
         .sessions
@@ -813,7 +815,12 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
                 },
                 Row {
                     title: "",
-                    hints: vec![("[ ]", k.switch_tab), ("0–99", k.open_tab), ("q", k.quit)],
+                    hints: vec![
+                        ("[ ]", k.switch_tab),
+                        ("← →", k.choose_tab),
+                        ("0–99", k.open_tab),
+                        ("q", k.quit),
+                    ],
                 },
             ]],
             vec![AMBER, AMBER],
@@ -887,7 +894,18 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
         .filter(|_| failed)
         .and_then(|i| app.sessions.get(i))
         .map(|s| safe_text(&s.status.text(app.text)));
-    let notice = if app.prefix && !dialog {
+    // The tab chosen with the arrows, named: the tabs are not always shown.
+    let pick = app.picked().filter(|_| !dialog).map(|i| {
+        let title = fit(app.sessions[i].saved.display_title(), 24);
+        format!(
+            "← {i} {} → · {}",
+            safe_text(&title),
+            app.text.term.pick_hint
+        )
+    });
+    let notice = if let Some(pick) = &pick {
+        pick
+    } else if app.prefix && !dialog {
         t.prefix_notice
     } else if !app.message.is_empty() {
         &app.message
@@ -1486,6 +1504,7 @@ mod tests {
             active: None,
             prefix: false,
             prefix_byte: 0,
+            tab_pick: None,
             direct_requested: false,
             message: "NOTICE".into(),
             text: Lang::En.text(),
@@ -1602,6 +1621,7 @@ mod tests {
             active: None,
             prefix: false,
             prefix_byte: 0,
+            tab_pick: None,
             direct_requested: false,
             message: String::new(),
             text: Lang::En.text(),
@@ -1925,6 +1945,7 @@ mod tests {
             active: None,
             prefix: false,
             prefix_byte: 0,
+            tab_pick: None,
             direct_requested: false,
             message: String::new(),
             text: Lang::En.text(),
@@ -2673,6 +2694,7 @@ mod tests {
             active: None,
             prefix: false,
             prefix_byte: 0,
+            tab_pick: None,
             direct_requested: false,
             message: "Mirror saved.".into(),
             text: Lang::En.text(),
@@ -2757,6 +2779,7 @@ mod tests {
             active: None,
             prefix: false,
             prefix_byte: 0,
+            tab_pick: None,
             direct_requested: false,
             message: String::new(),
             text: Lang::En.text(),
@@ -2942,6 +2965,7 @@ mod tests {
                 active: Some(2),
                 prefix: false,
                 prefix_byte: 0,
+                tab_pick: None,
                 direct_requested: false,
                 message: String::new(),
                 text,
@@ -3036,6 +3060,7 @@ mod tests {
             active: Some(1),
             prefix: false,
             prefix_byte: 0,
+            tab_pick: None,
             direct_requested: true,
             message: String::new(),
             text: Lang::En.text(),

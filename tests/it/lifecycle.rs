@@ -791,6 +791,62 @@ fn the_prefix_shows_the_shortcuts_and_escape_closes_them() {
     workspace.quit();
 }
 
+/// After the prefix the arrows choose a tab and Enter opens it; with one
+/// tab they do nothing. Neither the arrows nor that Enter reach a shell.
+#[test]
+fn the_arrows_after_the_prefix_choose_the_tab_enter_opens() {
+    let dir = fixture(
+        "#!/bin/sh\nfor a; do last=$a; done; name=${last##* }\nprintf 'READY\\r\\n'\nexec cat > \"$ASSH_TEST_DIR/typed-$name\"\n",
+        false,
+    );
+    // Tab 0 is the one the workspace starts with; tab 1 has any other name.
+    let typed_in = |tab: usize| {
+        let mut text = String::new();
+        for entry in fs::read_dir(dir.path()).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().into_string().unwrap();
+            let Some(shell) = name.strip_prefix("typed-") else {
+                continue;
+            };
+            if (shell == "named-session") == (tab == 0) {
+                text += &fs::read_to_string(entry.path()).unwrap_or_default();
+            }
+        }
+        text
+    };
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text(&open_tab(0));
+    workspace.wait_text("READY");
+    // One tab: the arrow closes the shortcuts and does nothing else.
+    workspace.send(b"\x02");
+    workspace.wait_text(" Shortcuts ");
+    workspace.send(b"\x1b[C");
+    workspace.wait_text("Ctrl+B → shortcuts");
+    workspace.send(b"one\r");
+    wait_until(|| typed_in(0).contains("one"));
+    workspace.send(b"\x02d");
+    workspace.wait_text("tab saved");
+    workspace.send(b"n");
+    workspace.wait_text(&open_tab(1));
+    workspace.wait_text("READY");
+    // Two tabs: from tab 1, right goes round to tab 0, which Enter opens.
+    workspace.send(b"\x02");
+    workspace.wait_text(" Shortcuts ");
+    workspace.send(b"\x1b[C");
+    workspace.wait_text("← 0 ");
+    workspace.send(b"\r");
+    workspace.send(b"two\r");
+    wait_until(|| typed_in(0).contains("two"));
+    // Back on tab 1, what it was typed shows that nothing reached it.
+    workspace.send(b"\x021");
+    workspace.wait_text(&open_tab(1));
+    workspace.send(b"three\r");
+    wait_until(|| typed_in(1).contains("three"));
+    assert_eq!(typed_in(1), "three\n");
+    assert_eq!(typed_in(0), "one\ntwo\n");
+    workspace.quit();
+}
+
 #[test]
 fn the_frame_and_the_footer_hide_and_the_choice_is_kept() {
     let dir = fixture("#!/bin/sh\nexec /bin/sh -i\n", false);

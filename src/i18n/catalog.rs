@@ -43,6 +43,7 @@ pub struct Keys {
     pub retry: &'static str,
     pub switch_tab: &'static str,
     pub open_tab: &'static str,
+    pub choose_tab: &'static str,
     // Short forms for narrow screens.
     pub tunnel: &'static str,
     pub tabs: &'static str,
@@ -153,6 +154,8 @@ pub struct Term {
     pub metrics_disk: &'static str,
     pub prefix_hint: &'static str,
     pub prefix_active: &'static str,
+    /// After the tab chosen with the arrows: how to open it or give up.
+    pub pick_hint: &'static str,
     /// The box of shortcuts shown while the prefix is on.
     pub shortcuts: Shortcuts,
     pub active: &'static str,
@@ -467,6 +470,8 @@ pub struct Shortcuts {
     pub title: &'static str,
     pub dashboard: &'static str,
     pub switch: &'static str,
+    /// The arrows after `Ctrl+B`.
+    pub pick: &'static str,
     pub open: &'static str,
     pub rename: &'static str,
     pub header: &'static str,

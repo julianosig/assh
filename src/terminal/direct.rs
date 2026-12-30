@@ -347,6 +347,8 @@ async fn run_inner(
     // soon, it was the key, and it cancels the number.
     let mut number_escape: Option<Instant> = None;
     let mut prefix_byte = 0u8;
+    // The tab chosen with the arrows after the prefix, opened by Enter.
+    let mut picking: Option<usize> = None;
     let mut paste = PasteRouter::default();
     let mut activity = Activity::default();
     let mut backoff = Backoff::default();
@@ -565,9 +567,11 @@ async fn run_inner(
             && footer.boundary()
             && pending.is_none()
             && paste.is_idle()
-            // A shortcut or a tab number half typed finishes first.
+            // A shortcut, a tab number or a tab chosen with the arrows,
+            // half done, finishes first.
             && !prefix
             && tab_number.is_none()
+            && picking.is_none()
         {
             return Ok(Exit::Relayout);
         }
@@ -861,6 +865,57 @@ async fn run_inner(
                     NumberKey::Other => tab_number = None,
                 }
             }
+            // A tab chosen with the arrows: more arrows move the choice, Enter
+            // opens it and Esc gives up. Any other key gives up too, and goes
+            // on as it would have.
+            if let Some(picked) = picking
+                && paste.is_idle()
+            {
+                idle.touch();
+                if byte == 0x1b {
+                    if let Some((key, length)) = arrow(queue.make_contiguous()) {
+                        queue.drain(..length);
+                        if !key.released {
+                            picking = Some(step_tab(picked, key.forward, titles_len));
+                            footer.set_picked(picking);
+                        }
+                        continue;
+                    }
+                    // Enter and Esc as the kitty keyboard sends them; any
+                    // other key it sends stays as it is, for the program.
+                    if let Some((key, length)) = kitty_key(queue.make_contiguous())
+                        && let Some(pressed @ (0x1b | b'\r')) = key.byte
+                    {
+                        queue.drain(..length);
+                        if key.released {
+                            unreleased.retain(|&owed| owed != pressed);
+                            continue;
+                        }
+                        owe_release(&mut unreleased, pressed);
+                        byte = pressed;
+                    } else if queue.is_empty() {
+                        // A lone Esc: never the program's.
+                        picking = None;
+                        footer.set_picked(None);
+                        continue;
+                    }
+                }
+                picking = None;
+                footer.set_picked(None);
+                if byte == b'\r' {
+                    if picked != tab_index {
+                        return Ok(Exit::Select {
+                            tab: picked,
+                            typed_enter: true,
+                            rest: queue.drain(..).collect(),
+                        });
+                    }
+                    continue;
+                }
+                if byte == 0x1b && queue.is_empty() {
+                    continue;
+                }
+            }
             if paste.is_idle() && PREFIX_BYTES.contains(&byte) && !prefix {
                 idle.touch();
                 prefix = true;
@@ -880,6 +935,24 @@ async fn run_inner(
                     return Ok(Exit::Locked);
                 }
                 output.clear();
+            }
+            // An arrow after the prefix chooses the next or previous tab,
+            // which Enter opens; with only this tab, it does nothing.
+            if prefix
+                && byte == 0x1b
+                && let Some((key, length)) = arrow(queue.make_contiguous())
+            {
+                queue.drain(..length);
+                if !key.released {
+                    idle.touch();
+                    prefix = false;
+                    footer.invalidate();
+                    if titles_len > 1 {
+                        picking = Some(step_tab(tab_index, key.forward, titles_len));
+                        footer.set_picked(picking);
+                    }
+                }
+                continue;
             }
             // An Escape after the prefix ends the shortcut unused. Alone, it
             // only closes the box, and never reaches the program, which it
@@ -2100,6 +2173,70 @@ const PASTE_HOLD: usize = crate::ui::input::PASTE_LIMIT;
 /// The bytes of Ctrl+B and Ctrl+Space, either of which starts a shortcut.
 pub const PREFIX_BYTES: [u8; 2] = [2, 0];
 
+/// Left or right, as a terminal sends the arrow after an Escape.
+#[derive(Debug, PartialEq, Eq)]
+struct Arrow {
+    /// Right, to the next tab.
+    forward: bool,
+    /// Let go rather than pressed, as the kitty keyboard reports it.
+    released: bool,
+}
+
+/// The left or right arrow at the start of what follows an Escape, and its
+/// length: `[C`, `OC` in the application cursor mode, `[1;5C` with
+/// modifiers and `[1;1:3C` with the kitty keyboard's events.
+fn arrow(bytes: &[u8]) -> Option<(Arrow, usize)> {
+    let forward = |end: u8| match end {
+        b'C' => Some(true),
+        b'D' => Some(false),
+        _ => None,
+    };
+    match bytes {
+        [b'O', end, ..] => Some((
+            Arrow {
+                forward: forward(*end)?,
+                released: false,
+            },
+            2,
+        )),
+        [b'[', rest @ ..] => {
+            let end = rest
+                .iter()
+                .take(16)
+                .position(|&byte| !matches!(byte, b'0'..=b'9' | b';' | b':'))?;
+            let forward = forward(rest[end])?;
+            let mut fields = rest[..end].split(|&byte| byte == b';');
+            if !matches!(fields.next(), Some(b"" | b"1")) {
+                return None;
+            }
+            let event = fields
+                .next()
+                .and_then(|modifiers| modifiers.split(|&byte| byte == b':').nth(1));
+            Some((
+                Arrow {
+                    forward,
+                    released: event == Some(b"3"),
+                },
+                end + 2,
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// The tab after `current`, or before it, among `count`, round the ends.
+pub(crate) fn step_tab(current: usize, forward: bool, count: usize) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    let current = current.min(count - 1);
+    if forward {
+        (current + 1) % count
+    } else {
+        (current + count - 1) % count
+    }
+}
+
 /// A key as the kitty keyboard's encoding reports it.
 #[derive(Debug, PartialEq, Eq)]
 struct KittyKey {
@@ -2905,6 +3042,25 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn arrows_are_read_in_every_encoding_and_step_round_the_tabs() {
+        let key = |forward, released| Arrow { forward, released };
+        assert_eq!(arrow(b"[C"), Some((key(true, false), 2)));
+        assert_eq!(arrow(b"[Drest"), Some((key(false, false), 2)));
+        assert_eq!(arrow(b"OC"), Some((key(true, false), 2)));
+        assert_eq!(arrow(b"[1;5D"), Some((key(false, false), 5)));
+        assert_eq!(arrow(b"[1;1:1C"), Some((key(true, false), 7)));
+        assert_eq!(arrow(b"[1;1:3C"), Some((key(true, true), 7)));
+        // Not arrows, or not whole: left for whoever reads them next.
+        for other in [&b"[A"[..], b"[200~", b"[2C", b"[", b"O", b"[27u", b""] {
+            assert_eq!(arrow(other), None, "{other:?}");
+        }
+        assert_eq!(step_tab(0, true, 3), 1);
+        assert_eq!(step_tab(2, true, 3), 0);
+        assert_eq!(step_tab(0, false, 3), 2);
+        assert_eq!(step_tab(9, false, 3), 1);
+        assert_eq!(step_tab(0, true, 0), 0);
+    }
     #[test]
     fn kitty_keys_read_as_the_bytes_they_stand_for() {
         let key = |text: &str| kitty_key(&text.as_bytes()[1..]);

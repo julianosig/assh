@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- After `Ctrl+B`, on the dashboard or in a tab, the left and right
+  arrows choose among the open tabs without opening them; `Enter` opens
+  the one chosen and `Esc` gives up. The footer names it, as the tabs
+  may be hidden. A number after `Ctrl+B` still opens its tab at once.
+
 ### Changed
 
 - The shortcuts left the footer for a box in the middle of the screen

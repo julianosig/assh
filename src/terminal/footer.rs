@@ -30,6 +30,8 @@ enum Decode {
 pub struct Footer {
     tabs: Vec<String>,
     current_tab: usize,
+    /// The tab chosen with the arrows after the prefix, not opened yet.
+    picked: Option<usize>,
     cols: u16,
     rows: u16,
     margins: [Margins; 2],
@@ -68,6 +70,7 @@ impl Footer {
             text,
             tabs: vec![],
             current_tab: 0,
+            picked: None,
             cols: cols.max(1),
             rows: rows.max(1),
             margins: [Margins {
@@ -156,6 +159,14 @@ impl Footer {
         self.tabs = titles;
         self.current_tab = current;
         self.dirty = true;
+    }
+    /// Marks the tab chosen with the arrows, which the frame shows as the
+    /// selected one and the status row names, or none.
+    pub fn set_picked(&mut self, picked: Option<usize>) {
+        if picked != self.picked {
+            self.picked = picked;
+            self.dirty = true;
+        }
     }
     pub fn rename_current(&mut self, title: String) {
         if let Some(current) = self.tabs.get_mut(self.current_tab) {
@@ -872,7 +883,10 @@ impl Footer {
         } else {
             &self.tabs[..]
         };
-        let index = self.current_tab.min(titles.len() - 1);
+        let index = self
+            .picked
+            .unwrap_or(self.current_tab)
+            .min(titles.len() - 1);
         out.write_all(b"\x1b[1;1H\x1b[0m\x1b[2K")?;
         let width = usize::from(self.cols.saturating_sub(1));
         for piece in tab_strip(titles, index, width) {
@@ -900,14 +914,17 @@ impl Footer {
         out: &mut impl Write,
     ) -> io::Result<()> {
         let width = self.cols.saturating_sub(1);
-        let guide = format!(
-            " {} ",
-            if prefix {
-                self.text.term.prefix_active
-            } else {
-                self.text.term.prefix_hint
-            }
-        );
+        let picked = self.picked.and_then(|i| Some((i, self.tabs.get(i)?)));
+        let guide = if let Some((i, title)) = picked {
+            // Named here too, as the frame may be hidden.
+            let room = usize::from(width / 3).max(8);
+            let title = fit(title, u16::try_from(room).unwrap_or(u16::MAX));
+            format!(" ← {i} {title} → · {} ", self.text.term.pick_hint)
+        } else if prefix {
+            format!(" {} ", self.text.term.prefix_active)
+        } else {
+            format!(" {} ", self.text.term.prefix_hint)
+        };
         let guide = guide.as_str();
         let remaining = usize::from(width).saturating_sub(text_width(guide) + 1);
         let left = fit(&format!(" ● {host}  ·  {}", status.text), remaining as u16);
@@ -984,9 +1001,6 @@ impl Footer {
         Some(bytes.to_vec())
     }
 }
-/// The two help rows of a full footer, from the most to the least
-/// descriptive labels. The first hints of each row are the ones kept when
-/// the terminal is too narrow for all of them.
 /// Which parts of the attached terminal's frame are shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Chrome {
@@ -1690,6 +1704,51 @@ mod tests {
             }
             // Smaller, still only the status row.
             assert!(drawn(80, 3, "dev", lang)[2].contains("dev"));
+        }
+    }
+    /// The tab chosen with the arrows is drawn as the selected one and
+    /// named in the status row; each move and giving up draw again.
+    #[test]
+    fn the_tab_chosen_with_the_arrows_is_marked_and_named() {
+        for lang in Lang::ALL {
+            let t = lang.text();
+            let mut footer = Footer::new(80, 24, t);
+            footer.set_tabs(0, vec!["logs".into(), "db".into(), "web".into()]);
+            let logical = crate::terminal::parser::new_parser(footer.content_rows(), 80);
+            let mut physical = crate::terminal::parser::new_parser(24, 80);
+            let mut output = vec![];
+            footer.reserve(logical.screen(), &mut output).unwrap();
+            physical.process(&output);
+            let mut draw = |footer: &mut Footer| {
+                let mut output = vec![];
+                footer
+                    .draw(
+                        logical.screen(),
+                        "dev",
+                        &Notice::ok("ok"),
+                        false,
+                        &mut output,
+                    )
+                    .unwrap();
+                physical.process(&output);
+                let screen = physical.screen();
+                let tabs: String = screen.rows(0, 80).next().unwrap();
+                let bold = tabs.find(" db").map(|at| {
+                    let at = u16::try_from(at + 1).unwrap();
+                    screen.cell(0, at).unwrap().bold()
+                });
+                (bold, screen.rows(0, 80).nth(23).unwrap())
+            };
+            for _ in 0..2 {
+                footer.set_picked(Some(1));
+                let (bold, status) = draw(&mut footer);
+                assert_eq!(bold, Some(true), "{lang:?}");
+                assert!(status.contains("← 1 db →") && status.contains(t.term.pick_hint));
+                footer.set_picked(None);
+                let (bold, status) = draw(&mut footer);
+                assert_eq!(bold, Some(false), "{lang:?}");
+                assert!(status.contains(t.term.prefix_hint), "{status:?}");
+            }
         }
     }
     #[test]

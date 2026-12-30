@@ -106,6 +106,9 @@ struct App {
     prefix: bool,
     /// The byte the prefix was typed as: Ctrl+B, or NUL for Ctrl+Space.
     prefix_byte: u8,
+    /// The tab chosen with the arrows after the prefix, by its host and
+    /// name, as the tabs may change before Enter opens it.
+    tab_pick: Option<(String, String)>,
     direct_requested: bool,
     message: String,
     /// The catalog every part of the dashboard is drawn with.
@@ -153,7 +156,7 @@ struct TabNumber {
     /// When it opens by itself, unless another digit comes first.
     due: Instant,
 }
-use crate::terminal::direct::LATE_ENTER;
+use crate::terminal::direct::{LATE_ENTER, step_tab};
 /// Tab numbers have at most two digits.
 const TAB_NUMBER_DIGITS: usize = 2;
 /// Digits kept while typing: more than a number has, so that a number typed
@@ -834,6 +837,51 @@ impl App {
     /// Tab `i` could not be opened. It stays selected on the dashboard, not
     /// opened, so that `Ctrl+B`, `r` retries it at once and `Ctrl+B`, `x`
     /// removes it, however quickly each attempt fails.
+    /// The tab chosen with the arrows, where it is now; none once it is gone.
+    fn picked(&self) -> Option<usize> {
+        let (host, name) = self.tab_pick.as_ref()?;
+        self.sessions
+            .iter()
+            .position(|s| &s.saved.host == host && &s.saved.name == name)
+    }
+    /// Chooses tab `i` with the arrows; on the dashboard the sessions'
+    /// column follows it.
+    fn pick(&mut self, i: usize) {
+        let Some(session) = self.sessions.get(i) else {
+            return;
+        };
+        self.tab_pick = Some((session.saved.host.clone(), session.saved.name.clone()));
+        if self.active.is_none() {
+            self.focus = Column::Sessions;
+            self.selected_session = i;
+        }
+    }
+    /// A key while a tab is chosen with the arrows: they move the choice,
+    /// Enter opens it, Esc gives up. Any other key gives up too and is
+    /// handled as it would have been. Says whether the key was used up.
+    fn pick_key(&mut self, key: KeyCode) -> bool {
+        let Some(picked) = self.picked() else {
+            // The tab went away meanwhile: Enter opens nothing.
+            self.tab_pick = None;
+            return key == KeyCode::Enter;
+        };
+        match key {
+            KeyCode::Left | KeyCode::Right => {
+                self.pick(step_tab(picked, key == KeyCode::Right, self.sessions.len()));
+            }
+            KeyCode::Enter => {
+                self.tab_pick = None;
+                self.active = Some(picked);
+                self.direct_requested = true;
+            }
+            KeyCode::Esc => self.tab_pick = None,
+            _ => {
+                self.tab_pick = None;
+                return false;
+            }
+        }
+        true
+    }
     fn cycle(&mut self, delta: isize) {
         if !self.sessions.is_empty() {
             self.active = Some(
@@ -903,8 +951,24 @@ impl App {
         if self.tab_number_key(key.code) {
             return Ok(true);
         }
+        if self.tab_pick.is_some() && self.pick_key(key.code) {
+            return Ok(true);
+        }
         if self.prefix {
             self.prefix = false;
+            // The arrows choose a tab, which Enter opens; with only one,
+            // they do nothing.
+            if matches!(key.code, KeyCode::Left | KeyCode::Right) {
+                if self.sessions.len() > 1 {
+                    let from = self.active.unwrap_or(self.selected_session);
+                    self.pick(step_tab(
+                        from,
+                        key.code == KeyCode::Right,
+                        self.sessions.len(),
+                    ));
+                }
+                return Ok(true);
+            }
             return self.control(key);
         }
         if key.modifiers.contains(KeyModifiers::CONTROL)
@@ -1074,6 +1138,7 @@ impl App {
     }
     fn input_pending(&self) -> bool {
         self.prefix
+            || self.tab_pick.is_some()
             || self.tab_number.is_some()
             || self.port_prompt.is_some()
             || self.lookup.is_some()
@@ -1086,6 +1151,7 @@ impl App {
         // What was on its way to a tab is dropped by the loop, with the rest
         // of a paste it began.
         self.prefix = false;
+        self.tab_pick = None;
         self.port_prompt = None;
         self.tab_number = None;
         self.lookup = None;
@@ -1793,6 +1859,7 @@ pub async fn run(
         active,
         prefix: false,
         prefix_byte: 0,
+        tab_pick: None,
         direct_requested: active.is_some(),
         port_prompt: None,
         lookup: None,
@@ -2404,6 +2471,63 @@ mod tests {
         assert!(take_carried(&mut keep(), &saved, &tabs[..1], now).is_err());
     }
 
+    /// After the prefix the arrows choose a tab without opening it, Enter
+    /// opens it and Esc gives up; with one tab they do nothing.
+    #[test]
+    fn the_arrows_after_the_prefix_choose_a_tab_that_enter_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let press = |app: &mut App, code: KeyCode| {
+            assert!(
+                app.event(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)))
+                    .unwrap()
+            );
+        };
+        let prefix = |app: &mut App| {
+            let ctrl_b = KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL);
+            assert!(app.event(Event::Key(ctrl_b)).unwrap());
+        };
+        let mut app = dashboard_with_tabs(dir.path(), 3);
+        prefix(&mut app);
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.picked(), Some(2));
+        assert_eq!(app.active, None, "nothing opens before Enter");
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.picked(), Some(0), "round the ends");
+        press(&mut app, KeyCode::Left);
+        assert_eq!(app.picked(), Some(2));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!((app.active, app.direct_requested), (Some(2), true));
+        assert!(app.tab_pick.is_none());
+
+        // Esc gives up and opens nothing.
+        drop(app);
+        let mut app = dashboard_with_tabs(dir.path(), 3);
+        prefix(&mut app);
+        press(&mut app, KeyCode::Left);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.tab_pick.is_none());
+        assert_eq!(app.active, None);
+
+        // A tab that went away meanwhile: Enter opens nothing.
+        drop(app);
+        let mut app = dashboard_with_tabs(dir.path(), 3);
+        prefix(&mut app);
+        press(&mut app, KeyCode::Right);
+        let picked = app.picked().unwrap();
+        app.sessions.remove(picked);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.active, None);
+
+        // One tab: the arrows do nothing.
+        drop(app);
+        let mut app = dashboard_with_tabs(dir.path(), 1);
+        prefix(&mut app);
+        press(&mut app, KeyCode::Right);
+        assert!(app.tab_pick.is_none() && !app.prefix);
+        assert_eq!(app.active, None);
+    }
+
     #[test]
     fn a_tab_shortcut_typed_while_that_tab_opens_is_kept_for_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -2890,6 +3014,7 @@ mod tests {
             active: Some(0),
             prefix: true,
             prefix_byte: 2,
+            tab_pick: None,
             direct_requested: false,
             message: "a notice".into(),
             text: Lang::En.text(),
@@ -3632,6 +3757,7 @@ mod tests {
             active: None,
             prefix: false,
             prefix_byte: 0,
+            tab_pick: None,
             direct_requested: false,
             message: "a notice in English".into(),
             text: Lang::En.text(),
@@ -3704,6 +3830,7 @@ mod tests {
             active: None,
             prefix: false,
             prefix_byte: 0,
+            tab_pick: None,
             direct_requested: false,
             message: String::new(),
             text: Lang::En.text(),
