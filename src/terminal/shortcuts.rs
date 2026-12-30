@@ -19,7 +19,6 @@ fn entries(text: &Text) -> Vec<(&'static str, &'static str)> {
     let s = &text.term.shortcuts;
     vec![
         ("d", s.dashboard),
-        ("[ ]", s.switch),
         ("← →", s.pick),
         ("0-99", s.open),
         (",", s.rename),

@@ -25,7 +25,6 @@ pub static TEXT: Text = Text {
         dashboard: "dashboard",
         new_session: "new session",
         retry: "try again",
-        switch_tab: "switch tab",
         open_tab: "open tab",
         choose_tab: "choose tab",
         tunnel: "tunnel",
@@ -149,7 +148,6 @@ pub static TEXT: Text = Text {
         shortcuts: Shortcuts {
             title: "Shortcuts",
             dashboard: "Back to the dashboard",
-            switch: "Previous or next tab",
             pick: "Choose a tab, Enter opens it",
             open: "Go to a tab by its number",
             rename: "Rename this tab",

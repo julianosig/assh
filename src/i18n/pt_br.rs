@@ -25,7 +25,6 @@ pub static TEXT: Text = Text {
         dashboard: "painel",
         new_session: "nova sessão",
         retry: "tentar de novo",
-        switch_tab: "trocar aba",
         open_tab: "abrir aba",
         choose_tab: "escolher aba",
         tunnel: "túnel",
@@ -153,7 +152,6 @@ pub static TEXT: Text = Text {
         shortcuts: Shortcuts {
             title: "Atalhos",
             dashboard: "Voltar ao painel",
-            switch: "Aba anterior ou próxima",
             pick: "Escolher uma aba, Enter abre",
             open: "Ir para uma aba pelo número",
             rename: "Renomear esta aba",

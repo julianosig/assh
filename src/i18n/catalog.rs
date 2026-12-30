@@ -41,7 +41,6 @@ pub struct Keys {
     pub new_session: &'static str,
     /// Asking a server again, after it could not be asked.
     pub retry: &'static str,
-    pub switch_tab: &'static str,
     pub open_tab: &'static str,
     pub choose_tab: &'static str,
     // Short forms for narrow screens.
@@ -469,7 +468,6 @@ pub struct Cli {
 pub struct Shortcuts {
     pub title: &'static str,
     pub dashboard: &'static str,
-    pub switch: &'static str,
     /// The arrows after `Ctrl+B`.
     pub pick: &'static str,
     pub open: &'static str,

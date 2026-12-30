@@ -11,7 +11,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph},
+    widgets::{Block, BorderType, Clear, List, ListItem, ListState, Paragraph},
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -736,11 +736,12 @@ fn hint_lines(lines: Vec<hints::Line>, colors: &[Color]) -> Vec<Line<'static>> {
 /// The keys that work right now, grouped by the panel they act on, above a
 /// notice line. `compact` trades the group titles for one row of essentials.
 fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
-    let block = Block::new()
-        .borders(Borders::TOP)
-        .border_style(Style::default().fg(BORDER));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    // Set apart from the panels by a blank row, with no line.
+    let inner = Rect {
+        y: area.y.saturating_add(1),
+        height: area.height.saturating_sub(1),
+        ..area
+    };
     let width = inner.width as usize;
     // The same order in which `App::key` decides who gets a key.
     let dialog = app.port_prompt.is_some();
@@ -817,12 +818,7 @@ fn footer(app: &App, frame: &mut Frame, area: Rect, compact: bool) {
                 },
                 Row {
                     title: "",
-                    hints: vec![
-                        ("[ ]", k.switch_tab),
-                        ("← →", k.choose_tab),
-                        ("0–99", k.open_tab),
-                        ("q", k.quit),
-                    ],
+                    hints: vec![("← →", k.choose_tab), ("0–99", k.open_tab), ("q", k.quit)],
                 },
             ]],
             vec![AMBER, AMBER],
@@ -1567,7 +1563,8 @@ mod tests {
                         .unwrap_or_else(|| panic!("{key}: {footer}"))
                 };
                 assert!(at(" b ") < at(" l ") && at(" l ") < at(" q ") && at(" q ") < at("NOTICE"));
-                assert!(rows[usize::from(height) - 2].starts_with('─'));
+                // Set apart by a blank row, with no line.
+                assert_eq!(rows[usize::from(height) - 2].trim(), "");
             }
         }
         app.text = Lang::En.text();
@@ -2142,8 +2139,8 @@ mod tests {
             for absent in ["╭", "╰", "01 ", "│", "┴", "─ "] {
                 assert!(!body.contains(absent), "{absent:?} in\n{body}");
             }
-            // The footer's line runs from edge to edge, alone.
-            assert!(rows[28].chars().all(|c| c == '─'), "{}", rows[28]);
+            // A blank row sets the footer apart, with no line.
+            assert_eq!(rows[28].trim(), "", "{}", rows[28]);
             // Only the focused column has the arrow: the servers at first.
             assert!(body.contains(&format!(" {ARROW} ◆ dev")), "{body}");
             assert!(body.contains("   ◆ eveo"), "{body}");
