@@ -398,6 +398,39 @@ fn an_upload_for_a_tab_the_daemon_does_not_know_is_kept_private() {
     assert_eq!(mode & 0o777, 0o700);
 }
 
+/// The browser the agent starts as the tab's user says on stderr that it
+/// serves, then lists and sends files as whoever runs it.
+#[test]
+fn the_browser_started_as_the_tabs_user_says_it_is_ready_and_serves() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    fs::write(home.join("note.txt"), "hello").unwrap();
+    let mut browse = Command::new(env!("CARGO_BIN_EXE_assh"))
+        .args(["agent", "browse-here", "--home"])
+        .arg(&home)
+        .args(["--start", "999999999"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    browse
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"{\"path\":\"\"}\n{\"path\":\"~/note.txt\",\"fetch\":true}\n")
+        .unwrap();
+    let output = browse.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stderr, b"assh-browse-ready\n");
+    let text = String::from_utf8(output.stdout).unwrap();
+    let mut lines = text.lines();
+    let listing: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    assert_eq!(listing["listing"]["dir"], home.to_str().unwrap());
+    assert_eq!(lines.next(), Some("{\"data\":{\"size\":5}}"));
+    assert_eq!(lines.next(), Some("hello"));
+}
+
 /// Where `agent browse` starts for the session of [`attach`].
 #[cfg(target_os = "linux")]
 fn browse_start(runtime: &Path, home: &Path) -> String {
@@ -416,7 +449,11 @@ fn browse_start(runtime: &Path, home: &Path) -> String {
         .write_all(b"{\"path\":\"\"}\n")
         .unwrap();
     let output = browse.wait_with_output().unwrap();
-    let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut lines = output.stdout.split(|&byte| byte == b'\n');
+    // First, which user lists: the shells here are all this one's.
+    let greeting: serde_json::Value = serde_json::from_slice(lines.next().unwrap()).unwrap();
+    assert_eq!(greeting["access"], "own");
+    let reply: serde_json::Value = serde_json::from_slice(lines.next().unwrap()).unwrap();
     reply["listing"]["dir"].as_str().unwrap().to_owned()
 }
 

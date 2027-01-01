@@ -1183,9 +1183,19 @@ async fn run_inner(
                         if let Some((path, name)) = choice.choice {
                             let config = config.clone();
                             let host = saved.host.clone();
+                            let connection = choice.connection;
                             pending = Some(operation(async move {
-                                let path =
-                                    transfer::download_here(&config, &host, &path, &name).await?;
+                                let path = match connection {
+                                    Some(connection) => {
+                                        transfer::download_over(connection, &path, &name).await?
+                                    }
+                                    // The browser could not list: the path
+                                    // typed goes as the login user.
+                                    None => {
+                                        transfer::download_here(&config, &host, &path, &name)
+                                            .await?
+                                    }
+                                };
                                 let copied = {
                                     let path = path.clone();
                                     // A clipboard that fails leaves the file
@@ -1629,12 +1639,16 @@ async fn settle(
 struct Browsed {
     /// What to download: the server's path and the local name.
     choice: Option<(String, String)>,
+    /// The browser's connection, to download over as the user it listed
+    /// as; none when it had none.
+    connection: Option<crate::remote::browse::Connection>,
     /// The shell wrote meanwhile, into its screen, out of sight.
     shell_wrote: bool,
 }
 fn browsed(choice: Option<(String, String)>, shell_wrote: bool) -> Browsed {
     Browsed {
         choice,
+        connection: None,
         shell_wrote,
     }
 }
@@ -1761,7 +1775,15 @@ async fn browse_keys(
     );
     let mut flight: Option<Flight> = Some(Box::pin(async move {
         match crate::remote::browse::Connection::open(&config, &host, &name).await {
-            Ok(connection) => ask(connection, String::new()).await,
+            Ok((mut connection, greeting)) => {
+                use crate::remote::browse::Access;
+                if matches!(greeting.access, Access::Password | Access::Wrong)
+                    && let Err(error) = connection.answer(None).await
+                {
+                    return (None, Err(error));
+                }
+                ask(connection, String::new()).await
+            }
             Err(error) => (None, Err(error)),
         }
     }));
@@ -1919,7 +1941,10 @@ async fn browse_keys(
                     }
                 },
                 Action::Download { path, name } => {
-                    return Ok(Some(browsed(Some((path, name)), shell_wrote)));
+                    return Ok(Some(Browsed {
+                        connection: connection.take(),
+                        ..browsed(Some((path, name)), shell_wrote)
+                    }));
                 }
             }
         }

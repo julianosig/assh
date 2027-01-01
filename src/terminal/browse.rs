@@ -350,7 +350,8 @@ impl Browser {
                 // Shown, rather than acted on with whatever is selected.
                 return Action::None;
             }
-            Err(_) => {
+            // Bytes only ever follow a download asked for.
+            Ok(Reply::Data { .. }) | Err(_) => {
                 self.note = Some(Note::Unavailable);
                 Action::None
             }

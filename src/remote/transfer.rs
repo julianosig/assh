@@ -270,26 +270,48 @@ pub async fn download(config: &Config, host: &str, path: &str) -> Result<PathBuf
     .await
 }
 
-/// Downloads remote `path` as `name` into the folder assh was started in,
-/// for the attached terminal: nothing of SSH reaches its screen.
-pub async fn download_here(config: &Config, host: &str, path: &str, name: &str) -> Result<PathBuf> {
-    let dir = tokio::task::spawn_blocking(|| {
+/// The folder assh was started in, where the attached terminal's downloads
+/// go; `~/Downloads` when it is gone.
+async fn download_folder() -> Result<PathBuf> {
+    tokio::task::spawn_blocking(|| {
         std::env::current_dir().or_else(|_| {
             dirs::home_dir()
                 .map(|home| home.join("Downloads"))
                 .context(i18n::t().msg.home_unavailable)
         })
     })
-    .await??;
+    .await?
+}
+
+/// Downloads remote `path` as `name` into the folder assh was started in,
+/// for the attached terminal: nothing of SSH reaches its screen.
+pub async fn download_here(config: &Config, host: &str, path: &str, name: &str) -> Result<PathBuf> {
     download_into(
         config,
         host,
         path,
-        dir,
+        download_folder().await?,
         name.to_owned(),
         std::process::Stdio::null(),
     )
     .await
+}
+
+/// Downloads remote `path` as `name` into the folder assh was started in,
+/// over the file browser's `connection`: as the user it lists as.
+pub async fn download_over(
+    mut connection: crate::remote::browse::Connection,
+    path: &str,
+    name: &str,
+) -> Result<PathBuf> {
+    let dir = download_folder().await?;
+    let name = name.to_owned();
+    let (partial, output) =
+        tokio::task::spawn_blocking(move || create_guarded(&dir, &name)).await??;
+    let mut output = tokio::fs::File::from_std(output);
+    connection.fetch(path, &mut output).await?;
+    output.sync_all().await?;
+    partial.keep().context(i18n::t().msg.download_failed)
 }
 
 /// Downloads remote `path` into `dir` as `name`, or, when that is taken,

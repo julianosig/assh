@@ -107,12 +107,27 @@ enum Action {
 #[derive(Subcommand)]
 enum AgentAction {
     Serve,
-    Attach { name: String },
+    Attach {
+        name: String,
+    },
     Metrics,
     List,
-    Kill { name: String },
+    Kill {
+        name: String,
+    },
     // The server's folders, for the file browser of session `name`.
-    Browse { name: String },
+    Browse {
+        name: String,
+    },
+    // The browser itself, as the user `browse` made it, between agents only.
+    #[command(hide = true)]
+    BrowseHere {
+        #[arg(long)]
+        home: PathBuf,
+        // The processes whose working folders to start in, best first.
+        #[arg(long)]
+        start: Vec<u32>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -546,6 +561,10 @@ fn run_agent(runtime: Option<PathBuf>, action: AgentAction) -> Result<()> {
             crate::metrics::stream(&mut std::io::stdout().lock(), &home)
         });
     }
+    if let AgentAction::BrowseHere { home, start } = action {
+        // As another user than the agent's: no runtime directory of its own.
+        return tokio::task::block_in_place(|| crate::remote::runas::browse_here(&home, &start));
+    }
     let dir = agent::runtime(runtime)?;
     match action {
         AgentAction::Serve => agent::serve(&dir),
@@ -557,18 +576,11 @@ fn run_agent(runtime: Option<PathBuf>, action: AgentAction) -> Result<()> {
             if !agent::valid_name(&name) {
                 bail!(i18n::t().msg.session_name_invalid);
             }
-            let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
-            // Reads its input and the filesystem as they come, where
+            // Reads its input, the filesystem and sudo as they come, where
             // blocking is allowed.
-            tokio::task::block_in_place(|| {
-                crate::remote::browse::serve(
-                    std::io::stdin().lock(),
-                    std::io::stdout().lock(),
-                    &home,
-                    || crate::remote::browse::start_directories(&dir, &name),
-                )
-            })
+            tokio::task::block_in_place(|| crate::remote::runas::browse(&dir, &name))
         }
+        AgentAction::BrowseHere { .. } => Ok(()),
     }
 }
 

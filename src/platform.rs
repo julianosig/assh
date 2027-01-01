@@ -66,6 +66,47 @@ pub fn effective_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+/// An account, as the system's user database has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    pub name: String,
+    pub gid: u32,
+    pub home: std::path::PathBuf,
+}
+
+/// The account of `uid`; none when the user database has no such user or
+/// its name or home are not text.
+pub fn account(uid: u32) -> Option<Account> {
+    use std::ffi::CStr;
+    let mut buffer = vec![0u8; 16 * 1024];
+    let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
+    let mut found: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: `entry` and `buffer` are writable for the sizes given and
+    // outlive the call; `found` receives a pointer into `entry` or null.
+    let result = unsafe {
+        libc::getpwuid_r(
+            uid,
+            entry.as_mut_ptr(),
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+            &raw mut found,
+        )
+    };
+    if result != 0 || found.is_null() {
+        return None;
+    }
+    // SAFETY: getpwuid_r succeeded and found an entry, so it filled in
+    // `entry`, whose strings point into `buffer`, still alive here.
+    let entry = unsafe { entry.assume_init() };
+    // SAFETY: the name and home are NUL-terminated strings in `buffer`.
+    let (name, home) = unsafe { (CStr::from_ptr(entry.pw_name), CStr::from_ptr(entry.pw_dir)) };
+    Some(Account {
+        name: name.to_str().ok()?.to_owned(),
+        gid: entry.pw_gid,
+        home: std::path::PathBuf::from(home.to_str().ok()?),
+    })
+}
+
 /// The working directory of process `pid`, where the system says it: on
 /// Linux, `/proc/<pid>/cwd`. Elsewhere, or for a process of another user,
 /// there is none.
