@@ -13,6 +13,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   gives up. The footer names it, as the tabs may be hidden. On the
   dashboard they open the first tab, or going back the last. A number
   after `Ctrl+B` still opens its tab at once.
+- The file browser (`Ctrl+B` `g`) lists and downloads as the user the tab
+  runs as after `su` or `sudo su -`, not the user SSH logged in as, and
+  starts in that user's folder. Logged in as root, or with sudo that
+  needs no password, it just does; when sudo wants your login user's
+  password a box asks for it, once per tab, and `Esc` shows your login
+  user's files. When that user cannot become the other one, a box says
+  why. The agent and the client of this version must match, which assh
+  sees to when it connects.
 
 ### Fixed
 

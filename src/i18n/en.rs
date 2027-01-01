@@ -203,6 +203,22 @@ pub static TEXT: Text = Text {
         browse_unsupported: "neither a file nor a folder",
         browse_failed: "could not be read",
         browse_unavailable: "this server's folders cannot be listed · type a path and press Enter",
+        gate_password_title: "sudo password",
+        gate_password_text: |user: &str, login: &str| {
+            format!(
+                "This tab runs as {user}. To show and download {user}'s files, assh uses sudo as {login}, the user SSH logged in as."
+            )
+        },
+        gate_password_field: "Password for sudo:",
+        gate_password_wrong: "Wrong password, try again.",
+        gate_password_hint: |login: &str| format!("Enter confirms · Esc shows {login}'s files"),
+        gate_denied_title: "No permission",
+        gate_denied_text: |user: &str, login: &str| {
+            format!(
+                "This tab runs as {user}, but {login}, the user SSH logged in as, can only become {user} as root or with sudo, and it has neither. The list shows what {login} can read."
+            )
+        },
+        gate_denied_hint: "Enter OK",
         selection: "SELECTION · drag and copy in the terminal · Esc returns to live",
         history: |lines| format!("HISTORY · {lines} lines above · Esc live · Ctrl+B,m select"),
     },

@@ -1089,6 +1089,10 @@ impl App {
     /// key or a port being entered must not be waiting behind the lock.
     fn engage_lock(&mut self) {
         self.lock = Some(lock::Lock::default());
+        // A sudo password kept for a tab's file browser is asked for again.
+        for session in &mut self.sessions {
+            session.sudo = None;
+        }
         // What was on its way to a tab is dropped by the loop, with the rest
         // of a paste it began.
         self.prefix = false;

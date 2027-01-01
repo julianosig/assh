@@ -2019,6 +2019,50 @@ fn the_file_browser_lists_the_servers_folders_and_downloads_where_assh_started()
     workspace.quit();
 }
 
+#[test]
+fn the_file_browser_asks_for_the_sudo_password_once_and_explains_a_refusal() {
+    // The server's agent, as it answers when the tab runs as bob and alice
+    // logged in: sudo asks for alice's password, or alice has no sudo.
+    let dir = fixture(
+        "#!/bin/sh\ncase \"$*\" in *'agent browse'*)\n n=$(cat \"$ASSH_TEST_DIR/runs\" 2>/dev/null || echo 0); n=$((n+1)); echo $n > \"$ASSH_TEST_DIR/runs\"\n if [ $n -ge 3 ]; then printf '{\"access\":\"denied\",\"user\":\"bob\",\"login\":\"alice\"}\\n'; else\n printf '{\"access\":\"password\",\"user\":\"bob\",\"login\":\"alice\"}\\n'\n read -r pw; printf '%s\\n' \"$pw\" >> \"$ASSH_TEST_DIR/passwords\"\n if [ \"$pw\" != right ]; then printf '{\"access\":\"wrong\",\"user\":\"bob\",\"login\":\"alice\"}\\n'; read -r pw; printf '%s\\n' \"$pw\" >> \"$ASSH_TEST_DIR/passwords\"; fi\n printf '{\"access\":\"user\",\"user\":\"bob\",\"login\":\"alice\"}\\n'; fi\n read -r request\n printf '{\"listing\":{\"dir\":\"/srv/work\",\"entries\":[{\"name\":\"deep\",\"kind\":\"dir\",\"size\":0}],\"truncated\":false}}\\n'\n exec cat >/dev/null;;\nesac\nexec /bin/sh -i\n",
+        false,
+    );
+    let root = dir.path();
+    let mut workspace = Workspace::start_mode(root, true);
+    workspace.wait_text(&open_tab(0));
+    workspace.send(b"\x02g");
+    workspace.wait_text("sudo password");
+    workspace.wait_text("Esc shows alice");
+    workspace.send(b"nope\r");
+    workspace.wait_text("Wrong password");
+    workspace.send(b"\x1b[200~ri\x1b[201~ght\r");
+    // Listed as bob, where bob's shell is.
+    workspace.wait_text("bob@");
+    workspace.wait_text("deep/");
+    workspace.send(b"\x1b");
+    workspace.wait_text("SSH active");
+    // Asked again, the tab gives the password it was given, unseen.
+    workspace.send(b"\x02g");
+    workspace.wait_text("bob@");
+    workspace.wait_text("deep/");
+    workspace.send(b"\x1b");
+    workspace.wait_text("SSH active");
+    assert_eq!(
+        fs::read_to_string(root.join("passwords")).unwrap(),
+        "nope\nright\nright\n"
+    );
+    let seen = String::from_utf8_lossy(&workspace.seen).into_owned();
+    assert!(!seen.contains("nope") && !seen.contains("right"), "{seen}");
+    // alice cannot become bob: the box says why, and Enter leaves the list.
+    workspace.send(b"\x02g");
+    workspace.wait_text("No permission");
+    workspace.send(b"\r");
+    workspace.wait_text("deep/");
+    workspace.send(b"\x1b");
+    workspace.wait_text("SSH active");
+    workspace.quit();
+}
+
 /// Lines of 1 KiB a shell must write to be sure its output was read: more
 /// than the client's output queue (128 reads of up to 32 KiB) and the
 /// terminal's buffer hold.

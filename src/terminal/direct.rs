@@ -1718,34 +1718,44 @@ async fn browse(
     choice
 }
 
+/// What the server's browser answered.
+enum Landed {
+    /// Which user it lists as, or that it asks for a sudo password.
+    Greeting(crate::remote::browse::Greeting),
+    Reply(crate::remote::browse::Reply),
+}
+
 /// A request to the server's browser under way, which hands the
 /// connection back with its answer; none back when it broke.
 type Flight = std::pin::Pin<
-    Box<
-        dyn Future<
-                Output = (
-                    Option<crate::remote::browse::Connection>,
-                    Result<crate::remote::browse::Reply>,
-                ),
-            > + Send,
-    >,
+    Box<dyn Future<Output = (Option<crate::remote::browse::Connection>, Result<Landed>)> + Send>,
 >;
 
 fn ask(mut connection: crate::remote::browse::Connection, path: String) -> Flight {
     Box::pin(async move {
-        let reply = connection.ask(&path).await;
+        let reply = connection.ask(&path).await.map(Landed::Reply);
         (reply.is_ok().then_some(connection), reply)
+    })
+}
+
+/// Answers the agent's question for a sudo password: with `password`, or
+/// with none to list as the login user.
+fn answer(
+    mut connection: crate::remote::browse::Connection,
+    password: Option<zeroize::Zeroizing<String>>,
+) -> Flight {
+    Box::pin(async move {
+        let greeting = connection
+            .answer(password.as_ref())
+            .await
+            .map(Landed::Greeting);
+        (greeting.is_ok().then_some(connection), greeting)
     })
 }
 
 /// What the browser waits for next.
 enum BrowseEvent {
-    Reply(
-        Box<(
-            Option<crate::remote::browse::Connection>,
-            Result<crate::remote::browse::Reply>,
-        )>,
-    ),
+    Reply(Box<(Option<crate::remote::browse::Connection>, Result<Landed>)>),
     Read(PromptRead),
     /// What the shell wrote; none once it can write no more.
     Output(Option<Vec<u8>>),
@@ -1775,18 +1785,16 @@ async fn browse_keys(
     );
     let mut flight: Option<Flight> = Some(Box::pin(async move {
         match crate::remote::browse::Connection::open(&config, &host, &name).await {
-            Ok((mut connection, greeting)) => {
-                use crate::remote::browse::Access;
-                if matches!(greeting.access, Access::Password | Access::Wrong)
-                    && let Err(error) = connection.answer(None).await
-                {
-                    return (None, Err(error));
-                }
-                ask(connection, String::new()).await
-            }
+            Ok((connection, greeting)) => (Some(connection), Ok(Landed::Greeting(greeting))),
             Err(error) => (None, Err(error)),
         }
     }));
+    // The box asking for the sudo password, or saying why the login user
+    // lists, over the browser while it shows.
+    let mut gate: Option<crate::terminal::gate::Gate> = None;
+    // The password sent and not yet answered: kept for the tab once sudo
+    // takes it.
+    let mut offered: Option<zeroize::Zeroizing<String>> = None;
     let mut connection = None;
     let mut output = Vec::new();
     // Drawn again only when something it shows changed, not for every
@@ -1804,6 +1812,26 @@ async fn browse_keys(
                 output.extend_from_slice(b"\x1b[0m\x1b[2J");
             }
             browser.render(text, top, height, cols, &mut output);
+            if let Some(crate::terminal::gate::Drawn {
+                rect,
+                lines,
+                cursor,
+            }) = gate
+                .as_ref()
+                .and_then(|gate| gate.layout(text, height, cols))
+            {
+                output.extend_from_slice(b"\x1b[0;48;5;236;38;5;252m");
+                for (row, line) in (top + rect.top..).zip(&lines) {
+                    let _ = write!(output, "\x1b[{row};{}H{line}", rect.left + 1);
+                }
+                output.extend_from_slice(b"\x1b[0m");
+                match cursor {
+                    Some((row, column)) => {
+                        let _ = write!(output, "\x1b[{};{}H\x1b[?25h", top + row, column + 1);
+                    }
+                    None => output.extend_from_slice(b"\x1b[?25l"),
+                }
+            }
             if !show(display, &output, idle).await? {
                 return Ok(None);
             }
@@ -1857,11 +1885,77 @@ async fn browse_keys(
                 dirty = true;
                 continue;
             }
-            BrowseEvent::Reply(answer) => {
-                let (back, reply) = *answer;
+            BrowseEvent::Reply(landed) => {
+                let (back, landed) = *landed;
                 flight = None;
                 connection = back;
-                vec![Err(reply)]
+                match landed {
+                    Ok(Landed::Reply(reply)) => vec![Err(Ok(reply))],
+                    Err(error) => vec![Err(Err(error))],
+                    Ok(Landed::Greeting(greeting)) => {
+                        use crate::remote::browse::Access;
+                        dirty = true;
+                        if let Access::Password | Access::Wrong = greeting.access {
+                            let wrong = greeting.access == Access::Wrong;
+                            if wrong {
+                                session.sudo = None;
+                            }
+                            // Offered once by itself, to the same users.
+                            let kept = session
+                                .sudo
+                                .as_ref()
+                                .filter(|kept| {
+                                    offered.is_none()
+                                        && kept.login == greeting.login
+                                        && kept.user == greeting.user
+                                })
+                                .map(|kept| kept.password.clone());
+                            match (kept, connection.take()) {
+                                (Some(password), Some(open)) => {
+                                    offered = Some(password.clone());
+                                    flight = Some(answer(open, Some(password)));
+                                }
+                                (_, open) => {
+                                    connection = open;
+                                    offered = None;
+                                    gate = Some(crate::terminal::gate::Gate::password(
+                                        &greeting.user,
+                                        &greeting.login,
+                                        wrong,
+                                    ));
+                                }
+                            }
+                            continue;
+                        }
+                        match greeting.access {
+                            Access::User => {
+                                browser.set_user(&greeting.user);
+                                if let Some(password) = offered.take() {
+                                    session.sudo = Some(crate::terminal::browse::Secret {
+                                        login: greeting.login.clone(),
+                                        user: greeting.user.clone(),
+                                        password,
+                                    });
+                                }
+                            }
+                            Access::Denied => {
+                                gate = Some(crate::terminal::gate::Gate::denied(
+                                    &greeting.user,
+                                    &greeting.login,
+                                ));
+                            }
+                            _ => {}
+                        }
+                        offered = None;
+                        match connection.take() {
+                            Some(open) => flight = Some(ask(open, String::new())),
+                            None => {
+                                browser.reply(Err(anyhow::anyhow!(text.msg.browse_reply_invalid)));
+                            }
+                        }
+                        continue;
+                    }
+                }
             }
             BrowseEvent::Read(read) => {
                 let event = match read {
@@ -1880,6 +1974,70 @@ async fn browse_keys(
                     continue;
                 };
                 idle.touch();
+                if gate.is_some() {
+                    use crate::terminal::gate::{Key as GateKey, Outcome};
+                    let keys = match event {
+                        PasteEvent::Paste(bytes) => vec![GateKey::Paste(bytes)],
+                        PasteEvent::TooLarge => continue,
+                        PasteEvent::Bytes(keys) if keys == [27] => vec![GateKey::Escape],
+                        PasteEvent::Bytes(keys) if keys.first() == Some(&27) => {
+                            if !paste.candidate.is_empty() {
+                                continue;
+                            }
+                            let Some(sequence) =
+                                read_sequence(&keys[1..], queue, input, idle).await?
+                            else {
+                                return Ok(None);
+                            };
+                            // Esc and a key at once, as Alt sends it; any
+                            // other sequence does nothing here.
+                            match sequence[..] {
+                                [27, byte] if !b"[O]P_".contains(&byte) => vec![GateKey::Escape],
+                                _ => continue,
+                            }
+                        }
+                        PasteEvent::Bytes(mut keys) => {
+                            let cancel = keys.contains(&3);
+                            let mapped = keys
+                                .iter()
+                                .map(|&key| match key {
+                                    b'\r' | b'\n' => GateKey::Enter,
+                                    127 | 8 => GateKey::Backspace,
+                                    key => GateKey::Byte(key),
+                                })
+                                .collect();
+                            zeroize::Zeroize::zeroize(&mut keys);
+                            if cancel {
+                                return Ok(Some(browsed(None, shell_wrote)));
+                            }
+                            mapped
+                        }
+                    };
+                    for key in keys {
+                        let Some(open_gate) = gate.as_mut() else {
+                            break;
+                        };
+                        match open_gate.key(key) {
+                            Outcome::None => {}
+                            Outcome::Close => gate = None,
+                            Outcome::Submit(password) => {
+                                gate = None;
+                                if let Some(open) = connection.take() {
+                                    offered = Some(password.clone());
+                                    flight = Some(answer(open, Some(password)));
+                                }
+                            }
+                            Outcome::Decline => {
+                                gate = None;
+                                if let Some(open) = connection.take() {
+                                    flight = Some(answer(open, None));
+                                }
+                            }
+                        }
+                    }
+                    dirty = true;
+                    continue;
+                }
                 match event {
                     PasteEvent::Paste(bytes) => vec![Ok(Key::Paste(bytes))],
                     PasteEvent::TooLarge => continue,

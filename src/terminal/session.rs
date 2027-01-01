@@ -85,6 +85,10 @@ pub struct Session {
     /// The last attachment ended cleanly: a shell the agent no longer
     /// lists, after `agent kill` say, ended too, and is not started anew.
     confirming_end: bool,
+    /// The login user's sudo password, once the file browser was given it
+    /// to list as the user the tab runs as; forgotten when the tab connects
+    /// again, as the host may now be another server, and on the lock.
+    pub sudo: Option<crate::terminal::browse::Secret>,
 }
 struct Preparation {
     result: oneshot::Receiver<Result<bool>>,
@@ -152,6 +156,7 @@ impl Session {
             deferred_input: None,
             attached: false,
             confirming_end: false,
+            sudo: None,
         }
     }
     /// Poll preparation without waiting for a network connection on the UI thread.
@@ -239,6 +244,7 @@ impl Session {
             }
         });
         self.parser = new_parser(self.rows, self.cols);
+        self.sudo = None;
         self.process = Some(Process {
             master,
             child,

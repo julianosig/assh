@@ -218,6 +218,18 @@ with that user only; the typed path shows where it went.
 **Download** with `Ctrl+B` `g`. It opens in the folder you are working in:
 browse with the arrows, type to filter, or paste a path, then press Enter.
 The list is laid out again when the window changes size.
+
+It lists and downloads as the user the tab runs as. After `su - other` or
+`sudo su - other` that is `other`, not the user SSH logged in as: the title
+shows `other@host`. When you logged in as root, or your login user may use
+sudo without a password, that just happens. When sudo wants a password, a
+box asks for your login user's; it is kept in memory for that tab until it
+reconnects or assh locks, and `Esc` shows your login user's files instead.
+When your login user can become the other one neither way, a box says so,
+and `Enter` shows what your login user can read. On the server the
+browser then runs as that user, from a copy of assh in
+`/tmp/assh-share-UID`; assh itself never runs as root for it unless you
+logged in as root.
 The file is saved in the folder you started ASSH from, with a number added if
 the name is taken, and on a Mac it is also put on the clipboard.
 

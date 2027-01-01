@@ -28,6 +28,14 @@ pub enum Key {
     Paste(Vec<u8>),
 }
 
+/// The login user's sudo password the file browser was given, and for
+/// which users: it is offered again only when the agent asks for the same.
+pub struct Secret {
+    pub login: String,
+    pub user: String,
+    pub password: zeroize::Zeroizing<String>,
+}
+
 /// What the caller does next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -58,6 +66,8 @@ enum Row<'a> {
 
 pub struct Browser {
     host: String,
+    /// The user it lists as, when not the one SSH logged in as.
+    user: Option<String>,
     /// The folder listed, once one is.
     dir: Option<String>,
     entries: Vec<Entry>,
@@ -90,6 +100,7 @@ impl Browser {
     pub fn new(host: &str) -> Self {
         Self {
             host: host.to_owned(),
+            user: None,
             dir: None,
             entries: Vec::new(),
             truncated: false,
@@ -104,6 +115,11 @@ impl Browser {
             typed_led: false,
             enter_waiting: None,
         }
+    }
+
+    /// Names the user it lists as, shown before the host.
+    pub fn set_user(&mut self, user: &str) {
+        self.user = Some(user.chars().filter(|c| !c.is_control()).take(64).collect());
     }
 
     /// Takes the rows the overlay has, as drawn by [`Browser::render`].
@@ -394,7 +410,11 @@ impl Browser {
             self.place_cursor(&input, top, width, out);
             return;
         }
-        let title = format!(" {}:{} ", self.host, self.dir.as_deref().unwrap_or("…"));
+        let host = match &self.user {
+            Some(user) => format!("{user}@{}", self.host),
+            None => self.host.clone(),
+        };
+        let title = format!(" {host}:{} ", self.dir.as_deref().unwrap_or("…"));
         line(out, top, "1;38;5;81;48;5;235", &fit_end(&title, width));
         line(out, top + 1, "38;5;252;48;5;236", &input);
         let rows = self.rows();

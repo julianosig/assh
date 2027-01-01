@@ -195,6 +195,17 @@ pub struct Term {
     pub browse_unsupported: &'static str,
     pub browse_failed: &'static str,
     pub browse_unavailable: &'static str,
+    pub gate_password_title: &'static str,
+    /// The tab's user, then the login user.
+    pub gate_password_text: fn(&str, &str) -> String,
+    pub gate_password_field: &'static str,
+    pub gate_password_wrong: &'static str,
+    /// The login user.
+    pub gate_password_hint: fn(&str) -> String,
+    pub gate_denied_title: &'static str,
+    /// The tab's user, then the login user.
+    pub gate_denied_text: fn(&str, &str) -> String,
+    pub gate_denied_hint: &'static str,
     pub selection: &'static str,
     pub history: fn(usize) -> String,
 }

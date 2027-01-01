@@ -4,6 +4,7 @@ pub mod async_io;
 pub mod browse;
 pub mod direct;
 pub mod footer;
+pub mod gate;
 pub mod gauges;
 pub mod idle;
 pub mod parser;

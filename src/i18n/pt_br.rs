@@ -207,6 +207,24 @@ pub static TEXT: Text = Text {
         browse_unsupported: "não é arquivo nem pasta",
         browse_failed: "não foi possível ler",
         browse_unavailable: "as pastas deste servidor não podem ser listadas · digite um caminho e Enter",
+        gate_password_title: "Senha do sudo",
+        gate_password_text: |user: &str, login: &str| {
+            format!(
+                "Esta aba roda como {user}. Para mostrar e baixar os arquivos de {user}, o assh usa o sudo de {login}, o usuário do login SSH."
+            )
+        },
+        gate_password_field: "Senha do sudo:",
+        gate_password_wrong: "Senha incorreta, tente de novo.",
+        gate_password_hint: |login: &str| {
+            format!("Enter confirma · Esc mostra os arquivos de {login}")
+        },
+        gate_denied_title: "Sem permissão",
+        gate_denied_text: |user: &str, login: &str| {
+            format!(
+                "Esta aba roda como {user}, mas {login}, o usuário do login SSH, só vira {user} como root ou com sudo, e não tem nenhum dos dois. A lista mostra o que {login} consegue ler."
+            )
+        },
+        gate_denied_hint: "Enter OK",
         selection: "SELEÇÃO · arraste e copie no terminal · Esc volta ao vivo",
         history: |lines| {
             format!("HISTÓRICO · {lines} linhas acima · Esc ao vivo · Ctrl+B,m selecionar")
