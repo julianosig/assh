@@ -182,7 +182,8 @@ fn stop(child: &mut Child) {
 /// byte at a time so that no buffer but this one ever holds it; none at the
 /// input's end.
 fn password_line() -> Result<Option<Zeroizing<Vec<u8>>>> {
-    let mut line = Zeroizing::new(Vec::with_capacity(64));
+    // Never grown, so no copy is left behind where it was.
+    let mut line = Zeroizing::new(Vec::with_capacity(PASSWORD_LIMIT));
     loop {
         match crate::platform::read_byte(0)? {
             None => return Ok(None),
@@ -247,13 +248,11 @@ fn spawn_browser(
     uid: u32,
     folders: &[u32],
 ) -> std::io::Result<Child> {
-    use std::os::unix::process::CommandExt;
     // The agent's own binary may be in a folder only the login user opens.
     let program = shared_copy().map_err(std::io::Error::other)?;
     let mut command = if crate::platform::effective_uid() == 0 {
         let mut command = Command::new(program);
-        // The standard library clears the groups when dropping from root.
-        command.uid(uid).gid(user.gid);
+        crate::platform::run_as(&mut command, user, uid)?;
         command
     } else {
         let mut command = Command::new("sudo");

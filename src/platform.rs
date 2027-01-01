@@ -107,6 +107,69 @@ pub fn account(uid: u32) -> Option<Account> {
     })
 }
 
+/// Makes the program `command` starts run as `account`, whose id is `uid`,
+/// with its group and every group it belongs to, as a login would. For a
+/// process running as root.
+pub fn run_as(
+    command: &mut std::process::Command,
+    account: &Account,
+    uid: u32,
+) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    let groups = groups_of(account)?;
+    let gid = account.gid;
+    // SAFETY: the closure runs between fork and exec and only makes the
+    // setgroups, setgid and setuid system calls, which are
+    // async-signal-safe, on data it owns, without allocating.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setgroups(groups.len() as _, groups.as_ptr()) != 0
+                || libc::setgid(gid) != 0
+                || libc::setuid(uid) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok(())
+}
+
+/// The groups `account` belongs to, its own first.
+#[cfg(target_os = "linux")]
+fn groups_of(account: &Account) -> std::io::Result<Vec<libc::gid_t>> {
+    let name = std::ffi::CString::new(account.name.as_str())?;
+    let mut groups: Vec<libc::gid_t> = vec![0; 64];
+    loop {
+        let mut count = libc::c_int::try_from(groups.len()).unwrap_or(libc::c_int::MAX);
+        // SAFETY: `name` is NUL-terminated and `groups` has room for
+        // `count` entries; both outlive the call, which sets `count`.
+        let found = unsafe {
+            libc::getgrouplist(
+                name.as_ptr(),
+                account.gid,
+                groups.as_mut_ptr(),
+                &raw mut count,
+            )
+        };
+        let count = usize::try_from(count).unwrap_or(0);
+        if found >= 0 {
+            groups.truncate(count);
+            return Ok(groups);
+        }
+        if count <= groups.len() || count > 65_536 {
+            return Err(std::io::Error::other("getgrouplist"));
+        }
+        groups.resize(count, 0);
+    }
+}
+
+/// Elsewhere, its own group only: the tab's user is not known there.
+#[cfg(not(target_os = "linux"))]
+fn groups_of(account: &Account) -> std::io::Result<Vec<libc::gid_t>> {
+    Ok(vec![account.gid])
+}
+
 /// The working directory of process `pid`, where the system says it: on
 /// Linux, `/proc/<pid>/cwd`. Elsewhere, or for a process of another user,
 /// there is none.
