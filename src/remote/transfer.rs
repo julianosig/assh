@@ -98,10 +98,16 @@ pub fn receive(
     let name = format!("{id}-{}", std::process::id());
     use std::os::unix::fs::PermissionsExt;
     // Foreground program running as another user (su/sudo): the upload must be readable by it.
-    let shell = tab.and_then(|(runtime, session)| {
-        crate::agent::shell_pid(&crate::agent::runtime(runtime).ok()?, &session)
-    });
-    let shared = crate::platform::share::recipient(shell).and_then(|recipient| {
+    // A tab that cannot be found keeps the upload private, rather than
+    // sharing it with whoever another tab runs as.
+    let recipient = match tab {
+        Some((runtime, session)) => crate::agent::runtime(runtime)
+            .ok()
+            .and_then(|runtime| crate::agent::shell_pid(&runtime, &session))
+            .and_then(|shell| crate::platform::share::recipient(Some(shell))),
+        None => crate::platform::share::recipient(None),
+    };
+    let shared = recipient.and_then(|recipient| {
         let dir = crate::platform::share::base().ok()?.join(&name);
         fs::create_dir(&dir).ok()?;
         let granted = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
