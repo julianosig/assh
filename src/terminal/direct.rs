@@ -1812,6 +1812,17 @@ async fn browse_keys(
                 output.extend_from_slice(b"\x1b[0m\x1b[2J");
             }
             browser.render(text, top, height, cols, &mut output);
+            // Too small for the box: one line over the browser's first says
+            // what the keys now go to.
+            if let Some(gate) = &gate
+                && gate.layout(text, height, cols).is_none()
+            {
+                let _ = write!(
+                    output,
+                    "\x1b[{top};1H\x1b[0;48;5;236;38;5;252m{}\x1b[0m\x1b[?25l",
+                    gate.line(text, cols.saturating_sub(1))
+                );
+            }
             if let Some(crate::terminal::gate::Drawn {
                 rect,
                 lines,

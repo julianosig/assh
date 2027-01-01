@@ -85,7 +85,8 @@ impl Gate {
             kind,
             user: shown_name(user),
             login: shown_name(login),
-            typed: Zeroizing::new(Vec::new()),
+            // Never grown, so no copy is left behind where it was.
+            typed: Zeroizing::new(Vec::with_capacity(TYPED_LIMIT)),
         }
     }
 
@@ -140,6 +141,21 @@ impl Gate {
             .iter()
             .filter(|&&byte| byte & 0xC0 != 0x80)
             .count()
+    }
+
+    /// One line for a window too small for the box: what is asked, and how
+    /// many characters were typed; `cols` wide.
+    pub fn line(&self, text: &Text, cols: u16) -> String {
+        let t = &text.term;
+        let said = match self.kind {
+            Kind::Password { .. } => format!(
+                " {} {}",
+                t.gate_password_field,
+                "•".repeat(self.typed_count().min(usize::from(cols)))
+            ),
+            Kind::Denied => format!(" {} · {}", t.gate_denied_title, t.gate_denied_hint),
+        };
+        padded(&said, usize::from(cols))
     }
 
     /// The box in an area of `rows` by `cols`, from 0; none when it does
@@ -330,6 +346,10 @@ mod tests {
                 }
                 assert!(gate.layout(text, 4, 80).is_none());
                 assert!(gate.layout(text, 24, 20).is_none());
+                for cols in [1, 10, 20] {
+                    let line = gate.line(text, cols);
+                    assert_eq!(text_width(&line), usize::from(cols), "{line:?}");
+                }
             }
         }
     }

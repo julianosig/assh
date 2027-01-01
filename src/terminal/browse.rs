@@ -369,6 +369,8 @@ impl Browser {
             // Bytes only ever follow a download asked for.
             Ok(Reply::Data { .. }) | Err(_) => {
                 self.note = Some(Note::Unavailable);
+                // A path typed now goes as the login user.
+                self.user = None;
                 Action::None
             }
         };
@@ -894,6 +896,25 @@ mod tests {
             assert!(contents.contains("1.0 GiB"));
             assert!(contents.contains("[2J]52;c;aGk=evil"));
         }
+    }
+
+    #[test]
+    fn the_title_names_the_user_listed_as_until_the_connection_breaks() {
+        let mut browser = listed("/home/bob", vec![]);
+        browser.set_user("bob\x1b[2J");
+        let title = |browser: &Browser| {
+            let parser = screen(browser, Lang::En, 10, 60);
+            parser
+                .screen()
+                .contents()
+                .lines()
+                .next()
+                .unwrap()
+                .to_owned()
+        };
+        assert!(title(&browser).contains("bob[2J@"), "{}", title(&browser));
+        browser.reply(Err(anyhow::anyhow!("gone")));
+        assert!(!title(&browser).contains("bob[2J@"), "{}", title(&browser));
     }
 
     #[test]
