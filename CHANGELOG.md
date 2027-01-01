@@ -18,6 +18,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `Ctrl+B` and the left arrow, or `[`, on the dashboard opened the tab
   before the last instead of the last.
+- A file pasted with `Ctrl+B` `p` after `sudo su - other` was left where
+  only the SSH login user could read it: `sudo` runs `su` on a terminal
+  of its own, which assh did not look into. It is now shared with the
+  user the tab runs as, and that tab's user, not the one of whichever
+  tab was typed in last.
 
 ### Changed
 

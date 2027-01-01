@@ -211,9 +211,9 @@ centred in the window even after it changes size, and a file that
 arrives incomplete is thrown away.
 
 Uploads land in `~/.local/share/assh/uploads` on the server and stay until
-you delete them. On Linux, if the shell runs as another user (after `su`),
-the file goes to `/tmp/assh-share-UID` instead, shared with that user;
-the typed path shows where it went.
+you delete them. On Linux, if the tab runs as another user (after `su` or
+`sudo su - other`), the file goes to `/tmp/assh-share-UID` instead, shared
+with that user only; the typed path shows where it went.
 
 **Download** with `Ctrl+B` `g`. It opens in the folder you are working in:
 browse with the arrows, type to filter, or paste a path, then press Enter.

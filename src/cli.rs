@@ -122,6 +122,13 @@ enum FileAction {
         // any other length is refused. Between client and agent only.
         #[arg(long, hide = true)]
         size: Option<u64>,
+        // The tab the upload is for: its foreground user, after `su` or
+        // `sudo` another one, must be able to read it. Between client and
+        // agent only, as is the agent's runtime directory that finds it.
+        #[arg(long, hide = true)]
+        session: Option<String>,
+        #[arg(long, hide = true, requires = "session")]
+        runtime: Option<PathBuf>,
         name: String,
     },
     Get {
@@ -445,8 +452,14 @@ pub async fn run() -> Result<()> {
         Some(Action::File { action }) => {
             return match action {
                 // Blocking copies of stdin and stdout, off the runtime.
-                FileAction::Put { size, name } => {
-                    tokio::task::spawn_blocking(move || transfer::receive(&name, size)).await?
+                FileAction::Put {
+                    size,
+                    session,
+                    runtime,
+                    name,
+                } => {
+                    let tab = session.map(|session| (runtime, session));
+                    tokio::task::spawn_blocking(move || transfer::receive(&name, size, tab)).await?
                 }
                 FileAction::Get { path } => {
                     tokio::task::spawn_blocking(move || transfer::send(&path)).await?
@@ -494,7 +507,10 @@ pub async fn run() -> Result<()> {
     let hosts = config::discover_hosts(&config.ssh_config)?;
     match command {
         Some(Action::Upload { host, path }) => {
-            println!("{}", transfer::upload(&config, &host, &path, None).await?);
+            println!(
+                "{}",
+                transfer::upload(&config, &host, None, &path, None).await?
+            );
         }
         Some(Action::Download { host, path }) => {
             println!(

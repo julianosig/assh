@@ -27,6 +27,8 @@ pub struct Proc {
     pub pid: i32,
     pub ppid: i32,
     pub pgrp: i32,
+    /// The session it belongs to: its own pid when it leads one.
+    pub sid: i32,
     pub tty_nr: i32,
     pub tpgid: i32,
     pub uid: u32,
@@ -34,15 +36,16 @@ pub struct Proc {
     pub argv: Vec<String>,
 }
 
-/// Fields of `/proc/<pid>/stat`: (ppid, pgrp, tty_nr, tpgid).
-pub fn parse_stat(stat: &str) -> Option<(i32, i32, i32, i32)> {
-    // `comm` fica entre parênteses e pode conter espaços ou ')'.
+/// Fields of `/proc/<pid>/stat`: (ppid, pgrp, session, tty_nr, tpgid).
+pub fn parse_stat(stat: &str) -> Option<(i32, i32, i32, i32, i32)> {
+    // `comm` is in parentheses and may hold spaces or ')'.
     let rest = &stat[stat.rfind(')')? + 1..];
     let fields: Vec<&str> = rest.split_whitespace().collect();
     // state ppid pgrp session tty_nr tpgid
     Some((
         fields.get(1)?.parse().ok()?,
         fields.get(2)?.parse().ok()?,
+        fields.get(3)?.parse().ok()?,
         fields.get(4)?.parse().ok()?,
         fields.get(5)?.parse().ok()?,
     ))
@@ -70,11 +73,135 @@ fn is_agent(proc: &Proc, owner: u32) -> bool {
             .is_some_and(|name| name.to_string_lossy().starts_with("assh"))
 }
 
+/// Shells that are not listed in `/etc/shells` on every system.
+pub const USUAL_SHELLS: &[&str] = &[
+    "sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "tcsh", "csh", "ash",
+];
+
+/// Whether `proc` is a shell: its program, a login shell's leading `-`
+/// left out, is one of `shells`.
+fn is_shell(proc: &Proc, shells: &[String]) -> bool {
+    proc.argv.first().is_some_and(|program| {
+        let program = program.strip_prefix('-').unwrap_or(program);
+        let name = Path::new(program)
+            .file_name()
+            .map(|name| name.to_string_lossy());
+        name.is_some_and(|name| shells.iter().any(|shell| *shell == name))
+    })
+}
+
+/// What the terminal of a tab's shell is running, as [`current`] finds it.
+#[derive(Debug, Clone, Copy)]
+pub struct Current<'a> {
+    /// What leads the foreground, in the innermost terminal.
+    pub leader: &'a Proc,
+    /// The nearest shell at or above `leader`, the tab's own at most.
+    pub shell: &'a Proc,
+}
+
+impl Current<'_> {
+    /// The user the tab is running as: the foreground's, except that a
+    /// command run as root by `sudo` from another user's shell leaves
+    /// that shell's user.
+    pub fn uid(&self) -> u32 {
+        if self.leader.uid == 0 && self.shell.uid != 0 {
+            self.shell.uid
+        } else {
+            self.leader.uid
+        }
+    }
+}
+
+/// What the terminal of the tab's `shell` runs in its foreground. A program
+/// such as `sudo` (with `use_pty`) or `su --pty` runs what it starts on a
+/// terminal of its own, which then is followed: only through the
+/// foreground group, and only when exactly one such terminal is there.
+pub fn current<'a>(procs: &'a [Proc], shell: &'a Proc, shells: &[String]) -> Option<Current<'a>> {
+    let mut terminal = shell;
+    let mut leader = None;
+    for _ in 0..8 {
+        if terminal.tty_nr == 0 || terminal.tpgid <= 0 {
+            break;
+        }
+        let group: Vec<&Proc> = procs
+            .iter()
+            .filter(|p| p.pgrp == terminal.tpgid && p.tty_nr == terminal.tty_nr)
+            .collect();
+        let Some(first) = group.iter().min_by_key(|p| p.pid != terminal.tpgid) else {
+            break;
+        };
+        leader = Some(*first);
+        let inner: Vec<&Proc> = procs
+            .iter()
+            .filter(|p| {
+                p.pid == p.sid
+                    && p.tty_nr != 0
+                    && p.tty_nr != terminal.tty_nr
+                    && p.tpgid > 0
+                    && group.iter().any(|member| member.pid == p.ppid)
+            })
+            .collect();
+        match inner[..] {
+            [one] => terminal = one,
+            _ => break,
+        }
+    }
+    let leader = leader?;
+    let mut above = leader;
+    for _ in 0..64 {
+        if above.pid == shell.pid || is_shell(above, shells) {
+            return Some(Current {
+                leader,
+                shell: above,
+            });
+        }
+        above = procs.iter().find(|p| p.pid == above.ppid)?;
+    }
+    None
+}
+
+/// The basenames of the shells `/etc/shells` lists, and the usual ones.
+pub fn parse_shells(text: &str) -> Vec<String> {
+    let listed = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with('/'))
+        .filter_map(|line| Path::new(line).file_name())
+        .map(|name| name.to_string_lossy().into_owned());
+    let mut shells: Vec<String> = USUAL_SHELLS
+        .iter()
+        .map(|shell| (*shell).to_owned())
+        .chain(listed)
+        .collect();
+    shells.sort();
+    shells.dedup();
+    shells
+}
+
+/// Who a tab's terminal runs as, for the file browser.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tab {
+    pub uid: u32,
+    /// The processes whose working folders to start in, best first.
+    pub folders: Vec<u32>,
+}
+
+/// The user a file shared with the foreground goes to, when it must be
+/// shared at all: the owner itself and root can already read it.
+fn recipient_of(current: &Current<'_>, owner: u32) -> Option<Recipient> {
+    Some(Recipient {
+        uid: current.leader.uid,
+        gid: current.leader.gid,
+    })
+    .filter(|r| r.uid != owner && r.uid != 0)
+}
+
 /// Picks the foreground user of the most recently used assh terminal.
 /// `last_input` returns the atime of the session shell's terminal.
 pub fn choose(
     procs: &[Proc],
     owner: u32,
+    shells: &[String],
     last_input: impl Fn(&Proc) -> Option<SystemTime>,
 ) -> Option<Recipient> {
     let agents: Vec<i32> = procs
@@ -85,20 +212,9 @@ pub fn choose(
     procs
         .iter()
         .filter(|shell| agents.contains(&shell.ppid) && shell.tty_nr != 0 && shell.tpgid > 0)
-        .filter_map(|shell| {
-            let foreground = procs
-                .iter()
-                .filter(|p| p.pgrp == shell.tpgid)
-                .min_by_key(|p| p.pid != shell.tpgid)?;
-            Some((last_input(shell)?, foreground))
-        })
+        .filter_map(|shell| Some((last_input(shell)?, current(procs, shell, shells)?)))
         .max_by_key(|(time, _)| *time)
-        .map(|(_, p)| Recipient {
-            uid: p.uid,
-            gid: p.gid,
-        })
-        // O próprio dono e root já conseguem ler o upload.
-        .filter(|r| r.uid != owner && r.uid != 0)
+        .and_then(|(_, current)| recipient_of(&current, owner))
 }
 
 const ACL_USER_OBJ: u16 = 0x01;
@@ -138,7 +254,8 @@ mod imp {
 
     fn read_proc(pid: i32) -> Option<Proc> {
         let dir = PathBuf::from(format!("/proc/{pid}"));
-        let (ppid, pgrp, tty_nr, tpgid) = parse_stat(&fs::read_to_string(dir.join("stat")).ok()?)?;
+        let (ppid, pgrp, sid, tty_nr, tpgid) =
+            parse_stat(&fs::read_to_string(dir.join("stat")).ok()?)?;
         let (uid, gid) = parse_ids(&fs::read_to_string(dir.join("status")).ok()?)?;
         let argv = fs::read(dir.join("cmdline"))
             .ok()?
@@ -150,6 +267,7 @@ mod imp {
             pid,
             ppid,
             pgrp,
+            sid,
             tty_nr,
             tpgid,
             uid,
@@ -158,17 +276,54 @@ mod imp {
         })
     }
 
-    pub fn recipient() -> Option<Recipient> {
-        let procs: Vec<Proc> = fs::read_dir("/proc")
-            .ok()?
-            .flatten()
+    fn processes() -> Vec<Proc> {
+        let Ok(dir) = fs::read_dir("/proc") else {
+            return Vec::new();
+        };
+        dir.flatten()
             .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
             .filter_map(read_proc)
-            .collect();
+            .collect()
+    }
+
+    fn shells() -> Vec<String> {
+        parse_shells(&fs::read_to_string("/etc/shells").unwrap_or_default())
+    }
+
+    /// Whom an upload is shared with: the foreground user of the terminal
+    /// of the tab's `shell` or, when the tab is not known, of the most
+    /// recently used assh terminal.
+    pub fn recipient(shell: Option<u32>) -> Option<Recipient> {
+        let procs = processes();
         let owner = crate::platform::effective_uid();
-        choose(&procs, owner, |shell| {
-            let tty = fs::read_link(format!("/proc/{}/fd/0", shell.pid)).ok()?;
-            fs::metadata(tty).ok()?.accessed().ok()
+        let shells = shells();
+        match shell {
+            Some(pid) => {
+                let shell = procs.iter().find(|p| i64::from(p.pid) == i64::from(pid))?;
+                recipient_of(&current(&procs, shell, &shells)?, owner)
+            }
+            None => choose(&procs, owner, &shells, |shell| {
+                let tty = fs::read_link(format!("/proc/{}/fd/0", shell.pid)).ok()?;
+                fs::metadata(tty).ok()?.accessed().ok()
+            }),
+        }
+    }
+
+    /// Who the terminal of the tab's `shell` runs as, and the processes
+    /// whose folders it is in.
+    pub fn tab(shell: u32) -> Option<Tab> {
+        let procs = processes();
+        let shell = procs
+            .iter()
+            .find(|p| i64::from(p.pid) == i64::from(shell))?;
+        let current = current(&procs, shell, &shells())?;
+        let pid = |proc: &Proc| u32::try_from(proc.pid).ok();
+        Some(Tab {
+            uid: current.uid(),
+            folders: [current.leader, current.shell, shell]
+                .into_iter()
+                .filter_map(pid)
+                .collect(),
         })
     }
 
@@ -219,11 +374,14 @@ mod imp {
 
 #[cfg(not(target_os = "linux"))]
 mod imp {
-    use super::Recipient;
+    use super::{Recipient, Tab};
     use anyhow::{Result, bail};
     use std::path::PathBuf;
 
-    pub fn recipient() -> Option<Recipient> {
+    pub fn recipient(_shell: Option<u32>) -> Option<Recipient> {
+        None
+    }
+    pub fn tab(_shell: u32) -> Option<Tab> {
         None
     }
     pub fn base() -> Result<PathBuf> {
@@ -234,7 +392,7 @@ mod imp {
     }
 }
 
-pub use imp::{base, grant, recipient};
+pub use imp::{base, grant, recipient, tab};
 
 #[cfg(test)]
 mod tests {
@@ -244,7 +402,10 @@ mod tests {
     #[test]
     fn stat_with_spaces_in_comm() {
         let stat = "817055 (claude (x) y) S 809940 817055 809940 34825 817055 4194560 1 2";
-        assert_eq!(parse_stat(stat), Some((809940, 817055, 34825, 817055)));
+        assert_eq!(
+            parse_stat(stat),
+            Some((809940, 817055, 809940, 34825, 817055))
+        );
     }
 
     #[test]
@@ -258,6 +419,7 @@ mod tests {
             pid,
             ppid,
             pgrp,
+            sid: pgrp,
             tty_nr: tty,
             tpgid,
             uid,
@@ -311,7 +473,7 @@ mod tests {
     #[test]
     fn picks_foreground_user_of_most_recent_terminal() {
         assert_eq!(
-            choose(&table(), 0, times),
+            choose(&table(), 0, &shells(), times),
             Some(Recipient {
                 uid: 1002,
                 gid: 1002
@@ -326,7 +488,7 @@ mod tests {
         procs
             .iter_mut()
             .for_each(|p| p.uid = if p.pid == 22 { 0 } else { p.uid });
-        assert_eq!(choose(&procs, 0, times), None);
+        assert_eq!(choose(&procs, 0, &shells(), times), None);
     }
 
     #[test]
@@ -346,12 +508,128 @@ mod tests {
             proc(22, 21, 22, 3, 22, 1005, &["claude"]),
         ];
         assert_eq!(
-            choose(&procs, 1000, |_| Some(SystemTime::UNIX_EPOCH)),
+            choose(&procs, 1000, &shells(), |_| Some(SystemTime::UNIX_EPOCH)),
             Some(Recipient {
                 uid: 1005,
                 gid: 1005
             })
         );
+    }
+
+    fn shells() -> Vec<String> {
+        parse_shells("# comment\n/bin/bash\n/usr/bin/zsh\n\n/usr/local/bin/nu\n")
+    }
+
+    #[test]
+    fn the_shells_are_those_listed_and_the_usual_ones() {
+        let shells = shells();
+        assert!(
+            ["bash", "zsh", "nu", "sh", "fish"]
+                .iter()
+                .all(|s| shells.contains(&s.to_string()))
+        );
+        assert!(!shells.iter().any(|s| s.starts_with('#') || s.is_empty()));
+    }
+
+    /// A session leader on a terminal of its own, as `sudo` with `use_pty`
+    /// starts for what it runs.
+    fn leader(pid: i32, ppid: i32, tty: i32, tpgid: i32, uid: u32, argv: &[&str]) -> Proc {
+        Proc {
+            sid: pid,
+            ..proc(pid, ppid, pid, tty, tpgid, uid, argv)
+        }
+    }
+
+    /// The tab's shell as the login user 1000, with `sudo su - bob` run on
+    /// sudo's own terminal (tty 19) and `claude` in its foreground.
+    fn sudo_su() -> Vec<Proc> {
+        vec![
+            proc(
+                10,
+                1,
+                10,
+                0,
+                -1,
+                1000,
+                &["/home/alice/.local/bin/assh", "agent", "serve"],
+            ),
+            leader(20, 10, 5, 21, 1000, &["/bin/bash", "-l"]),
+            proc(21, 20, 21, 5, 21, 0, &["sudo", "su", "-", "bob"]),
+            leader(22, 21, 19, 25, 0, &["sudo", "su", "-", "bob"]),
+            Proc {
+                sid: 22,
+                ..proc(23, 22, 23, 19, 25, 0, &["su", "-", "bob"])
+            },
+            Proc {
+                sid: 22,
+                ..proc(24, 23, 24, 19, 25, 1001, &["-bash"])
+            },
+            Proc {
+                sid: 22,
+                ..proc(25, 24, 25, 19, 25, 1001, &["claude"])
+            },
+        ]
+    }
+
+    #[test]
+    fn the_tab_user_is_found_through_the_terminal_sudo_opens() {
+        let procs = sudo_su();
+        let current = current(&procs, &procs[1], &shells()).unwrap();
+        assert_eq!(
+            (current.leader.pid, current.shell.pid, current.uid()),
+            (25, 24, 1001)
+        );
+        assert_eq!(
+            choose(&procs, 1000, &shells(), |_| Some(SystemTime::UNIX_EPOCH)),
+            Some(Recipient {
+                uid: 1001,
+                gid: 1001
+            })
+        );
+    }
+
+    #[test]
+    fn a_command_sudo_runs_as_root_leaves_the_shells_user() {
+        // `sudo journalctl -f` typed in the login user's shell.
+        let procs = vec![
+            leader(20, 10, 5, 21, 1000, &["-bash"]),
+            proc(21, 20, 21, 5, 21, 0, &["sudo", "journalctl", "-f"]),
+            leader(22, 21, 19, 23, 0, &["sudo", "journalctl", "-f"]),
+            Proc {
+                sid: 22,
+                ..proc(23, 22, 23, 19, 23, 0, &["journalctl", "-f"])
+            },
+        ];
+        let current = current(&procs, &procs[0], &shells()).unwrap();
+        assert_eq!(
+            (current.leader.pid, current.shell.pid, current.uid()),
+            (23, 20, 1000)
+        );
+        // Root reads an upload without being given it.
+        assert_eq!(recipient_of(&current, 1000), None);
+        // `sudo -i`: root's own login shell is what the tab runs as.
+        let mut procs = procs;
+        procs[3].argv = vec!["-bash".into()];
+        let current = current_of(&procs);
+        assert_eq!((current.shell.pid, current.uid()), (23, 0));
+    }
+
+    fn current_of(procs: &[Proc]) -> Current<'_> {
+        current(procs, &procs[0], &shells()).unwrap()
+    }
+
+    #[test]
+    fn only_the_foreground_and_one_inner_terminal_are_followed() {
+        let mut procs = sudo_su();
+        // A background job of the login shell with a terminal of its own.
+        procs.push(proc(30, 20, 30, 5, 21, 1000, &["script", "-q"]));
+        procs.push(leader(31, 30, 40, 32, 1002, &["-bash"]));
+        assert_eq!(current(&procs, &procs[1], &shells()).unwrap().uid(), 1001);
+        // Two terminals below the foreground: which one is meant is not
+        // known, so none is followed.
+        procs.push(leader(26, 21, 41, 27, 1003, &["-zsh"]));
+        let current = current(&procs, &procs[1], &shells()).unwrap();
+        assert_eq!((current.leader.pid, current.uid()), (21, 1000));
     }
 
     #[test]

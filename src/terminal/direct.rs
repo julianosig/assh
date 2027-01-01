@@ -1108,13 +1108,19 @@ async fn run_inner(
                         if pending.is_none() {
                             let config = config.clone();
                             let host = saved.host.clone();
+                            let name = saved.name.clone();
                             session.deferred_input = Some(Vec::new());
                             let progress = std::sync::Arc::new(Progress::default());
                             uploading = Some(progress.clone());
                             pending = Some(operation(async move {
-                                transfer::clipboard_paste(&config, &host, Some(&progress))
-                                    .await
-                                    .map(OperationResult::Paste)
+                                transfer::clipboard_paste(
+                                    &config,
+                                    &host,
+                                    Some(&name),
+                                    Some(&progress),
+                                )
+                                .await
+                                .map(OperationResult::Paste)
                             }));
                             status = Notice::ok(t.transferring_clipboard);
                         }
@@ -1272,6 +1278,7 @@ async fn run_inner(
                         if let Some(files) = replacement.filter(|_| pending.is_none()) {
                             let config = config.clone();
                             let host = saved.host.clone();
+                            let name = saved.name.clone();
                             session.deferred_input = Some(Vec::new());
                             let progress = std::sync::Arc::new(Progress::default());
                             uploading = Some(progress.clone());
@@ -1283,6 +1290,7 @@ async fn run_inner(
                                             &transfer::upload(
                                                 &config,
                                                 &host,
+                                                Some(&name),
                                                 std::path::Path::new(&file),
                                                 Some(&progress),
                                             )

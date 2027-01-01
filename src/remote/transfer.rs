@@ -79,7 +79,13 @@ fn copy_reporting(
     }
     count(done)
 }
-pub fn receive(name: &str, size: Option<u64>) -> Result<()> {
+/// Receives an upload on stdin. `tab` is the runtime directory and the
+/// session it is for, whose foreground user must be able to read it.
+pub fn receive(
+    name: &str,
+    size: Option<u64>,
+    tab: Option<(Option<PathBuf>, String)>,
+) -> Result<()> {
     let filename = Path::new(name)
         .file_name()
         .context(i18n::t().msg.file_name_invalid)?
@@ -92,7 +98,10 @@ pub fn receive(name: &str, size: Option<u64>) -> Result<()> {
     let name = format!("{id}-{}", std::process::id());
     use std::os::unix::fs::PermissionsExt;
     // Foreground program running as another user (su/sudo): the upload must be readable by it.
-    let shared = crate::platform::share::recipient().and_then(|recipient| {
+    let shell = tab.and_then(|(runtime, session)| {
+        crate::agent::shell_pid(&crate::agent::runtime(runtime).ok()?, &session)
+    });
+    let shared = crate::platform::share::recipient(shell).and_then(|recipient| {
         let dir = crate::platform::share::base().ok()?.join(&name);
         fs::create_dir(&dir).ok()?;
         let granted = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
@@ -152,9 +161,12 @@ pub fn send(path: &Path) -> Result<()> {
     std::io::copy(&mut file, &mut std::io::stdout().lock())?;
     Ok(())
 }
+/// Uploads `path` to `host`, readable by the foreground user of `session`
+/// when that is given.
 pub async fn upload(
     config: &Config,
     host: &str,
+    session: Option<&str>,
     path: &Path,
     progress: Option<&Progress>,
 ) -> Result<String> {
@@ -178,7 +190,15 @@ pub async fn upload(
         progress.start(&filename, total);
     }
     let size = total.to_string();
-    let command = remote_command(config, &["file", "put", "--size", &size, "--", &filename]);
+    let mut args = vec!["file", "put", "--size", &size];
+    if let Some(session) = session {
+        args.extend(["--session", session]);
+        if let Some(runtime) = &config.remote_runtime {
+            args.extend(["--runtime", runtime]);
+        }
+    }
+    args.extend(["--", &filename]);
+    let command = remote_command(config, &args);
     let connect = std::time::Duration::from_secs(config.connect_timeout_seconds.into());
     let socket = crate::remote::mux::socket(config, host);
     let attempt = |socket: Option<PathBuf>| {
@@ -410,10 +430,11 @@ fn read_clipboard() -> Result<ClipboardContent> {
 pub async fn clipboard_paste(
     config: &Config,
     host: &str,
+    session: Option<&str>,
     progress: Option<&Progress>,
 ) -> Result<String> {
     let content = tokio::task::spawn_blocking(read_clipboard).await??;
-    paste_content(config, host, content, progress).await
+    paste_content(config, host, session, content, progress).await
 }
 #[cfg(all(target_os = "macos", test))]
 async fn clipboard_paste_from(
@@ -421,12 +442,13 @@ async fn clipboard_paste_from(
     host: &str,
     clipboard: &crate::platform::clipboard::Clipboard,
 ) -> Result<String> {
-    paste_content(config, host, clipboard_content(clipboard)?, None).await
+    paste_content(config, host, None, clipboard_content(clipboard)?, None).await
 }
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn paste_content(
     config: &Config,
     host: &str,
+    session: Option<&str>,
     content: ClipboardContent,
     progress: Option<&Progress>,
 ) -> Result<String> {
@@ -435,7 +457,8 @@ async fn paste_content(
             let mut paths = Vec::new();
             for file in files {
                 paths.push(
-                    shell_words::quote(&upload(config, host, &file, progress).await?).into_owned(),
+                    shell_words::quote(&upload(config, host, session, &file, progress).await?)
+                        .into_owned(),
                 );
             }
             Ok(paths.join(" "))
@@ -445,7 +468,7 @@ async fn paste_content(
             // paste is cancelled meanwhile, Tokio drops that result, and with
             // it the directory, on the worker's thread.
             let temp = tokio::task::spawn_blocking(move || TempImage::write(&png)).await??;
-            upload(config, host, &temp.file, progress)
+            upload(config, host, session, &temp.file, progress)
                 .await
                 .map(|p| shell_words::quote(&p).into_owned())
         }
@@ -508,6 +531,7 @@ impl Drop for TempImage {
 pub async fn clipboard_paste(
     _config: &Config,
     _host: &str,
+    _session: Option<&str>,
     _progress: Option<&Progress>,
 ) -> Result<String> {
     bail!(i18n::t().os.clipboard_unsupported)
@@ -535,7 +559,7 @@ mod download_tests {
         let config = Config::default();
         // Refused before any connection: nothing here reaches ssh.
         for path in [dir.path().to_owned(), dir.path().join("missing")] {
-            let error = upload(&config, "dev", &path, None).await.unwrap_err();
+            let error = upload(&config, "dev", None, &path, None).await.unwrap_err();
             let expected = (i18n::t().msg.select_regular_file)(&path.display().to_string());
             assert_eq!(error.to_string(), expected);
         }

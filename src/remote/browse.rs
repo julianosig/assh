@@ -181,17 +181,18 @@ fn answer(path: &Path) -> Result<Reply, Problem> {
 }
 
 /// The folders to start in for `session`, best first: the one of what runs
-/// in the foreground of its terminal, which after `su` is another shell,
-/// then the one of the shell the tab began with. A program of another user
-/// does not show its folder unless the agent runs as root. None when
-/// nothing can be told: no daemon, the session ended, or no `/proc`.
+/// in the foreground of its terminal, after `su` or `sudo` another user's,
+/// then that of the shell it runs in, then that of the shell the tab began
+/// with. A program of another user does not show its folder unless the
+/// agent runs as that user or as root. None when nothing can be told: no
+/// daemon, the session ended, or no `/proc`.
 pub fn start_directories(runtime: &Path, session: &str) -> Vec<PathBuf> {
     let Some(shell) = crate::agent::shell_pid(runtime, session) else {
         return Vec::new();
     };
-    crate::platform::foreground_process(shell)
+    let folders = crate::platform::share::tab(shell).map_or_else(|| vec![shell], |tab| tab.folders);
+    folders
         .into_iter()
-        .chain([shell])
         .filter_map(crate::platform::process_directory)
         .collect()
 }

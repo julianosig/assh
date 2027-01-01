@@ -2,7 +2,7 @@ use std::{
     fs,
     io::{Read, Write},
     os::unix::net::UnixStream,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -358,6 +358,44 @@ fn replaced_on_connection(version: &str) {
     );
     let remote = String::from_utf8(output.stdout).unwrap();
     assert_eq!(fs::read_to_string(remote.trim()).unwrap(), "hello");
+}
+
+/// An upload names the tab it is for, so that the user that tab runs as can
+/// read it; a tab no daemon knows leaves the upload the login user's.
+#[test]
+fn an_upload_for_a_tab_the_daemon_does_not_know_is_kept_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("agent");
+    let mut put = Command::new(env!("CARGO_BIN_EXE_assh"))
+        .args([
+            "file",
+            "put",
+            "--size",
+            "5",
+            "--session",
+            "nosuch",
+            "--runtime",
+        ])
+        .arg(&runtime)
+        .args(["--", "note.txt"])
+        .env("HOME", dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    put.stdin.take().unwrap().write_all(b"hello").unwrap();
+    let output = put.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let path = PathBuf::from(String::from_utf8(output.stdout).unwrap().trim());
+    assert!(path.starts_with(dir.path().join(".local/share/assh/uploads")));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "hello");
+    let mode = fs::metadata(path.parent().unwrap())
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700);
 }
 
 /// Where `agent browse` starts for the session of [`attach`].
