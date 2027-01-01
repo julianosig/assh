@@ -99,16 +99,20 @@ pub struct Current<'a> {
     pub shell: &'a Proc,
 }
 
-impl Current<'_> {
-    /// The user the tab is running as: the foreground's, except that a
-    /// command run as root by `sudo` from another user's shell leaves
-    /// that shell's user.
-    pub fn uid(&self) -> u32 {
+impl<'a> Current<'a> {
+    /// The process whose user the tab is running as: the foreground's,
+    /// except that a command run as root by `sudo` from another user's
+    /// shell leaves that shell's.
+    pub fn account(&self) -> &'a Proc {
         if self.leader.uid == 0 && self.shell.uid != 0 {
-            self.shell.uid
+            self.shell
         } else {
-            self.leader.uid
+            self.leader
         }
+    }
+
+    pub fn uid(&self) -> u32 {
+        self.account().uid
     }
 }
 
@@ -189,9 +193,10 @@ pub struct Tab {
 /// The user a file shared with the foreground goes to, when it must be
 /// shared at all: the owner itself and root can already read it.
 fn recipient_of(current: &Current<'_>, owner: u32) -> Option<Recipient> {
+    let account = current.account();
     Some(Recipient {
-        uid: current.leader.uid,
-        gid: current.leader.gid,
+        uid: account.uid,
+        gid: account.gid,
     })
     .filter(|r| r.uid != owner && r.uid != 0)
 }
@@ -607,6 +612,17 @@ mod tests {
         );
         // Root reads an upload without being given it.
         assert_eq!(recipient_of(&current, 1000), None);
+        // The same in bob's shell, reached by `su - bob`: bob still reads
+        // what is pasted, as the browser lists as bob.
+        let mut nested = procs.clone();
+        (nested[0].uid, nested[0].gid) = (1001, 1001);
+        assert_eq!(
+            recipient_of(&current_of(&nested), 1000),
+            Some(Recipient {
+                uid: 1001,
+                gid: 1001
+            })
+        );
         // `sudo -i`: root's own login shell is what the tab runs as.
         let mut procs = procs;
         procs[3].argv = vec!["-bash".into()];
