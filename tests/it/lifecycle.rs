@@ -1237,6 +1237,70 @@ fn agent_confirmed_closed_history_disappears_without_reattaching() {
 }
 
 #[test]
+fn a_server_newer_than_this_client_stops_it_with_a_box_and_is_never_replaced() {
+    // The probe finds a newer agent; anything else the client ran there
+    // would be an attempt to replace it or to attach.
+    let dir = fixture(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ASSH_TEST_DIR/commands\"\ncase \"$*\" in *ASSH_MISSING*) printf 'assh 99.0.0\\nLinux\\nx86_64\\n'; exit 0;; esac\nexit 1\n",
+        false,
+    );
+    let config = dir.path().join("config.toml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config)
+            .unwrap()
+            .replace("auto_install = false", "auto_install = true"),
+    )
+    .unwrap();
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text("Update assh");
+    workspace.wait_text("99.0.0");
+    workspace.wait_text("install.sh");
+    let commands = fs::read_to_string(dir.path().join("commands")).unwrap();
+    for attempt in ["agent attach", "cat >", "mktemp"] {
+        assert!(!commands.contains(attempt), "{attempt} in {commands}");
+    }
+    // The box takes the keys until Enter closes it; then q quits.
+    workspace.send(b"\r");
+    workspace.quit();
+    let commands = fs::read_to_string(dir.path().join("commands")).unwrap();
+    for attempt in ["agent attach", "cat >", "mktemp"] {
+        assert!(!commands.contains(attempt), "{attempt} in {commands}");
+    }
+}
+
+#[test]
+fn a_tab_that_reconnects_to_a_server_updated_meanwhile_stops_with_the_box() {
+    // The same version at first; once attached, another computer updates
+    // the server and the connection drops.
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ASSH_TEST_DIR/commands\"\ncase \"$*\" in *ASSH_MISSING*) if [ -f \"$ASSH_TEST_DIR/updated\" ]; then printf 'assh 99.0.0\\n'; else printf 'assh {}\\n'; fi; printf 'Linux\\nx86_64\\n'; exit 0;; esac\ntouch \"$ASSH_TEST_DIR/updated\"\nprintf 'ATTACHED\\r\\n'\nsleep 1\nexit 255\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    let dir = fixture(&script, false);
+    let config = dir.path().join("config.toml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config)
+            .unwrap()
+            .replace("auto_install = false", "auto_install = true"),
+    )
+    .unwrap();
+    let mut workspace = Workspace::start_mode(dir.path(), true);
+    workspace.wait_text("ATTACHED");
+    workspace.wait_text("Update assh");
+    workspace.wait_text("99.0.0");
+    let commands = fs::read_to_string(dir.path().join("commands")).unwrap();
+    // Attached once, and not again once the server was newer.
+    assert_eq!(commands.matches("agent attach").count(), 1, "{commands}");
+    for attempt in ["cat >", "mktemp"] {
+        assert!(!commands.contains(attempt), "{attempt} in {commands}");
+    }
+    workspace.send(b"\r");
+    workspace.quit();
+}
+
+#[test]
 fn slow_remote_preparation_never_blocks_dashboard_or_quit() {
     let dir = fixture(
         "#!/bin/sh\nprintf '%s' \"$$\" > \"$ASSH_TEST_DIR/probe-pid\"\nexec sleep 30\n",

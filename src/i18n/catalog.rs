@@ -206,6 +206,10 @@ pub struct Term {
     /// The tab's user, then the login user.
     pub gate_denied_text: fn(&str, &str) -> String,
     pub gate_denied_hint: &'static str,
+    pub outdated_title: &'static str,
+    /// The server, its version, then this computer's.
+    pub outdated_text: fn(&str, &str, &str) -> String,
+    pub outdated_hint: &'static str,
     pub selection: &'static str,
     pub history: fn(usize) -> String,
 }

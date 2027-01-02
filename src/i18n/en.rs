@@ -219,6 +219,13 @@ pub static TEXT: Text = Text {
             )
         },
         gate_denied_hint: "Enter OK",
+        outdated_title: "Update assh",
+        outdated_text: |host: &str, theirs: &str, ours: &str| {
+            format!(
+                "{host} has assh {theirs}, newer than this computer's {ours}. assh stopped there, so that the server is never taken back to an older version. Update this computer, then open the tab again:"
+            )
+        },
+        outdated_hint: "Enter OK",
         selection: "SELECTION · drag and copy in the terminal · Esc returns to live",
         history: |lines| format!("HISTORY · {lines} lines above · Esc live · Ctrl+B,m select"),
     },

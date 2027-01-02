@@ -225,6 +225,13 @@ pub static TEXT: Text = Text {
             )
         },
         gate_denied_hint: "Enter OK",
+        outdated_title: "Atualize o assh",
+        outdated_text: |host: &str, theirs: &str, ours: &str| {
+            format!(
+                "{host} tem o assh {theirs}, mais novo que o {ours} deste computador. O assh parou nesse servidor, para que ele nunca volte a uma versão antiga. Atualize este computador e abra a aba de novo:"
+            )
+        },
+        outdated_hint: "Enter OK",
         selection: "SELEÇÃO · arraste e copie no terminal · Esc volta ao vivo",
         history: |lines| {
             format!("HISTÓRICO · {lines} linhas acima · Esc ao vivo · Ctrl+B,m selecionar")

@@ -335,6 +335,9 @@ impl std::fmt::Display for Outdated {
 }
 impl std::error::Error for Outdated {}
 
+/// What updates assh on this computer; the same as in the messages.
+pub const INSTALL_COMMAND: &str = "curl -fsSL https://assh.space/install.sh | sh";
+
 /// The [`Outdated`] behind `error`, whatever context was added to it.
 pub fn outdated(error: &anyhow::Error) -> Option<&Outdated> {
     error

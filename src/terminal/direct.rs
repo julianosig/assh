@@ -229,7 +229,8 @@ pub async fn run(
             | Exit::Select { .. }
             | Exit::Relayout
             | Exit::Locked)
-    ) {
+    ) && session.outdated.is_none()
+    {
         session.status = SessionStatus::SavedConnected;
     }
     result
@@ -384,6 +385,13 @@ async fn run_inner(
                 Ok(OperationResult::Download { path, copied }) => {
                     status = Notice::ok((t.file_saved)(&home_relative(&path), copied));
                 }
+                Err(error) if crate::remote::bootstrap::outdated(&error).is_some() => {
+                    // Stopped on a server newer than this client: the
+                    // dashboard says why.
+                    session.failed_with(config, error);
+                    publish(&paste_state, &mut paste_shared, &paste, skipping.as_ref());
+                    return Ok(Exit::Dashboard);
+                }
                 Err(error) => status = Notice::error((t.transfer_error)(&error.to_string())),
             }
             if let Some(bytes) = deferred {
@@ -475,7 +483,18 @@ async fn run_inner(
                 status = Notice::busy(t.reconnecting_retry);
             }
         } else if Instant::now() >= retry_at {
-            match if session.prepare(config)? {
+            let ready = match session.prepare(config) {
+                Ok(ready) => ready,
+                // Stopped on a server newer than this client, which
+                // another computer updated meanwhile: the dashboard says why.
+                Err(error) if crate::remote::bootstrap::outdated(&error).is_some() => {
+                    session.failed_with(config, error);
+                    publish(&paste_state, &mut paste_shared, &paste, skipping.as_ref());
+                    return Ok(Exit::Dashboard);
+                }
+                Err(error) => return Err(error),
+            };
+            match if ready {
                 session.spawn(config).await
             } else {
                 Ok(())
@@ -1176,6 +1195,12 @@ async fn run_inner(
                             publish(&paste_state, &mut paste_shared, &paste, skipping.as_ref());
                             return Ok(Exit::Locked);
                         };
+                        if let Some(error) = choice.outdated {
+                            session.failed_with(config, error);
+                            leave_unread(&mut queue, &mut paste);
+                            publish(&paste_state, &mut paste_shared, &paste, skipping.as_ref());
+                            return Ok(Exit::Dashboard);
+                        }
                         // Painted back as a view of the shell is, once its
                         // output, taken in meanwhile, is at a safe point.
                         viewport.dirty = true;
@@ -1647,12 +1672,15 @@ struct Browsed {
     connection: Option<crate::remote::browse::Connection>,
     /// The shell wrote meanwhile, into its screen, out of sight.
     shell_wrote: bool,
+    /// The server turned out newer than this client: the tab stops there.
+    outdated: Option<anyhow::Error>,
 }
 fn browsed(choice: Option<(String, String)>, shell_wrote: bool) -> Browsed {
     Browsed {
         choice,
         connection: None,
         shell_wrote,
+        outdated: None,
     }
 }
 
@@ -1905,6 +1933,12 @@ async fn browse_keys(
                 connection = back;
                 match landed {
                     Ok(Landed::Reply(reply)) => vec![Err(Ok(reply))],
+                    Err(error) if crate::remote::bootstrap::outdated(&error).is_some() => {
+                        return Ok(Some(Browsed {
+                            outdated: Some(error),
+                            ..browsed(None, shell_wrote)
+                        }));
+                    }
                     Err(error) => vec![Err(Err(error))],
                     Ok(Landed::Greeting(greeting)) => {
                         use crate::remote::browse::Access;

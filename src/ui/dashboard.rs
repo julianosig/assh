@@ -95,6 +95,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
         if let Some(lookup) = &app.lookup {
             lookup_modal(lookup, app.text, frame);
         }
+        if let Some(found) = &app.outdated {
+            outdated_modal(found, app.text, frame);
+        }
         return;
     }
     // With no tab open the sessions are a column like the others, under
@@ -154,6 +157,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     }
     if let Some(lookup) = &app.lookup {
         lookup_modal(lookup, app.text, frame);
+    }
+    if let Some(found) = &app.outdated {
+        outdated_modal(found, app.text, frame);
     }
 }
 
@@ -1217,6 +1223,67 @@ fn lookup_modal(lookup: &super::Lookup, text: &Text, frame: &mut Frame) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+/// Why this client stopped on a server newer than itself, and how to update
+/// it: over everything, until Enter.
+fn outdated_modal(found: &crate::remote::bootstrap::Outdated, text: &Text, frame: &mut Frame) {
+    let t = &text.term;
+    let screen = frame.area();
+    let width = screen.width.saturating_sub(4).min(68);
+    let inner = usize::from(width.saturating_sub(2));
+    if width < 10 || screen.height < 3 {
+        return;
+    }
+    let said = (t.outdated_text)(
+        &safe_text(&found.host),
+        &found.theirs,
+        env!("CARGO_PKG_VERSION"),
+    );
+    let said: Vec<Line> = wrap(&said, inner.saturating_sub(4))
+        .into_iter()
+        .map(|line| Line::from(span(format!("  {line}"), TEXT)))
+        .collect();
+    // Broken between its words on a narrow screen, never cut: it is copied.
+    let command: Vec<Line> = wrap(
+        crate::remote::bootstrap::INSTALL_COMMAND,
+        inner.saturating_sub(4),
+    )
+    .into_iter()
+    .map(|line| Line::from(bold(format!("  {line}"), CYAN)))
+    .collect();
+    let keys = Line::from(span(format!("  {}", t.outdated_hint), MUTED));
+    // On a short screen the command and the key go first, then as much of
+    // the text as fits, and the blank rows only when all of it does.
+    let mut left = usize::from(screen.height.saturating_sub(3)).saturating_sub(command.len());
+    let text_rows = said.len().min(left);
+    left -= text_rows;
+    let blanks = left.min(3);
+    let mut lines = Vec::new();
+    if blanks == 3 {
+        lines.push(Line::from(""));
+    }
+    lines.extend(said.into_iter().take(text_rows));
+    if blanks >= 1 {
+        lines.push(Line::from(""));
+    }
+    lines.extend(command);
+    if blanks >= 2 {
+        lines.push(Line::from(""));
+    }
+    lines.push(keys);
+    let height = (lines.len() as u16 + 2).min(screen.height);
+    let area = Rect::new(
+        screen.x + (screen.width - width) / 2,
+        screen.y + (screen.height - height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, area);
+    let block = panel(t.outdated_title.to_string(), AMBER).border_style(Style::default().fg(AMBER));
+    let body = block.inner(area);
+    frame.render_widget(block, area);
+    frame.render_widget(Paragraph::new(lines), body);
+}
+
 /// The shells open on a server, to join one or open a new one.
 fn picker_modal(picker: &Picker, text: &Text, frame: &mut Frame) {
     let (t, k) = (&text.ui, &text.keys);
@@ -1509,6 +1576,7 @@ mod tests {
             picker: None,
             look_up_shells: false,
             port_prompt: None,
+            outdated: None,
         };
         // Full layout: each section's keys by its title, in every
         // language and at every width; the footer keeps the notice and the
@@ -1591,9 +1659,52 @@ mod tests {
     }
 
     #[test]
+    fn the_update_box_fits_every_size_and_takes_every_key_until_enter() {
+        use crate::remote::bootstrap::{INSTALL_COMMAND, Outdated};
+        use crossterm::event::{KeyCode, KeyEvent};
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = tabs_app(dir.path());
+        app.active = None;
+        app.outdated = Some(Outdated {
+            host: "vm-outdated".into(),
+            theirs: "9.0.0".into(),
+        });
+        for lang in Lang::ALL {
+            app.text = lang.text();
+            let title = app.text.term.outdated_title;
+            for (width, height) in [(120, 40), (80, 24), (59, 19), (40, 14)] {
+                let all = screen(&mut app, width, height).join("\n");
+                assert!(all.contains(title), "{lang:?} {width}x{height}\n{all}");
+                assert!(all.contains(app.text.term.outdated_hint), "{all}");
+                // Whole, or broken between its words on a narrow screen.
+                if width >= 60 {
+                    assert!(all.contains(INSTALL_COMMAND), "{all}");
+                }
+                for word in INSTALL_COMMAND.split(' ') {
+                    assert!(all.contains(word), "{word} in\n{all}");
+                }
+                for said in ["vm-outdated", "9.0.0", env!("CARGO_PKG_VERSION")] {
+                    assert!(all.contains(said), "{said} in\n{all}");
+                }
+            }
+        }
+        // Nothing reaches the dashboard behind it, q does not quit, and
+        // Enter closes it.
+        let selected = app.selected_host;
+        for code in [KeyCode::Char('q'), KeyCode::Down, KeyCode::Char('n')] {
+            assert!(app.key(KeyEvent::from(code)).unwrap());
+            assert!(app.outdated.is_some());
+        }
+        assert_eq!(app.selected_host, selected);
+        assert!(app.key(KeyEvent::from(KeyCode::Enter)).unwrap());
+        assert!(app.outdated.is_none());
+    }
+
+    #[test]
     fn port_dialog_footer_lists_only_the_keys_the_dialog_takes() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = App {
+            outdated: None,
             config: Config::default(),
             hosts: vec!["dev".into()],
             tunnels: vec![],
@@ -1949,6 +2060,7 @@ mod tests {
             picker: None,
             look_up_shells: false,
             port_prompt: None,
+            outdated: None,
         }
     }
 
@@ -2697,6 +2809,7 @@ mod tests {
             picker: None,
             look_up_shells: false,
             port_prompt: None,
+            outdated: None,
         };
         let english = screen(&mut app, 120, 40).join("\n");
         for expected in [
@@ -2781,6 +2894,7 @@ mod tests {
             picker: None,
             look_up_shells: false,
             port_prompt: None,
+            outdated: None,
         };
         for (port, enabled, state) in [
             (5432, true, TunnelState::Listening(5432)),
@@ -2966,6 +3080,7 @@ mod tests {
                 picker: None,
                 look_up_shells: false,
                 port_prompt: None,
+                outdated: None,
             };
             for (name, failed) in [("easi", false), ("web-02-failed", true), ("eveo", false)] {
                 let mut session = Session::new(SavedSession {
@@ -3060,6 +3175,7 @@ mod tests {
             picker: None,
             look_up_shells: false,
             port_prompt: None,
+            outdated: None,
         };
         for name in ["kept", "broken"] {
             let mut session = Session::new(SavedSession {

@@ -87,6 +87,9 @@ pub(crate) fn opened_minutes(name: &str, now: SystemTime) -> Option<u64> {
 
 struct App {
     port_prompt: Option<PortPrompt>,
+    /// A server turned out newer than this client: the box asking to update
+    /// it shows over everything until Enter.
+    outdated: Option<crate::remote::bootstrap::Outdated>,
     lookup: Option<Lookup>,
     picker: Option<Picker>,
     /// Enter on a server asks it for its open shells first. Off where no
@@ -506,6 +509,12 @@ impl App {
         };
         match result {
             Ok(shells) => self.found_shells(host, shells),
+            Err(ShellsError::Unprepared(ref error))
+                if let Some(found) = crate::remote::bootstrap::outdated(error) =>
+            {
+                self.outdated = Some(found.clone());
+                Ok(())
+            }
             Err(error) => {
                 let (error, new_allowed) = match error {
                     ShellsError::Unprepared(error) => (error, false),
@@ -887,6 +896,13 @@ impl App {
         if key.kind == KeyEventKind::Release {
             return Ok(true);
         }
+        // The box asking to update assh takes every key until Enter.
+        if self.outdated.is_some() {
+            if matches!(key.code, KeyCode::Enter | KeyCode::Esc) {
+                self.outdated = None;
+            }
+            return Ok(true);
+        }
         if let Some(handled) = self.shells_key(key.code) {
             return handled;
         }
@@ -1084,6 +1100,7 @@ impl App {
             || self.port_prompt.is_some()
             || self.lookup.is_some()
             || self.picker.is_some()
+            || self.outdated.is_some()
     }
     /// Locks the interface. Whatever was half typed is abandoned: a prefix
     /// key or a port being entered must not be waiting behind the lock.
@@ -1805,6 +1822,7 @@ pub async fn run(
         prefix_byte: 0,
         direct_requested: active.is_some(),
         port_prompt: None,
+        outdated: None,
         lookup: None,
         picker: None,
         look_up_shells: true,
@@ -1928,7 +1946,12 @@ pub async fn run(
                         }
                         Err(error) => {
                             failed_to_open(&mut app, &mut decoder, i, SessionStatus::CheckFailed(error.to_string()));
-                            app.message = error.to_string();
+                            if crate::remote::bootstrap::outdated(&error).is_some() {
+                                // Stopped, not retried: the box says why.
+                                app.sessions[i].failed_with(&app.config, error);
+                            } else {
+                                app.message = error.to_string();
+                            }
                             false
                         }
                     }
@@ -2220,6 +2243,11 @@ pub async fn run(
                 if Some(i) != held {
                     session.tick(&app.config).await;
                 }
+            }
+            // A tab that stopped on a server newer than this client, here or
+            // while another tab was open, says so once.
+            if app.outdated.is_none() {
+                app.outdated = app.sessions.iter_mut().find_map(|s| s.outdated.take());
             }
             // A tab left selected after it failed to open opens once a retry
             // reconnects it, so what is typed goes where the screen says; not in
@@ -2915,6 +2943,7 @@ mod tests {
         // silently dropped; a deferred buffer makes every write visible.
         session.deferred_input = Some(vec![]);
         let mut app = App {
+            outdated: None,
             config: Config::default(),
             hosts: vec!["dev".into(), "prod".into()],
             tunnels: vec![],
@@ -3677,6 +3706,7 @@ mod tests {
             picker: None,
             look_up_shells: false,
             port_prompt: None,
+            outdated: None,
             lock: None,
             idle: Idle::new(Duration::from_secs(300)),
             paths: test_paths(dir.path()),
@@ -3749,6 +3779,7 @@ mod tests {
             picker: None,
             look_up_shells: false,
             port_prompt: None,
+            outdated: None,
             lock: None,
             idle: Idle::new(Duration::from_secs(300)),
             paths: test_paths(dir.path()),
