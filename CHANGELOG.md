@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.7] - 2027-01-02
+
 ### Added
 
 - After `Ctrl+B` in a tab, the left and right arrows choose among the
@@ -441,7 +443,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The `fs2` dependency; file locking uses the standard library.
 
-[Unreleased]: https://github.com/julianosig/assh/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/julianosig/assh/compare/v0.1.7...HEAD
+[0.1.7]: https://github.com/julianosig/assh/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/julianosig/assh/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/julianosig/assh/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/julianosig/assh/compare/v0.1.3...v0.1.4
