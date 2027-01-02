@@ -268,6 +268,7 @@ pub static TEXT: Text = Text {
         remote_version_unexpected: "Versão remota inesperada após instalação",
         host_invalid: "Host inválido",
         deploy_failed: "Deploy falhou: confirme o SO/arquitetura do binário e as permissões do usuário",
+        deploy_older: "O servidor tem um assh mais novo que este binário: o deploy nunca o leva de volta a uma versão antiga",
         home_unavailable: "HOME indisponível",
         file_name_invalid: "Nome de arquivo inválido",
         regular_files_only: "Somente arquivos regulares",

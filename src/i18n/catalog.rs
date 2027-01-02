@@ -246,6 +246,7 @@ pub struct Messages {
     pub remote_version_unexpected: &'static str,
     pub host_invalid: &'static str,
     pub deploy_failed: &'static str,
+    pub deploy_older: &'static str,
     pub home_unavailable: &'static str,
     pub file_name_invalid: &'static str,
     pub regular_files_only: &'static str,

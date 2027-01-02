@@ -12,14 +12,28 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+/// How the deploy script says that the binary sent is older than the agent
+/// installed there, which it leaves in place.
+const DEPLOY_OLDER: i32 = 3;
+
+/// Puts the binary read on standard input at `destination`, unless the
+/// agent there is newer: a server is never taken back to an older version.
+/// An agent whose version cannot be read is replaced, as deploy is also how
+/// a broken one is mended.
+fn deploy_command(destination: &str) -> String {
+    format!(
+        "set -eu; umask 077; dst={destination}; mkdir -p \"$(dirname \"$dst\")\"; tmp=\"$dst.upload.$$\"; trap 'rm -f \"$tmp\"' EXIT; cat > \"$tmp\"; chmod 700 \"$tmp\"; v=$(\"$tmp\" --version); b=$(\"$dst\" --version 2>/dev/null) || b=; older=$(printf '%s\\n%s\\n' \"$v\" \"$b\" | awk 'NR == 1 {{ split($2, n, \".\") }} NR == 2 && NF == 2 && $1 == \"assh\" {{ split($2, o, \".\"); for (i = 1; i <= 3; i++) {{ if (n[i] + 0 < o[i] + 0) {{ print 1; exit }} if (n[i] + 0 > o[i] + 0) exit }} }}'); if [ -n \"$older\" ]; then exit {DEPLOY_OLDER}; fi; printf '%s\\n' \"$v\"; mv -f \"$tmp\" \"$dst\""
+    )
+}
+
 pub fn deploy(config: &Config, host: &str, binary: &Path) -> Result<()> {
     let destination = shell_path(&config.remote_binary);
-    let remote = format!(
-        "set -eu; umask 077; dst={destination}; mkdir -p \"$(dirname \"$dst\")\"; tmp=\"$dst.upload.$$\"; trap 'rm -f \"$tmp\"' EXIT; cat > \"$tmp\"; chmod 700 \"$tmp\"; \"$tmp\" --version; mv -f \"$tmp\" \"$dst\""
-    );
-    let status = ssh_command(config, host, &remote)?
+    let status = ssh_command(config, host, &deploy_command(&destination))?
         .stdin(fs::File::open(binary)?)
         .status()?;
+    if status.code() == Some(DEPLOY_OLDER) {
+        bail!(i18n::t().msg.deploy_older);
+    }
     if !status.success() {
         bail!(i18n::t().msg.deploy_failed);
     }
@@ -580,6 +594,61 @@ pub fn copy_download(_path: &Path) -> Result<bool> {
 #[cfg(test)]
 mod download_tests {
     use super::*;
+
+    #[test]
+    fn deploy_never_puts_an_older_agent_over_a_newer_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let agent = |version: &str| format!("#!/bin/sh\nprintf '%s\\n' '{version}'\n");
+        let dst = dir.path().join("bin/assh");
+        let deploy = |installed: Option<&str>, sent: &str| {
+            let _ = fs::remove_file(&dst);
+            if let Some(installed) = installed {
+                fs::create_dir_all(dst.parent().unwrap()).unwrap();
+                fs::write(&dst, installed).unwrap();
+                fs::set_permissions(&dst, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let mut child = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(deploy_command(&shell_words::quote(dst.to_str().unwrap())))
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            std::io::Write::write_all(&mut child.stdin.take().unwrap(), sent.as_bytes()).unwrap();
+            let code = child.wait().unwrap().code();
+            (code, fs::read_to_string(&dst).unwrap())
+        };
+        let (old, new) = (agent("assh 0.1.9"), agent("assh 0.2.0"));
+        // An older one is refused and the newer one stays, byte for byte.
+        for (installed, sent) in [
+            ("assh 0.2.0", "assh 0.1.9"),
+            ("assh 0.2.0", "assh 0.1.10"),
+            ("assh 1.0.0", "assh 0.9.9"),
+        ] {
+            let (code, left) = deploy(Some(&agent(installed)), &agent(sent));
+            assert_eq!(code, Some(DEPLOY_OLDER), "{sent} over {installed}");
+            assert_eq!(left, agent(installed));
+        }
+        // The same, a newer one, nothing there, or one that cannot say its
+        // version, as a broken agent, is replaced.
+        assert_eq!(deploy(Some(&old), &old), (Some(0), old.clone()));
+        assert_eq!(deploy(Some(&old), &new), (Some(0), new.clone()));
+        assert_eq!(deploy(None, &old), (Some(0), old.clone()));
+        assert_eq!(
+            deploy(Some("#!/bin/sh\nexit 1\n"), &old),
+            (Some(0), old.clone())
+        );
+        assert_eq!(
+            deploy(Some(&agent("garbage")), &old),
+            (Some(0), old.clone())
+        );
+        // 0.1.10 is newer than 0.1.9, not older.
+        assert_eq!(
+            deploy(Some(&old), &agent("assh 0.1.10")),
+            (Some(0), agent("assh 0.1.10"))
+        );
+    }
 
     #[tokio::test]
     async fn only_a_regular_file_is_uploaded() {
