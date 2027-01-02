@@ -37,10 +37,18 @@ a session opens log in without asking. The terminal itself accepts a typed
 password, but a password-only server may stop at those checks. When you
 update ASSH, the server's copy is updated on the next connection, from
 0.1.0 on and for servers ASSH carries an agent for; sessions already open
-there keep running. Older copies need `assh deploy`. A server with
-a newer ASSH than your computer is left as it is, and the message tells you
-to update yours with the install command. Set `auto_install = false` in the
-settings to turn the automatic copy off; `assh deploy HOST --binary FILE`
+there keep running. Older copies need `assh deploy`.
+
+A server is never taken back to an older ASSH. When its copy is newer
+than your computer's, because another computer of yours updated it, ASSH
+stops on that server: a box names it, both versions and the install
+command that updates your computer, and `Enter` closes it. The tab stays
+saved and is not tried again until you open it after updating; its shell
+goes on running on the server. This is checked when a tab opens and
+every time it reconnects. `assh deploy` likewise refuses a binary older
+than the copy on the server, though it replaces one that cannot tell its
+version. Set `auto_install = false` in the settings to turn the
+automatic copy and these checks off; `assh deploy HOST --binary FILE`
 then copies by hand.
 
 ## First run

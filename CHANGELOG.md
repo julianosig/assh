@@ -21,6 +21,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   user's files. When that user cannot become the other one, a box says
   why. The agent and the client of this version must match, which assh
   sees to when it connects.
+- A computer with an older assh than a server's stops on that server
+  with a box that names both versions and the command that updates it,
+  instead of a line of text and endless retries. The server's version is
+  asked again on every reconnection, so a tab notices when another
+  computer updated the server meanwhile.
 
 ### Fixed
 
@@ -34,6 +39,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `assh deploy` refuses a binary older than the agent on the server, so
+  nothing takes a server back to an older version.
 - The shortcuts left the footer for a box in the middle of the screen
   that shows while `Ctrl+B` waits for its key, one per line, with what
   each does in a few words; `Esc` closes it without reaching the
