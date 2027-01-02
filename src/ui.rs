@@ -512,7 +512,8 @@ impl App {
             Err(ShellsError::Unprepared(ref error))
                 if let Some(found) = crate::remote::bootstrap::outdated(error) =>
             {
-                self.outdated = Some(found.clone());
+                // A box already up says the same: update this computer.
+                self.outdated.get_or_insert_with(|| found.clone());
                 Ok(())
             }
             Err(error) => {

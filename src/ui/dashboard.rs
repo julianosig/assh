@@ -1242,14 +1242,31 @@ fn outdated_modal(found: &crate::remote::bootstrap::Outdated, text: &Text, frame
         .into_iter()
         .map(|line| Line::from(span(format!("  {line}"), TEXT)))
         .collect();
-    // Broken between its words on a narrow screen, never cut: it is copied.
-    let command: Vec<Line> = wrap(
-        crate::remote::bootstrap::INSTALL_COMMAND,
-        inner.saturating_sub(4),
-    )
-    .into_iter()
-    .map(|line| Line::from(bold(format!("  {line}"), CYAN)))
-    .collect();
+    // Broken between its words on a narrow screen, and a word too long for
+    // a row goes on in the next: it is copied, so it is never cut.
+    let room = inner.saturating_sub(4).max(1);
+    let command: Vec<Line> = crate::remote::bootstrap::INSTALL_COMMAND
+        .split(' ')
+        .flat_map(|word| {
+            let chars: Vec<char> = word.chars().collect();
+            chars
+                .chunks(room)
+                .map(|piece| piece.iter().collect::<String>())
+                .collect::<Vec<_>>()
+        })
+        .fold(Vec::<String>::new(), |mut rows, word| {
+            match rows.last_mut() {
+                Some(row) if row.width() + 1 + word.width() <= room => {
+                    row.push(' ');
+                    row.push_str(&word);
+                }
+                _ => rows.push(word),
+            }
+            rows
+        })
+        .into_iter()
+        .map(|line| Line::from(bold(format!("  {line}"), CYAN)))
+        .collect();
     let keys = Line::from(span(format!("  {}", t.outdated_hint), MUTED));
     // On a short screen the command and the key go first, then as much of
     // the text as fits, and the blank rows only when all of it does.
@@ -1672,7 +1689,7 @@ mod tests {
         for lang in Lang::ALL {
             app.text = lang.text();
             let title = app.text.term.outdated_title;
-            for (width, height) in [(120, 40), (80, 24), (59, 19), (40, 14)] {
+            for (width, height) in [(120, 40), (80, 24), (59, 19), (40, 14), (30, 16)] {
                 let all = screen(&mut app, width, height).join("\n");
                 assert!(all.contains(title), "{lang:?} {width}x{height}\n{all}");
                 assert!(all.contains(app.text.term.outdated_hint), "{all}");
@@ -1680,9 +1697,21 @@ mod tests {
                 if width >= 60 {
                     assert!(all.contains(INSTALL_COMMAND), "{all}");
                 }
-                for word in INSTALL_COMMAND.split(' ') {
-                    assert!(all.contains(word), "{word} in\n{all}");
-                }
+                // Every character of it, in order, across its rows: inside
+                // the box, which is centred and at most 68 columns wide.
+                let boxed = usize::from(width.saturating_sub(4).min(68));
+                let left = (usize::from(width) - boxed) / 2;
+                let shown: String = all
+                    .lines()
+                    .map(|row| {
+                        let inside: String = row.chars().skip(left + 1).take(boxed - 2).collect();
+                        inside.replace(' ', "")
+                    })
+                    .collect();
+                assert!(
+                    shown.contains(&INSTALL_COMMAND.replace(' ', "")),
+                    "{width}x{height}\n{all}"
+                );
                 for said in ["vm-outdated", "9.0.0", env!("CARGO_PKG_VERSION")] {
                     assert!(all.contains(said), "{said} in\n{all}");
                 }
