@@ -22,7 +22,7 @@ const DEPLOY_OLDER: i32 = 3;
 /// a broken one is mended.
 fn deploy_command(destination: &str) -> String {
     format!(
-        "set -eu; umask 077; dst={destination}; mkdir -p \"$(dirname \"$dst\")\"; tmp=\"$dst.upload.$$\"; trap 'rm -f \"$tmp\"' EXIT; cat > \"$tmp\"; chmod 700 \"$tmp\"; v=$(\"$tmp\" --version); b=$(\"$dst\" --version 2>/dev/null) || b=; older=$(printf '%s\\n%s\\n' \"$v\" \"$b\" | awk 'NR == 1 {{ split($2, n, \".\") }} NR == 2 && NF == 2 && $1 == \"assh\" {{ split($2, o, \".\"); for (i = 1; i <= 3; i++) {{ if (n[i] + 0 < o[i] + 0) {{ print 1; exit }} if (n[i] + 0 > o[i] + 0) exit }} }}'); if [ -n \"$older\" ]; then exit {DEPLOY_OLDER}; fi; printf '%s\\n' \"$v\"; mv -f \"$tmp\" \"$dst\""
+        "set -eu; umask 077; dst={destination}; mkdir -p \"$(dirname \"$dst\")\"; tmp=\"$dst.upload.$$\"; trap 'rm -f \"$tmp\"' EXIT; cat > \"$tmp\"; chmod 700 \"$tmp\"; v=$(\"$tmp\" --version) || exit 1; b=$(\"$dst\" --version 2>/dev/null) || b=; older=$(printf '%s\\n%s\\n' \"$v\" \"$b\" | awk 'NR == 1 {{ split($2, n, \".\") }} NR == 2 && NF == 2 && $1 == \"assh\" {{ split($2, o, \".\"); for (i = 1; i <= 3; i++) {{ if (n[i] + 0 < o[i] + 0) {{ print 1; exit }} if (n[i] + 0 > o[i] + 0) exit }} }}'); if [ -n \"$older\" ]; then exit {DEPLOY_OLDER}; fi; printf '%s\\n' \"$v\"; mv -f \"$tmp\" \"$dst\""
     )
 }
 
@@ -638,6 +638,12 @@ mod download_tests {
         assert_eq!(
             deploy(Some("#!/bin/sh\nexit 1\n"), &old),
             (Some(0), old.clone())
+        );
+        // A binary that cannot say its version fails, whatever its exit
+        // code, and is not taken for an older one.
+        assert_eq!(
+            deploy(Some(&old), "#!/bin/sh\nexit 3\n"),
+            (Some(1), old.clone())
         );
         assert_eq!(
             deploy(Some(&agent("garbage")), &old),
