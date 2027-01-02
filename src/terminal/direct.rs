@@ -467,6 +467,9 @@ async fn run_inner(
                 }
                 session.process = None;
                 session.attached = false;
+                // The server is asked its version again before the next
+                // try: another computer may have updated it meanwhile.
+                crate::remote::bootstrap::invalidate(config, &session.saved.host);
                 retry_at = Instant::now() + backoff.next(config.reconnect_max_seconds);
                 footer.reset_stream(&mut output)?;
                 status = Notice::busy(t.reconnecting_retry);

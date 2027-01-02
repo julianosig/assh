@@ -320,6 +320,28 @@ async fn run_ssh(mut command: Command, payload: Option<Payload>) -> Result<Outpu
 /// speaks the same protocol with its daemon and with this client.
 const VERSION_LINE: &str = concat!("assh ", env!("CARGO_PKG_VERSION"));
 
+/// A server whose agent is newer than this client. It is never replaced by
+/// an older one, and this client stops there until it is updated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outdated {
+    pub host: String,
+    /// The server's version, `A.B.C` in plain decimals.
+    pub theirs: String,
+}
+impl std::fmt::Display for Outdated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(i18n::t().msg.remote_version_newer)
+    }
+}
+impl std::error::Error for Outdated {}
+
+/// The [`Outdated`] behind `error`, whatever context was added to it.
+pub fn outdated(error: &anyhow::Error) -> Option<&Outdated> {
+    error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<Outdated>())
+}
+
 /// The oldest agent this build replaces on its own: from here on the agent
 /// speaks the protocol this build speaks, so a daemon left running on an
 /// older file keeps working with it. A change to that protocol must raise
@@ -468,7 +490,16 @@ async fn ensure_remote(config: &Config, host: &str) -> Result<()> {
     match plan {
         Plan::Keep => Ok(()),
         Plan::Mismatch => bail!(i18n::t().msg.remote_version_mismatch),
-        Plan::Newer => bail!(i18n::t().msg.remote_version_newer),
+        Plan::Newer => Err(Outdated {
+            host: host.to_owned(),
+            theirs: found
+                .version
+                .as_deref()
+                .and_then(|line| line.strip_prefix("assh "))
+                .unwrap_or_default()
+                .to_owned(),
+        }
+        .into()),
         Plan::Install => install(config, host, payload?).await,
         // The old version cannot be used: an upgrade that fails stops here.
         Plan::Upgrade => {
@@ -717,6 +748,20 @@ mod tests {
     /// An executable that prints `version` for `--version`.
     fn agent(version: &str) -> Vec<u8> {
         format!("#!/bin/sh\nprintf '%s\\n' '{version}'\n").into_bytes()
+    }
+
+    #[test]
+    fn a_newer_server_is_told_apart_through_any_context() {
+        let error = anyhow::Error::from(Outdated {
+            host: "fixture".into(),
+            theirs: "9.0.0".into(),
+        })
+        .context("opening the tab");
+        assert_eq!(
+            outdated(&error).map(|found| found.theirs.as_str()),
+            Some("9.0.0")
+        );
+        assert!(outdated(&anyhow::anyhow!("another failure")).is_none());
     }
 
     #[test]

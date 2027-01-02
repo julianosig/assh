@@ -89,6 +89,9 @@ pub struct Session {
     /// to list as the user the tab runs as; forgotten when the tab connects
     /// again, as the host may now be another server, and on the lock.
     pub sudo: Option<crate::terminal::browse::Secret>,
+    /// The server turned out newer than this client: the tab stopped, and
+    /// the dashboard has yet to say why.
+    pub outdated: Option<crate::remote::bootstrap::Outdated>,
 }
 struct Preparation {
     result: oneshot::Receiver<Result<bool>>,
@@ -157,6 +160,7 @@ impl Session {
             attached: false,
             confirming_end: false,
             sudo: None,
+            outdated: None,
         }
     }
     /// Poll preparation without waiting for a network connection on the UI thread.
@@ -289,7 +293,9 @@ impl Session {
                     // dropped sees while its shell lives on, and a tab is
                     // removed only when the server says its shell ended.
                     match status.code().unwrap_or(1) {
-                        255 => {}
+                        // The server is asked its version again: another
+                        // computer may have updated it meanwhile.
+                        255 => crate::remote::bootstrap::invalidate(config, &self.saved.host),
                         0 => self.confirm_end(config),
                         _ => {
                             crate::remote::bootstrap::invalidate(config, &self.saved.host);
@@ -334,8 +340,24 @@ impl Session {
                 Err(error) => Err(error),
             };
             if let Err(error) = result {
-                self.fail(config, SessionStatus::CheckFailed(error.to_string()));
+                self.failed_with(config, error);
             }
+        }
+    }
+    /// Marks the tab failed with `error`, as [`Session::fail`] does, except
+    /// on a server newer than this client: it stops there, not tried again
+    /// until the person opens it, and keeps why for the dashboard to say.
+    pub fn failed_with(&mut self, config: &Config, error: anyhow::Error) {
+        let status = SessionStatus::CheckFailed(error.to_string());
+        match crate::remote::bootstrap::outdated(&error) {
+            Some(found) => {
+                crate::remote::bootstrap::invalidate(config, &self.saved.host);
+                self.outdated = Some(found.clone());
+                self.pause();
+                self.check_remote = true;
+                self.status = status;
+            }
+            None => self.fail(config, status),
         }
     }
     /// Marks the tab failed with `status`. It stays saved, shows why, and
@@ -475,6 +497,26 @@ mod tests {
         // A pause by the person is not a failure and is not retried.
         session.pause();
         assert!(!session.failed && session.stopped);
+    }
+    #[tokio::test]
+    async fn a_newer_server_stops_the_tab_instead_of_retrying_it() {
+        let config = Config::default();
+        let mut session = Session::new(saved());
+        let found = crate::remote::bootstrap::Outdated {
+            host: "prod".into(),
+            theirs: "9.0.0".into(),
+        };
+        session.failed_with(&config, anyhow::Error::from(found.clone()).context("check"));
+        assert_eq!(session.outdated.as_ref(), Some(&found));
+        assert!(session.stopped && !session.failed && session.check_remote);
+        assert!(matches!(session.status, SessionStatus::CheckFailed(_)));
+        // Left alone, as a pause is: nothing connects to that server again.
+        session.retry_at = Instant::now();
+        session.tick(&config).await;
+        assert!(session.preparation.is_none() && session.process.is_none());
+        // Any other failure is still tried again.
+        session.failed_with(&config, anyhow::anyhow!("down"));
+        assert!(session.failed);
     }
     #[test]
     fn only_a_clear_answer_ends_a_tab() {
